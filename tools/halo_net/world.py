@@ -608,6 +608,17 @@ def decode_world_packet(
             text = "".join(chars)
         return ("chat", {"channel": channel, "sender": sender, "text": text})
 
+    # 0x36: MOTD (Message of the Day)
+    if mtype == 0x36:
+        if hf == 1:
+            pres = br.read(1)
+            if not pres:
+                return None
+        text = _read_ascii_str(br, 8)
+        if text is None:
+            return None
+        return ("motd", {"text": text})
+
     # 0x38: RCON command response
     if mtype == 0x38:
         if hf == 1:

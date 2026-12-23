@@ -168,6 +168,8 @@ def _handle_world_packet(
         sender_name = roster.get(sender, {}).get("name", f"#{sender}")
         ch_label = _CHAT_CHANNELS.get(info["channel"], f"ch={info['channel']}")
         print(f"[chat {ch_label}] {sender_name}: {info['text']}")
+    elif kind == "motd":
+        print(f"[motd] {info['text']}")
     elif kind == "rcon_response":
         print(f"[rcon] {info['text']}")
     elif kind == "scoreboard":

@@ -16,12 +16,12 @@ All header fields were read directly from `haloceded.exe` memory (`PTR_DAT_00557
 
 | Msg ID | Dec | Descriptor VA | `max_count` | Header Table VA | `num_fields` | Send Function(s) / Handler | Verified Purpose / Cross-Ref |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `0x00` | `0` | `0x005ac0a8` | `1` | `0x00597f98` (empty) | `1` | — | Engine / object state message |
-| `0x01` | `1` | `0x005a7078` | `1` | `0x005a6bf0` | `2` | — | Object / world update (headered) |
-| `0x02` | `2` | `0x005a6d40` | `1` | `0x005a6bf0` | `3` | — | Object / world update (headered) |
-| `0x03` | `3` | `0x005a7458` | `1` | `0x005a6bf0` | `5` | — | Object / world update (headered) |
-| `0x04` | `4` | `0x005abe70` | `1` | `0x005abe08` | `4` | — | Headered update |
-| `0x05` | `5` | `0x005aba90` | `1` | `0x005aba28` | `6` | — | Headered update |
+| `0x00` | `0` | `0x005ac0a8` | `1` | `0x00597f98` (empty) | `1` | `FUN_004e02d0` | **Object deletion / removal** (`9` bits; `docs/39`) |
+| `0x01` | `1` | `0x005a7078` | `1` | `0x005a6bf0` | `2` | `FUN_004a8e70`, `FUN_004add20`, `FUN_004b2d00`, `FUN_0050d460`, `FUN_00524430` | **Headered object update** (pos + vel; `docs/39`) |
+| `0x02` | `2` | `0x005a6d40` | `1` | `0x005a6bf0` | `3` | `FUN_004a8e70`, `FUN_004add20`, `FUN_004b2d00`, `FUN_0050d460`, `FUN_00524430` | **Headered object update** (pos + lin/ang vel; `docs/39`) |
+| `0x03` | `3` | `0x005a7458` | `1` | `0x005a6bf0` | `5` | `FUN_004a8e70`, `FUN_004add20`, `FUN_004b2d00`, `FUN_0050d460`, `FUN_00524430` | **Headered weapon / item update** (`docs/39`) |
+| `0x04` | `4` | `0x005abe70` | `1` | `0x005abe08` | `4` | `FUN_004a8e70`, `FUN_004add20`, `FUN_004b2d00`, `FUN_0050d460`, `FUN_00524430` | **Headered unit state update** (`docs/39`) |
+| `0x05` | `5` | `0x005aba90` | `1` | `0x005aba28` | `6` | `FUN_004a8e70`, `FUN_004add20`, `FUN_004b2d00`, `FUN_0050d460`, `FUN_00524430` | **Headered vehicle / physics update** (`docs/39`) |
 | `0x06` | `6` | `0x005a3ee8` | `1` | `0x00597f98` (empty) | `3` | `FUN_004a0180` | **HUD item / pickup notification** (unicast; `docs/34`) |
 | `0x07` | `7` | `0x00599748` | `1` | `0x00597f98` (empty) | `4` | `FUN_00471f70` | **Player add / sync** (`77` bits; `docs/32`, `docs/33`) |
 | `0x08` | `8` | `0x005997c0` | `1` | `0x00597f98` (empty) | `12` | `FUN_00472020` | **Player unit / vehicle / weapon sync** (`docs/21`, `docs/33`) |
@@ -32,23 +32,23 @@ All header fields were read directly from `haloceded.exe` memory (`PTR_DAT_00557
 | `0x0d` | `13` | `0x005a92a0` | `1` | `0x005a9274` | `9` | client -> server (`FUN_004cc8f0`) | **Client input update** (`docs/13`, `docs/14`) |
 | `0x0e` | `14` | `0x00599978` | `1` | `0x00597f98` (empty) | `3` | `FUN_00474040` | **Player 2-slot `int16` counter delta** (broadcast; see §2) |
 | `0x0f` | `15` | `0x005a3e00` | `1` | `0x00597f98` (empty) | `3` | `FUN_0049f4b0`, `FUN_0049f580`, `FUN_0049f860`, `FUN_0049fa20` | **HUD / chat text message** (`docs/26`, `docs/34`) |
-| `0x10` | `16` | `0x005995f0` | `1` | `0x00597f98` (empty) | `2` | — | Game / player state message |
-| `0x11` | `17` | `0x00598df0` | `1` | `0x00598dc8` | `2` | — | Headered state update |
-| `0x12` | `18` | `0x00599410` | `1` | `0x00597f98` (empty) | `3` | — | Game / player state message |
-| `0x13` | `19` | `0x00598f70` | `1` | `0x00597f98` (empty) | `2` | — | Game / player state message |
-| `0x14` | `20` | `0x005994f0` | `1` | `0x00597f98` (empty) | `5` | — | Game / player state message |
+| `0x10` | `16` | `0x005995f0` | `1` | `0x00597f98` (empty) | `2` | `~0x0046a000` | **Slayer scoreboard** (`docs/31`) |
+| `0x11` | `17` | `0x00598df0` | `1` | `0x00598dc8` | `2` | `~0x00464230` | **CTF scoreboard** (`docs/31`) |
+| `0x12` | `18` | `0x00599410` | `1` | `0x00597f98` (empty) | `3` | `FUN_00467600` | **Oddball scoreboard** (`docs/31`) |
+| `0x13` | `19` | `0x00598f70` | `1` | `0x00597f98` (empty) | `2` | `FUN_00465ca0` | **King of the Hill scoreboard** (`docs/31`) |
+| `0x14` | `20` | `0x005994f0` | `1` | `0x00597f98` (empty) | `5` | `FUN_00469110` | **Race scoreboard** (`docs/31`) |
 | `0x15` | `21` | `0x00598ac8` | `1` | `0x00598a9c` | `17` | `FUN_00461670` | **Player scoreboard / stats update** (`289` bits + 5b header; `docs/34`) |
-| `0x16` | `22` | `0x00598c10` | `1` | `0x00597f98` (empty) | `1` | — | 1-field `integer_large` message (`docs/33`) |
-| `0x17` | `23` | `0x00598c58` | `1` | `0x00597f98` (empty) | `1` | — | 1-field `boolean` message (`docs/33`) |
+| `0x16` | `22` | `0x00598c10` | `1` | `0x00597f98` (empty) | `1` | `FUN_00461960`, `FUN_00468110` | **Game-engine `integer_large` broadcast** (`32` bits; `docs/33`, `docs/39`) |
+| `0x17` | `23` | `0x00598c58` | `1` | `0x00597f98` (empty) | `1` | `FUN_004629b0` | **Game-engine `boolean` trigger** (`1` bit; `docs/33`, `docs/39`) |
 | `0x18` | `24` | `0x00598a08` | `1` | `0x00597f98` (empty) | `3` | `FUN_0045c230` | **Multiplayer kill / death / betrayal / HUD event** (unicast; see §3) |
-| `0x19` | `25` | `0x005992d8` | `1` | `0x00597f98` (empty) | `1` | — | 1-field game state message |
+| `0x19` | `25` | `0x005992d8` | `1` | `0x00597f98` (empty) | `1` | `FUN_00466080` | **Game-engine `integer_large` broadcast / unicast** (`32` bits; `docs/39`) |
 | `0x1a` | `26` | `0x005996d0` | `1` | `0x00597f98` (empty) | `2` | `FUN_0046ae90`, `FUN_0046aac0` | **Player team change** (broadcast; `docs/34`) |
-| `0x1b` | `27` | `0x005abda0` | `1` | `0x00597f98` (empty) | `3` | — | Engine / object state message |
-| `0x1c` | `28` | `0x005abb28` | `1` | `0x00597f98` (empty) | `15` | — | Large object / game state message |
-| `0x1d` | `29` | `0x005abf60` | `1` | `0x00597f98` (empty) | `17` | — | Large object / game state message |
-| `0x1e` | `30` | `0x005a6f90` | `1` | `0x00597f98` (empty) | `11` | — | Object state update |
-| `0x1f` | `31` | `0x005a6c48` | `1` | `0x00597f98` (empty) | `12` | — | Object state update |
-| `0x20` | `32` | `0x005a7320` | `1` | `0x00597f98` (empty) | `16` | — | Object state update |
+| `0x1b` | `27` | `0x005abda0` | `1` | `0x00597f98` (empty) | `3` | `FUN_0051fc60` | **Unit active-weapon / boolean state update** (`19` bits; `docs/39`) |
+| `0x1c` | `28` | `0x005abb28` | `1` | `0x00597f98` (empty) | `15` | `0x0052405f` | **Large object / entity creation or sync** (`docs/39`) |
+| `0x1d` | `29` | `0x005abf60` | `1` | `0x00597f98` (empty) | `17` | `FUN_0050cef0` | **Unit / biped creation** (`docs/38`) |
+| `0x1e` | `30` | `0x005a6f90` | `1` | `0x00597f98` (empty) | `11` | `FUN_004ad900` | **Object / vehicle creation** (`docs/38`) |
+| `0x1f` | `31` | `0x005a6c48` | `1` | `0x00597f98` (empty) | `12` | `FUN_004a8a10` | **Item / equipment creation** (`docs/38`) |
+| `0x20` | `32` | `0x005a7320` | `1` | `0x00597f98` (empty) | `16` | `FUN_004b2840` | **Weapon creation** (`docs/38`) |
 | `0x21` | `33` | `0x005a96a0` | `1` | `0x00597f98` (empty) | `11` | — | **Player roster / pregame join state** (`docs/26`, `docs/27`, `docs/28`) |
 | `0x22` | `34` | `0x005ac238` | `1` | `0x00597f98` (empty) | `2` | `FUN_004d89f0` | **Protocol parameters array** (`docs/40`) |
 | `0x23` | `35` | `0x005aa9d8` | `1` | `0x00597f98` (empty) | `3` | — | **Server update** (`docs/17`) |
@@ -56,9 +56,9 @@ All header fields were read directly from `haloceded.exe` memory (`PTR_DAT_00557
 | `0x25` | `37` | `0x005aab40` | `1` | `0x005aaaf8` | `7` | `FUN_004d4340`, `FUN_004d4840` | **Remote player action update** (`docs/40`) |
 | `0x26` | `38` | `0x005aabe8` | `16` | `0x005aaaf8` | `7` | — | **Batched server update** (`max_count = 16`; `docs/17`) |
 | `0x27` | `39` | `0x005aacd8` | `1` | `0x005aac90` | `1` | `FUN_004d4840` | **Remote player position update** (headered; `docs/40`) |
-| `0x28` | `40` | `0x005aad20` | `1` | `0x005aac90` | `6` | — | Headered update |
+| `0x28` | `40` | `0x005aad20` | `1` | `0x005aac90` | `6` | `FUN_004d4840` | **Vehicle position & physics update** (`docs/38`) |
 | `0x29` | `41` | `0x005aae10` | `1` | `0x005aadb8` | `8` | — | **Bit-aligned state update** (`docs/25`) |
-| `0x2a` | `42` | `0x005aaec8` | `1` | `0x005aadb8` | `13` | — | Headered state update |
+| `0x2a` | `42` | `0x005aaec8` | `1` | `0x005aadb8` | `13` | `FUN_004d51a0` | **Vehicle-seated remote player update** (`docs/38`) |
 | `0x2b` | `43` | `0x005a71b8` | `1` | `0x00597f98` (empty) | `4` | `FUN_004b0260` | **Object/item 3×`int16` state event** (`57` bits; `docs/40`) |
 | `0x2c` | `44` | `0x005a7150` | `1` | `0x00597f98` (empty) | `3` | `FUN_004af300` | **Object/item 2×`int16` state event** (`41` bits; `docs/40`) |
 | `0x2d` | `45` | `0x005a7230` | `1` | `0x00597f98` (empty) | `4` | `FUN_004b05a0` | **Object/item 3×`int16` state event** (`57` bits; `docs/40`) |
