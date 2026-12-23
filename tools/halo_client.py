@@ -212,12 +212,18 @@ def cmd_join(
                 throttle: int | None = None
 
                 if track and all(c is not None for c in my_pos) and remote_players:
-                    target = next(iter(remote_players.values()))
-                    dx = target[0] - my_pos[0]  # type: ignore[operator]
-                    dy = target[1] - my_pos[1]  # type: ignore[operator]
-                    dz = target[2] - my_pos[2]  # type: ignore[operator]
-                    yaw = math.atan2(dy, dx)
-                    pitch = math.atan2(dz, math.hypot(dx, dy))
+                    mx, my, mz = my_pos[0], my_pos[1], my_pos[2]  # type: ignore[assignment]
+                    # Pick the closest remote player that isn't ourselves (> 0.5 units away)
+                    candidates = [
+                        (math.hypot(tx - mx, ty - my), (tx, ty, tz))
+                        for tx, ty, tz in remote_players.values()
+                        if math.hypot(tx - mx, ty - my) > 0.5
+                    ]
+                    if candidates:
+                        _, (tx, ty, tz) = min(candidates, key=lambda item: item[0])
+                        dx, dy, dz = tx - mx, ty - my, tz - mz
+                        yaw = math.atan2(dy, dx) % (2.0 * math.pi)
+                        pitch = max(-1.4, min(1.4, math.atan2(dz, math.hypot(dx, dy))))
                 elif demo:
                     yaw = (elapsed * 1.2) % (2.0 * math.pi)
                     pitch = 0.35 * math.sin(elapsed * 2.5)
