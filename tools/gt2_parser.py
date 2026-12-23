@@ -158,6 +158,111 @@ MSG_0D_FIELDS = [
     ("integer_medium", 16),
 ]
 
+MSG_26_FIELDS = [
+    ("update_tick_count", 5),
+    ("control_flags", 15),
+    ("fixed_width_normal_8bit", 16),
+    ("digital_throttle", 4),
+    ("fixed_width_1bit", 1),
+    ("fixed_width_weapon_index", 3),
+    ("fixed_width_grenade_index", 2),
+]
+
+
+def parse_msg_23(body: bytes) -> dict | None:
+    """Decode message 0x23 (local_player_update_sequence_number, update_id, point3d)."""
+    if len(body) < 4:
+        return None
+    p = 0
+    frame_len, p = read_bits_lsb(body, p, 11)
+    mode_flag, p = read_bits_lsb(body, p, 1)
+    if mode_flag != 1:
+        return None
+    header_flag, p = read_bits_lsb(body, p, 1)
+    msg_type, p = read_bits_lsb(body, p, 6)
+    if msg_type != 0x23:
+        return None
+    seq, p = read_bits_lsb(body, p, 5)
+    uid, p = read_bits_lsb(body, p, 6)
+    pos = None
+    if header_flag == 0:
+        if p + 96 > len(body) * 8:
+            return None
+        coords = []
+        for _ in range(3):
+            raw, p = read_bits_lsb(body, p, 32)
+            coords.append(struct.unpack("<f", struct.pack("<I", raw))[0])
+        pos = tuple(coords)
+    else:
+        mask, p = read_bits_lsb(body, p, 3)
+        coords = []
+        for i in range(3):
+            if mask & (1 << i):
+                if p + 32 > len(body) * 8:
+                    return None
+                raw, p = read_bits_lsb(body, p, 32)
+                coords.append(struct.unpack("<f", struct.pack("<I", raw))[0])
+            else:
+                coords.append(None)
+        pos = tuple(coords)
+    total_bits = len(body) * 8
+    rem_bits = "".join(str(read_bits_lsb(body, p + i, 1)[0]) for i in range(max(0, total_bits - p)))
+    return {
+        "frame_len": frame_len,
+        "header_flag": header_flag,
+        "seq": seq,
+        "update_id": uid,
+        "point3d": pos,
+        "remaining_bits": rem_bits,
+    }
+
+
+def parse_msg_26(body: bytes) -> dict | None:
+    """Decode message 0x26 (remote player action update, max_count=16)."""
+    if len(body) < 4:
+        return None
+    p = 0
+    frame_len, p = read_bits_lsb(body, p, 11)
+    mode_flag, p = read_bits_lsb(body, p, 1)
+    if mode_flag != 1:
+        return None
+    header_flag, p = read_bits_lsb(body, p, 1)
+    msg_type, p = read_bits_lsb(body, p, 6)
+    if msg_type != 0x26:
+        return None
+    elem_count, p = read_bits_lsb(body, p, 4)
+    uid, p = read_bits_lsb(body, p, 6)
+    baseline_id, p = read_bits_lsb(body, p, 3)
+    presence = []
+    if header_flag:
+        for _ in range(len(MSG_26_FIELDS)):
+            bit, p = read_bits_lsb(body, p, 1)
+            presence.append(bit)
+    else:
+        presence = [1] * len(MSG_26_FIELDS)
+    decoded_fields = {}
+    for (name, width), flag in zip(MSG_26_FIELDS, presence):
+        if flag:
+            if p + width > len(body) * 8:
+                return None
+            raw, p = read_bits_lsb(body, p, width)
+            if name == "fixed_width_normal_8bit":
+                decoded_fields[name] = f"0x{raw:04x}"
+            else:
+                decoded_fields[name] = _decode_0d_field(name, raw)
+    total_bits = len(body) * 8
+    rem_bits = "".join(str(read_bits_lsb(body, p + i, 1)[0]) for i in range(max(0, total_bits - p)))
+    return {
+        "frame_len": frame_len,
+        "header_flag": header_flag,
+        "element_count": elem_count,
+        "update_id": uid,
+        "baseline_id": baseline_id,
+        "presence": presence,
+        "decoded_fields": decoded_fields,
+        "remaining_bits": rem_bits,
+    }
+
 
 def _decode_0d_field(name: str, raw: int) -> str:
     if name in ("real_0c", "real_10"):
@@ -435,6 +540,47 @@ def main():
                     f"    -> sub_hdr=(len={sub_len}, flags=0x{sub_flags:x}) ver={version} "
                     f"payload={payload_hex} packet_type=0x{pkt_type:02x}"
                 )
+
+        print("\n=== Server-to-Client Bit-1 First-Message Histogram ===")
+        s2c_hist = Counter()
+        s2c_rel = Counter()
+        s2c_unr = Counter()
+        s2c_lens: dict[int, list[int]] = {}
+        s2c_sample_frames = {"9", "11", "12", "14", "15", "16", "19", "20", "23", "25", "28", "30", "31"}
+        s2c_samples = []
+        for frame, src, dst, reliable, length, ok, dec in decrypted_rows:
+            if not ok or src != "2304":
+                continue
+            body = dec[:-4]
+            if len(body) < 3:
+                continue
+            flen, pos = read_bits_lsb(body, 0, 11)
+            mode_flag, pos = read_bits_lsb(body, pos, 1)
+            if mode_flag != 1:
+                continue
+            header_flag, pos = read_bits_lsb(body, pos, 1)
+            msg_type, pos = read_bits_lsb(body, pos, 6)
+            s2c_hist[msg_type] += 1
+            if reliable:
+                s2c_rel[msg_type] += 1
+            else:
+                s2c_unr[msg_type] += 1
+            s2c_lens.setdefault(msg_type, []).append(len(body))
+            if frame in s2c_sample_frames:
+                rs = "REL" if reliable else "UNR"
+                s2c_samples.append(
+                    f"  frame={frame:>2s} {rs} len={len(body):>4d} flen={flen:>4d} "
+                    f"mode={mode_flag} hflag={header_flag} msg_type=0x{msg_type:02x}"
+                )
+        for mtype, total in s2c_hist.most_common():
+            mlens = s2c_lens[mtype]
+            print(
+                f"  0x{mtype:02x}: total={total:>4d} rel={s2c_rel[mtype]:>4d} "
+                f"unr={s2c_unr[mtype]:>4d} min={min(mlens):>4d} max={max(mlens):>4d}"
+            )
+        print("\n=== Server-to-Client First-Message Decoding (Selected Frames) ===")
+        for line in s2c_samples:
+            print(line)
 
         print("\n=== In-Game Client Update Message 0x0d (All Matching Frames) ===")
         for frame, src, dst, reliable, length, ok, dec in decrypted_rows:
