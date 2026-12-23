@@ -40,16 +40,13 @@ from halo_net.packets import (
     format_reject_reason,
     parse_machine_rejected,
 )
+from halo_net.query import format_query_result, query_server
 from halo_net.world import decode_world_packet, format_event_18
 
 
 def cmd_query(host: str, port: int, timeout: float) -> None:
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-        sock.settimeout(timeout)
-        sock.sendto(b"\\status\\", (host, port))
-        data, addr = sock.recvfrom(65535)
-        print(f"Reply from {addr[0]}:{addr[1]} ({len(data)} bytes):")
-        print(data.decode("latin-1", errors="replace"))
+    info = query_server(host, port, timeout=timeout)
+    print(format_query_result(info))
 
 
 def _format_score_entries(scores: list[int], roster: dict[int, dict]) -> str:
@@ -616,7 +613,7 @@ def main() -> None:
     parser.add_argument("--rcon-cmd", default=None, help="Optional RCON command (0x37) to send after joining")
     parser.add_argument("--maps-dir", default="maps", help="Directory containing .map files for checksum computation")
     group = parser.add_mutually_exclusive_group(required=True)
-    group.add_argument("--query", action="store_true", help="Send GameSpy \\status\\ query")
+    group.add_argument("--query", action="store_true", help="Send GameSpy QR2 direct UDP query")
     group.add_argument("--join", action="store_true", help="Complete GT2 handshake and stay in match")
     args = parser.parse_args()
 
