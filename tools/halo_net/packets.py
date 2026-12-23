@@ -3,6 +3,7 @@
 import struct
 
 from halo_net.crypto import xor_map_checksum
+from halo_net.gt2 import unpack_shifted_subpacket
 
 HALO_CE_BUILD_VERSION = 616999  # 0x00096A27
 HALO_PREGAME_KEY = b"message in a bot"
@@ -30,6 +31,36 @@ FLAG_FIRE = 0x0800
 FLAG_SECONDARY_TRIGGER = 0x1000
 FLAG_GRENADE = 0x2000
 FLAG_EXCHANGE_WEAPON = 0x4000
+
+# Server-to-client rejection/kick/ban reason codes (docs/43_kick_ban_reject_reasons.md)
+REJECT_REASONS: dict[int, str] = {
+    0x00: "INVALID_STATE_OR_CHECKSUM",
+    0x01: "CHALLENGE_MISMATCH",
+    0x02: "BAD_PASSWORD",
+    0x03: "GAME_FULL",
+    0x04: "BAD_CDKEY",
+    0x05: "BAD_CDKEY",
+    0x06: "BANNED",
+    0x07: "KICKED",
+}
+
+
+def format_reject_reason(code: int, in_join_phase: bool = False) -> str:
+    """Return a human-readable label for a server machine rejection code."""
+    if code == 0x00 and in_join_phase:
+        return "MAP_CHECKSUM_OR_VERSION_MISMATCH"
+    return REJECT_REASONS.get(code, f"UNKNOWN_0x{code:02x}")
+
+
+def parse_machine_rejected(body: bytes) -> int | None:
+    """Parse Channel 0 message_server_machine_rejected_packet (0x06) and return reason_code."""
+    if len(body) != 10 or (body[1] & 0x0F) != 0x00:
+        return None
+    sub = unpack_shifted_subpacket(body)
+    if len(sub) >= 8 and sub[-1] == 0x06:
+        return struct.unpack(">I", sub[3:7])[0]
+    return None
+
 
 def build_join_request_0e(
     challenge: str,

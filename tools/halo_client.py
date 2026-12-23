@@ -37,6 +37,8 @@ from halo_net.packets import (
     build_join_request_0e,
     build_map_precached_15,
     build_rcon_37,
+    format_reject_reason,
+    parse_machine_rejected,
 )
 from halo_net.world import decode_world_packet, format_event_18
 
@@ -331,6 +333,12 @@ def cmd_join(
                 next_expected = (pkt["serial"] + 1) & 0xFFFF
                 sock.sendto(build_gt2_ack(next_expected), (host, port))
                 sub = unpack_shifted_subpacket(body)
+                if crc_ok:
+                    reason_code = parse_machine_rejected(body)
+                    if reason_code is not None:
+                        reason = format_reject_reason(reason_code, in_join_phase=True)
+                        print(f"[rejected] code=0x{reason_code:02x} ({reason})")
+                        return
                 chal = sub[3:20].split(b"\x00", 1)[0].decode("ascii", errors="replace")
                 map_name = sub[20:-1].split(b"\x00", 1)[0].decode("ascii", errors="replace")
                 machine_index, _u2 = struct.unpack(">II", sub[12:20])
@@ -522,16 +530,18 @@ def cmd_join(
                 sock.sendto(build_gt2_ack(next_expected), (host, port))
                 print(f"[<-] REL game pkt (serial={pkt['serial']}, {len(body)} B, crc_ok={crc_ok}): {body[:16].hex()}")
                 if crc_ok:
+                    reason_code = parse_machine_rejected(body)
+                    if reason_code is not None:
+                        reason = format_reject_reason(reason_code, in_join_phase=not sent_loaded)
+                        if sent_loaded:
+                            print(f"[kicked/banned] code=0x{reason_code:02x} ({reason})")
+                        else:
+                            print(f"[rejected] code=0x{reason_code:02x} ({reason})")
+                        return
                     decoded = _handle_world_packet(
                         body, player_baselines, obj_baselines, my_pos, remote_players, biped_to_player, roster, score_state
                     )
                     _process_decoded(decoded)
-                if not sent_loaded and len(body) == 10 and (body[1] & 0x0F) == 0x00:
-                    sub = unpack_shifted_subpacket(body)
-                    if len(sub) >= 8 and sub[-1] == 0x06:
-                        reason = struct.unpack(">I", sub[3:7])[0]
-                        print(f"[<-] Game 0x06 Join Rejected (reason={reason})")
-                        return
                 if not sent_loaded:
                     loaded_body = pack_game_frame(build_client_loaded_1a())
                     sock.sendto(
