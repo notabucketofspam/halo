@@ -37,11 +37,12 @@ def build_join_request_0e(
     password: str = "",
     cdkey_hash_hex: str = DEFAULT_CDKEY_HASH,
     machine_index: int = 0,
+    map_checksum: int = BLOODGULCH_CHECKSUM,
 ) -> bytes:
     pw_bytes = password[:8].encode("utf-16-be").ljust(18, b"\x00")[:18]
     name_bytes = player_name[:11].encode("utf-16-be").ljust(24, b"\x00")[:24]
     cdkey_bytes = (cdkey_hash_hex[:72].encode("ascii") + b"\x00").ljust(73, b"\x00")
-    xored_checksum = xor_map_checksum(BLOODGULCH_CHECKSUM, challenge)
+    xored_checksum = xor_map_checksum(map_checksum, challenge)
 
     sub = bytearray()
     sub += struct.pack("<H", (148 << 4) | 0x0C)  # 0x00: sub_hdr (len=148, flags=0xc)

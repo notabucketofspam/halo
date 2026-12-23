@@ -3,6 +3,7 @@
 
 import argparse
 import math
+from pathlib import Path
 import random
 import socket
 import struct
@@ -25,6 +26,7 @@ from halo_net.gt2 import (
     serial_is_newer,
     unpack_shifted_subpacket,
 )
+from halo_net.maps import compute_map_checksum
 from halo_net.packets import (
     DEFAULT_CDKEY_HASH,
     HALO_CE_BUILD_VERSION,
@@ -132,6 +134,7 @@ def cmd_join(
     machine_index: int,
     flags: int | None,
     say: str | None,
+    maps_dir: str,
 ) -> None:
     priv_exp, client_key_seed = dh_generate_keypair()
     cdkey_hash = (
@@ -200,8 +203,18 @@ def cmd_join(
                 break
 
         # 3. Send 0x0e Join Request + 0x15 Map Precached
+        map_path = Path(maps_dir) / f"{map_name}.map"
+        map_checksum = compute_map_checksum(map_path)
+        print(f"[i] Computed checksum for '{map_path}': 0x{map_checksum:08X}")
         join_body = pack_game_frame(
-            build_join_request_0e(chal, player_name=player_name, password=password, cdkey_hash_hex=cdkey_hash, machine_index=machine_index)
+            build_join_request_0e(
+                chal,
+                player_name=player_name,
+                password=password,
+                cdkey_hash_hex=cdkey_hash,
+                machine_index=machine_index,
+                map_checksum=map_checksum,
+            )
         )
         sock.sendto(
             build_gt2_reliable(0x00, next_serial, next_expected, encrypt_game_body(join_body, tea_key)),
@@ -394,6 +407,7 @@ def main() -> None:
     parser.add_argument("--machine-index", type=int, default=0)
     parser.add_argument("--flags", type=lambda s: int(s, 0), default=None, help="15-bit control_flags mask (e.g. 0x0002)")
     parser.add_argument("--say", default=None, help="Optional in-game chat message (0x0f) to send after joining")
+    parser.add_argument("--maps-dir", default="maps", help="Directory containing .map files for checksum computation")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--query", action="store_true", help="Send GameSpy \\status\\ query")
     group.add_argument("--join", action="store_true", help="Complete GT2 handshake and stay in match")
@@ -416,6 +430,7 @@ def main() -> None:
             args.machine_index,
             args.flags,
             args.say,
+            args.maps_dir,
         )
 
 
