@@ -147,20 +147,39 @@ def read_bits_lsb(data: bytes, bit_pos: int, count: int) -> tuple[int, int]:
 
 
 MSG_0D_FIELDS = [
-    "update_tick_count",
-    "control_flags",
-    "real_0c",
-    "real_10",
-    "digital_throttle",
-    "fixed_width_1bit",
-    "fixed_width_weapon_index",
-    "fixed_width_grenade_index",
-    "integer_medium",
+    ("update_tick_count", 5),
+    ("control_flags", 15),
+    ("real_0c", 32),
+    ("real_10", 32),
+    ("digital_throttle", 4),
+    ("fixed_width_1bit", 1),
+    ("fixed_width_weapon_index", 3),
+    ("fixed_width_grenade_index", 2),
+    ("integer_medium", 16),
 ]
 
 
+def _decode_0d_field(name: str, raw: int) -> str:
+    if name in ("real_0c", "real_10"):
+        fval = struct.unpack("<f", struct.pack("<I", raw))[0]
+        return f"{fval:.6f} (0x{raw:08x})"
+    if name == "control_flags":
+        return f"0x{raw:04x} (0b{raw:015b})"
+    if name == "digital_throttle":
+        fwd = "+1" if (raw & 0x8) else ("-1" if (raw & 0x4) else "0")
+        strafe = "+1" if (raw & 0x2) else ("-1" if (raw & 0x1) else "0")
+        return f"0b{raw:04b} (fwd={fwd}, strafe={strafe})"
+    if name == "fixed_width_weapon_index":
+        val = -1 if (raw & 0x4) else (raw & 0x3)
+        return f"{val} (raw=0b{raw:03b})"
+    if name == "fixed_width_grenade_index":
+        val = -1 if (raw & 0x2) else (raw & 0x1)
+        return f"{val} (raw=0b{raw:02b})"
+    return str(raw)
+
+
 def parse_msg_0d(body: bytes) -> dict | None:
-    """Decode outer 11-bit len + 1-bit mode flag + message 0x0d header/presence/update_id."""
+    """Decode outer 11-bit len + 1-bit mode flag + message 0x0d header/presence/update_id/body."""
     if len(body) < 4:
         return None
     p = 0
@@ -180,9 +199,17 @@ def parse_msg_0d(body: bytes) -> dict | None:
     else:
         presence = [1] * len(MSG_0D_FIELDS)
     update_id, p = read_bits_lsb(body, p, 6)
+    decoded_fields = {}
+    present_names = []
+    for (name, width), flag in zip(MSG_0D_FIELDS, presence):
+        if flag:
+            if p + width > len(body) * 8:
+                return None
+            present_names.append(name)
+            raw, p = read_bits_lsb(body, p, width)
+            decoded_fields[name] = _decode_0d_field(name, raw)
     total_bits = len(body) * 8
     rem_bits = "".join(str(read_bits_lsb(body, p + i, 1)[0]) for i in range(max(0, total_bits - p)))
-    present_names = [name for name, flag in zip(MSG_0D_FIELDS, presence) if flag]
     return {
         "frame_len": frame_len,
         "mode_flag": mode_flag,
@@ -190,6 +217,7 @@ def parse_msg_0d(body: bytes) -> dict | None:
         "msg_type": msg_type,
         "presence": presence,
         "present_fields": present_names,
+        "decoded_fields": decoded_fields,
         "update_id": update_id,
         "remaining_bits": rem_bits,
     }
@@ -408,20 +436,19 @@ def main():
                     f"payload={payload_hex} packet_type=0x{pkt_type:02x}"
                 )
 
-        print("\n=== In-Game Client Update Message 0x0d (Frames 17, 18, 21, 22, 24, 26, 29) ===")
+        print("\n=== In-Game Client Update Message 0x0d (All Matching Frames) ===")
         for frame, src, dst, reliable, length, ok, dec in decrypted_rows:
-            if frame not in {"17", "18", "21", "22", "24", "26", "29"} or not ok:
+            if not ok:
                 continue
             body = dec[:-4]
             parsed = parse_msg_0d(body)
             if parsed is None:
-                print(f"  frame={frame:>2s} (not msg 0x0d) hex={body.hex()}")
                 continue
             print(
-                f"  frame={frame:>2s} {src}->{dst} len={parsed['frame_len']:2d} mode={parsed['mode_flag']} "
+                f"  frame={frame:>3s} {src}->{dst} len={parsed['frame_len']:2d} mode={parsed['mode_flag']} "
                 f"hflag={parsed['header_flag']} type=0x{parsed['msg_type']:02x} "
                 f"pres={''.join(str(b) for b in parsed['presence'])} "
-                f"update_id={parsed['update_id']:2d} fields={parsed['present_fields']} "
+                f"update_id={parsed['update_id']:2d} fields={parsed['decoded_fields']} "
                 f"rem({len(parsed['remaining_bits'])})={parsed['remaining_bits']}"
             )
 
