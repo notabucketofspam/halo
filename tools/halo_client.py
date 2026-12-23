@@ -302,6 +302,37 @@ def parse_gt2_header(data: bytes) -> dict:
     return {"raw": False, "reliable": False, "msg_type": msg_type, "payload": data[3:]}
 
 
+def parse_server_pos_23(body: bytes) -> tuple[int, int, tuple[float | None, float | None, float | None]] | None:
+    """Decode server-to-client 0x23 (local player position update) from a bit-1 frame."""
+    if len(body) < 4:
+        return None
+    val = int.from_bytes(body, "little")
+    mode = (val >> 11) & 1
+    hf = (val >> 12) & 1
+    mtype = (val >> 13) & 0x3F
+    if mode != 1 or mtype != 0x23:
+        return None
+
+    pos = 19
+    def read_bits(n: int) -> int:
+        nonlocal pos
+        out = (val >> pos) & ((1 << n) - 1)
+        pos += n
+        return out
+
+    pres = read_bits(3) if hf == 1 else 0b111
+    seq = read_bits(5) if (pres & 1) else -1
+    uid = read_bits(6) if (pres & 2) else -1
+    coords: list[float | None] = [None, None, None]
+    if pres & 4:
+        axis_mask = read_bits(3) if hf == 1 else 0b111
+        for i in range(3):
+            if (axis_mask >> i) & 1:
+                raw_f = read_bits(32)
+                coords[i] = struct.unpack("<f", struct.pack("<I", raw_f))[0]
+    return seq, uid, (coords[0], coords[1], coords[2])
+
+
 def serial_is_newer(serial: int, expected: int) -> bool:
     return ((serial - expected) & 0xFFFF) < 0x8000
 
@@ -464,6 +495,11 @@ def cmd_join(
             pkt = parse_gt2_header(data)
             if pkt.get("raw"):
                 body, crc_ok = decrypt_and_verify(pkt["payload"], tea_key)
+                if crc_ok:
+                    pos_info = parse_server_pos_23(body)
+                    if pos_info is not None:
+                        seq, uid, (x, y, z) = pos_info
+                        print(f"[pos] seq={seq:2d} uid={uid:2d} xyz=({x}, {y}, {z})")
                 if not crc_ok:
                     print(f"[<-] UNR game pkt CRC FAIL ({len(body)} B)")
                 continue
