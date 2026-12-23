@@ -27,10 +27,10 @@ def _read_locality_pos(
     if is_abs is None:
         return None
     if is_abs:
-        raws = [br.read(25) for _ in range(3)]
+        raws = [br.read(31) for _ in range(3)]
         if any(r is None for r in raws):
             return None
-        coords = tuple((r / ((1 << 25) - 1)) * 10000.0 - 5000.0 for r in raws)
+        coords = tuple((r / ((1 << 31) - 1)) * 10000.0 - 5000.0 for r in raws)
         baselines[key] = coords
         return coords
 
@@ -123,14 +123,16 @@ def decode_world_packet(
     if mtype in (0x29, 0x2a):
         nfields = 8 if mtype == 0x29 else 13
         pres = br.read(nfields) if hf == 1 else ((1 << nfields) - 1)
+        if hf == 1:
+            print(f"[raw 0x{mtype:02x}] len={len(body)} hf={hf} pres={pres:08b} hex={body.hex()}")
         pidx = br.read(5)
         _uid = br.read(6)
-        _base = br.read(3)
+        _base = br.read(3) if hf == 1 else 0
         _seq = br.read(4)
-        if pres is None or pidx is None or _seq is None:
+        if pres is None or pidx is None or _base is None or _seq is None:
             return None
-        # Skip the 7 action fields (control_flags = 10 wire bits)
-        for bit_idx, width in enumerate((5, 10, 16, 4, 1, 3, 2)):
+        # Skip the 7 action fields (control_flags = 10 bits, normal = 40 bits when DAT_005ac3e0 == 0)
+        for bit_idx, width in enumerate((5, 10, 40, 4, 1, 3, 2)):
             if (pres >> bit_idx) & 1:
                 if br.read(width) is None:
                     return None
