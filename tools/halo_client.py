@@ -208,6 +208,19 @@ def build_client_loaded_1a() -> bytes:
     return sub
 
 
+# Only these 10 bits of the 15-bit control_flags mask are serialized on the wire (0x005a8f5c)
+CONTROL_FLAG_WIRE_BITS = (0, 1, 4, 6, 7, 10, 11, 12, 13, 14)
+
+
+def pack_control_flags_10bit(flags_15bit: int) -> int:
+    """Pack logical 15-bit control_flags into the 10 enabled wire bits."""
+    wire = 0
+    for wire_idx, bit_idx in enumerate(CONTROL_FLAG_WIRE_BITS):
+        if (flags_15bit >> bit_idx) & 1:
+            wire |= 1 << wire_idx
+    return wire
+
+
 def build_client_update_0d(
     update_id: int,
     update_tick_count: int | None = None,
@@ -220,10 +233,10 @@ def build_client_update_0d(
     grenade_index: int | None = None,
     integer_medium: int | None = None,
 ) -> bytes:
-    """Build a bit-1 0x0d client input packet (LSB-first, docs/14_client_input_0d.md)."""
+    """Build a bit-1 0x0d client input packet (LSB-first, 10-bit control_flags)."""
     fields = [
         (update_tick_count, 5, lambda v: v & 0x1F),
-        (control_flags, 15, lambda v: v & 0x7FFF),
+        (control_flags, 10, pack_control_flags_10bit),
         (yaw, 32, lambda v: struct.unpack("<I", struct.pack("<f", v))[0]),
         (pitch, 32, lambda v: struct.unpack("<I", struct.pack("<f", v))[0]),
         (digital_throttle, 4, lambda v: v & 0x0F),
