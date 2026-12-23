@@ -3,6 +3,88 @@
 import struct
 
 
+EVENT_18_TEAM_REMAP: dict[int, int] = {
+    0x07: 0x10,
+    0x08: 0x13,
+    0x09: 0x0F,
+    0x0A: 0x0E,
+    0x0B: 0x12,
+    0x0C: 0x11,
+}
+
+EVENT_18_NAMES: dict[int, str] = {
+    0x00: "player_joined",
+    0x01: "player_quit",
+    0x02: "kill_suicide",
+    0x03: "kill_guardians",
+    0x04: "kill_two_player_04",
+    0x05: "kill_two_player_05",
+    0x06: "single_player_event",
+    0x07: "ffa_score_lead",
+    0x08: "kill",
+    0x09: "ffa_status_09",
+    0x0A: "ffa_status_0a",
+    0x0B: "ffa_status_0b",
+    0x0C: "ffa_status_0c",
+    0x0D: "betrayal",
+    0x0E: "team_status_0e",
+    0x0F: "team_status_0f",
+    0x10: "team_status_10",
+    0x11: "team_status_11",
+    0x12: "team_status_12",
+    0x13: "team_kill",
+    0x14: "unused_14",
+    0x15: "unused_15",
+    0x16: "unused_16",
+    0x17: "hud_msg_17",
+    0x18: "hud_msg_18",
+    0x19: "hud_msg_numeric",
+    0x1A: "hud_msg_1a",
+    0x1B: "hud_msg_1b",
+    0x1C: "hud_msg_target",
+    0x1D: "next_map_info",
+    0x1E: "time_remaining",
+    0x1F: "sudden_death_timer",
+}
+
+EVENT_18_RACE_NAMES: dict[int, str] = {
+    0x16: "race_lap_score_update",
+    0x20: "race_lap_completed_local",
+    0x21: "race_lap_completed_ally",
+    0x22: "race_lap_completed_opponent",
+    0x23: "race_lap_completed_team",
+    0x24: "race_lap_completed_team_ally",
+    0x25: "race_event_player",
+    0x26: "race_best_lap_time",
+}
+
+EVENT_18_CTF_NAMES: dict[int, str] = {
+    0x2D: "ctf_flag_round_reset",
+}
+
+EVENT_18_KING_ODDBALL_NAMES: dict[int, str] = {
+    0x26: "objective_timer_state",
+}
+
+
+def format_event_18(
+    event_id: int,
+    gametype: str | None = None,
+    is_team_game: bool = False,
+) -> str:
+    """Return a readable label for message 0x18 event_id, applying gametype/team overrides."""
+    gt = (gametype or "").lower()
+    if "race" in gt and event_id in EVENT_18_RACE_NAMES:
+        return EVENT_18_RACE_NAMES[event_id]
+    if "ctf" in gt and event_id in EVENT_18_CTF_NAMES:
+        return EVENT_18_CTF_NAMES[event_id]
+    if ("king" in gt or "koth" in gt or "oddball" in gt) and event_id in EVENT_18_KING_ODDBALL_NAMES:
+        return EVENT_18_KING_ODDBALL_NAMES[event_id]
+
+    eff_id = EVENT_18_TEAM_REMAP.get(event_id, event_id) if is_team_game else event_id
+    return EVENT_18_NAMES.get(eff_id, f"0x{event_id:02x}")
+
+
 class BitReader:
     def __init__(self, data: bytes, start_bit: int = 0) -> None:
         self.val = int.from_bytes(data, "little")
@@ -656,9 +738,11 @@ def decode_world_packet(
             or ((pres & (1 << 2)) and target_handle is None)
         ):
             return None
+        event_name = format_event_18(event_id) if event_id is not None else "None"
         return ("hud_event", {
             "player_index": pidx,
             "event_id": event_id,
+            "event_name": event_name,
             "target_handle": target_handle,
         })
 

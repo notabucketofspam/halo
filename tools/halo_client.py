@@ -38,7 +38,7 @@ from halo_net.packets import (
     build_map_precached_15,
     build_rcon_37,
 )
-from halo_net.world import decode_world_packet
+from halo_net.world import decode_world_packet, format_event_18
 
 
 def cmd_query(host: str, port: int, timeout: float) -> None:
@@ -80,6 +80,19 @@ _HUD_EVENT_NAMES = {
     0x08: "KILL",
     0x0D: "BETRAYAL",
 }
+
+
+def _resolve_player_name(index_or_handle: int | None, roster: dict[int, dict]) -> str:
+    if index_or_handle is None:
+        return "None"
+    if index_or_handle == 0xFFFFFFFF:
+        return "-"
+    slot = index_or_handle & 0xFFFF
+    if slot in roster and roster[slot].get("name"):
+        return roster[slot]["name"]
+    if index_or_handle in roster and roster[index_or_handle].get("name"):
+        return roster[index_or_handle]["name"]
+    return f"#{slot}" if index_or_handle <= 0xFFFF else f"0x{slot:04x} (0x{index_or_handle:08x})"
 
 
 def _handle_world_packet(
@@ -125,6 +138,8 @@ def _handle_world_packet(
             remote_players[biped_to_player[oid]] = xyz
         print(f"[obj 0x05] id={oid:3d} xyz=({xyz[0]:.2f}, {xyz[1]:.2f}, {xyz[2]:.2f})")
     elif kind == "roster":
+        if info.get("variant_name"):
+            score_state["_variant_name"] = info["variant_name"]
         for p in info["players"]:
             slot = p["slot"]
             existing = roster.get(slot, {})
@@ -207,12 +222,19 @@ def _handle_world_packet(
             f"id={info['event_id']} obj1={info['obj1']} sub={info['u16_b']} obj2={info['obj2']}"
         )
     elif kind == "hud_event":
-        pidx = info["player_index"]
-        label = roster.get(pidx, {}).get("name", f"#{pidx}") if pidx is not None else "None"
+        label = _resolve_player_name(info["player_index"], roster)
         event_id = info["event_id"]
-        ev_label = _HUD_EVENT_NAMES.get(event_id, f"0x{event_id:02x}") if event_id is not None else "None"
+        variant_name = score_state.get("_variant_name")
+        ev_label = (
+            format_event_18(event_id, gametype=variant_name)
+            if event_id is not None
+            else "None"
+        )
         target = info["target_handle"]
-        target_str = f"0x{target & 0xFFFF:04x} (0x{target:08x})" if target is not None else "None"
+        if target is None or target == 0xFFFFFFFF:
+            target_str = "-"
+        else:
+            target_str = _resolve_player_name(target, roster)
         print(f"[hud 0x18] {ev_label} player={label} target={target_str}")
 
 
