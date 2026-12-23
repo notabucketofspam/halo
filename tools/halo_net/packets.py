@@ -1,0 +1,122 @@
+"""Halo CE protocol constants and client-to-server packet builders."""
+
+import struct
+
+from halo_net.crypto import xor_map_checksum
+
+HALO_CE_BUILD_VERSION = 616999  # 0x00096A27
+HALO_PREGAME_KEY = b"message in a bot"
+BLOODGULCH_CHECKSUM = 0x7B309554
+
+DEFAULT_CDKEY_HASH = "4486253cba68da6786359e7ff2c7b467650b627fa5bfd179baa5e5fae811658e7640e1b0"
+
+# digital_throttle 4-bit mask (docs/14_client_input_0d.md)
+THROTTLE_FWD = 0b1000
+THROTTLE_BACK = 0b0100
+THROTTLE_LEFT = 0b0010
+THROTTLE_RIGHT = 0b0001
+
+# Only these 10 bits of the 15-bit control_flags mask are serialized on the wire (0x005a8f5c)
+CONTROL_FLAG_WIRE_BITS = (0, 1, 4, 6, 7, 10, 11, 12, 13, 14)
+
+
+def build_join_request_0e(
+    challenge: str,
+    player_name: str = "PyClient",
+    password: str = "",
+    cdkey_hash_hex: str = DEFAULT_CDKEY_HASH,
+) -> bytes:
+    pw_bytes = password[:8].encode("utf-16-be").ljust(18, b"\x00")[:18]
+    name_bytes = player_name[:11].encode("utf-16-be").ljust(24, b"\x00")[:24]
+    cdkey_bytes = (cdkey_hash_hex[:72].encode("ascii") + b"\x00").ljust(73, b"\x00")
+    xored_checksum = xor_map_checksum(BLOODGULCH_CHECKSUM, challenge)
+
+    sub = bytearray()
+    sub += struct.pack("<H", (148 << 4) | 0x0C)  # 0x00: sub_hdr (len=148, flags=0xc)
+    sub += b"\x01"                               # 0x02: version = 1
+    sub += HALO_PREGAME_KEY                      # 0x03: 16-byte pre-game key
+    sub += pw_bytes                              # 0x13: wchar_t[9] BE password
+    sub += cdkey_bytes                           # 0x25: char[73] cdkey hash string
+    sub += b"\x04"                               # 0x6e: player flag / team byte
+    sub += name_bytes                            # 0x6f: wchar_t[12] BE player name
+    sub += struct.pack(">HH", 5, 0xFFFF)         # 0x87: player color / metadata
+    sub += bytes.fromhex("0000ffff")             # 0x8b: metadata
+    sub += struct.pack(">I", xored_checksum)     # 0x8f: XORed map checksum (BE)
+    sub += b"\x0e"                               # 0x93: packet_type = 0x0e
+    assert len(sub) == 148
+    return bytes(sub)
+
+
+def build_map_precached_15(map_name: str = "bloodgulch") -> bytes:
+    map_bytes = map_name.encode("ascii")[:255].ljust(256, b"\x00")
+    sub = struct.pack("<HB", (260 << 4) | 0x0C, 0x01) + map_bytes + b"\x15"
+    assert len(sub) == 260
+    return sub
+
+
+def build_client_loaded_1a() -> bytes:
+    sub = struct.pack("<HB4sB", (8 << 4) | 0x0C, 0x01, b"\x00\x00\x00\x00", 0x1A)
+    assert len(sub) == 8
+    return sub
+
+
+def pack_control_flags_10bit(flags_15bit: int) -> int:
+    """Pack logical 15-bit control_flags into the 10 enabled wire bits."""
+    wire = 0
+    for wire_idx, bit_idx in enumerate(CONTROL_FLAG_WIRE_BITS):
+        if (flags_15bit >> bit_idx) & 1:
+            wire |= 1 << wire_idx
+    return wire
+
+
+def build_client_update_0d(
+    update_id: int,
+    update_tick_count: int | None = None,
+    control_flags: int | None = None,
+    yaw: float | None = None,
+    pitch: float | None = None,
+    digital_throttle: int | None = None,
+    fixed_1bit: int | None = None,
+    weapon_index: int | None = None,
+    grenade_index: int | None = None,
+    integer_medium: int | None = None,
+) -> bytes:
+    """Build a bit-1 0x0d client input packet (LSB-first, 10-bit control_flags)."""
+    fields = [
+        (update_tick_count, 5, lambda v: v & 0x1F),
+        (control_flags, 10, pack_control_flags_10bit),
+        (yaw, 32, lambda v: struct.unpack("<I", struct.pack("<f", v))[0]),
+        (pitch, 32, lambda v: struct.unpack("<I", struct.pack("<f", v))[0]),
+        (digital_throttle, 4, lambda v: v & 0x0F),
+        (fixed_1bit, 1, lambda v: v & 0x01),
+        (weapon_index, 3, lambda v: ((1 if v == -1 else 0) << 2) | (v & 3)),
+        (grenade_index, 2, lambda v: ((1 if v == -1 else 0) << 1) | (v & 1)),
+        (integer_medium, 16, lambda v: v & 0xFFFF),
+    ]
+
+    presence = 0
+    for idx, (val, _, _) in enumerate(fields):
+        if val is not None:
+            presence |= 1 << idx
+
+    bits = 0
+    pos = 11  # reserve bits 0..10 for frame_len
+
+    def write_bits(value: int, width: int) -> None:
+        nonlocal bits, pos
+        bits |= (value & ((1 << width) - 1)) << pos
+        pos += width
+
+    write_bits(1, 1)                   # bit 11: outer_mode = 1
+    write_bits(1, 1)                   # bit 12: header_flag = 1
+    write_bits(0x0D, 6)                # bits 13..18: message_type = 0x0d
+    write_bits(presence, 9)            # bits 19..27: presence[0..8]
+    write_bits(update_id & 0x3F, 6)    # bits 28..33: update_id
+
+    for val, width, encoder in fields:
+        if val is not None:
+            write_bits(encoder(val), width)
+
+    total_bytes = (pos + 7) // 8
+    bits |= total_bytes & 0x7FF        # bits 0..10: frame_len
+    return bits.to_bytes(total_bytes, "little")
