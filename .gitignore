@@ -3,3 +3,4 @@ __pycache__/
 .vs/
 obj/
 x64/
+log.txt
