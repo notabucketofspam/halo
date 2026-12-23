@@ -75,8 +75,10 @@ The game server listens on a single UDP socket (default port `2302`, configurabl
 
 4. **DH Key Derivation & TEA Wire Cipher:**
    - **DH Parameters:** Generator `g = 3`, prime modulus `p = 65537` (`0x10001`). Each peer generates a random 64-bit private exponent `priv_exp` (16 uppercase hex chars) and transmits `pub_key = pow(3, priv_exp, 65537)` as a 16-byte **big-endian** buffer (`client_key_seed` / `server_key_seed`).
-   - **Session Key:** `session_key = pow(peer_pub, priv_exp, 65537)` stored as a 16-byte big-endian buffer and interpreted directly as 4 × 32-bit TEA key words `k[0..3]`.
+   - **Session Key:** `session_key = pow(peer_pub, priv_exp, 65537)` stored as a 16-byte big-endian buffer and unpacked as 4 × **little-endian `uint32`** TEA key words `k[0..3]` (`struct.unpack("<4I", shared)`).
    - **Packet Cipher (32-round TEA, in-place on 8-byte blocks):**
+     - **Endianness:** Both `k[0..3]` and each 8-byte block pair `(v0, v1)` are interpreted as **little-endian `uint32`** (`struct.unpack_from("<2I", data, off)`).
+     - **Encryption Boundary & `0xFE 0xFE` Escape:** For **reliable `0x00` packets**, the 7-byte GT2 header (`0xFE 0xFE 0x00 <serial> <expected_serial>`) remains plaintext and only the payload starting at offset `+0x07` (game body + 4-byte LE CRC-32) is TEA-encrypted. For **unreliable game datagrams**, there is no GT2 header and the entire datagram (game body + 4-byte LE CRC-32) is TEA-encrypted; if the resulting ciphertext begins with `0xFE 0xFE`, the sender prepends a 2-byte `0xFE 0xFE` escape prefix so the receiver demultiplexer (§1.1) strips it before decryption rather than treating it as a GT2 control/handshake packet.
      - If `length < 8`, buffer is left unmodified.
      - **Encrypt:** Encrypt aligned 8-byte blocks from `0` to `(length // 8) * 8`, then if `length % 8 != 0`, encrypt the trailing 8 bytes `buf[length - 8 : length]`.
      - **Decrypt:** Exact **reverse** order — if `length % 8 != 0`, decrypt `buf[length - 8 : length]` first, then decrypt aligned blocks `0` to `(length // 8) * 8`.
@@ -118,14 +120,16 @@ The game server listens on a single UDP socket (default port `2302`, configurabl
    - **Channel 2 (In-Game State Updates):** Carries high-frequency bitstream state updates (e.g., `0x0d` client inputs, `0x23`/`0x26`/`0x29`/`0x2a` player updates).
 8. **Priority & Reliability:** Control and lifecycle messages are sent reliably at priority `3` (RCON `0x38` uses priority `9`).
 
-### 1.3 Channel 0 Outer Framing (12-Bit Header)
+### 1.3 Channel 0 Outer Framing (12-Bit Frame Prefix & 16-Bit Sub-Packet Header)
 
-Every decrypted Channel 0 game packet body (with the trailing 4-byte CRC-32 already stripped) begins with a **16-bit little-endian outer header** containing a 12-bit length and 4-bit flags nibble:
+Every decrypted Channel 0 game packet body (with the trailing 4-byte CRC-32 already stripped) uses the same **12-bit outer frame prefix** as bitstream messages ([§4.1](#41-bit-ordering--framing-header)), with `outer_mode = 0`:
 
-- **Bits `0..11` (`hdr & 0x0FFF`):** `body_length` in bytes.
-- **Bits `12..15` (`hdr >> 12`):** 4-bit framing flags/channel nibble (`0xC` = `0b1100` for reliable pre-game control frames).
+- **Outer 12-bit prefix (`bits 0..11` of `body[0..1]`):** `body_length = len(sub_packet) + 2` (11-bit byte length in bits `0..10`, plus bit `11` `outer_mode = 0` for byte-aligned Channel 0 framing).
+- **Inner 16-bit sub-packet header (`((len(sub_packet) << 4) | 0x0c)`, LE):** Begins immediately at bit `12` (the high nibble of `body[1]`), so the entire sub-packet is shifted right by 4 bits (one nibble) relative to byte boundaries:
+  - **Low 4 bits (`hdr & 0x0F`):** 4-bit framing flags/channel nibble (`0xC` = `0b1100` for reliable pre-game control frames).
+  - **Upper 12 bits (`hdr >> 4`):** `sub_packet_length` in bytes (including the 2-byte sub-packet header, version byte, payload, and trailing `packet_type` byte).
 
-Because the outer length prefix is **12 bits** wide, the inner message payload is shifted right by 4 bits (one nibble) relative to byte boundaries. Realign LSB-first before parsing:
+Realign LSB-first before parsing the sub-packet:
 
 ```python
 def realign_nibble_shift(body: bytes) -> bytes:
@@ -482,11 +486,12 @@ def xor_map_checksum(checksum: int, challenge: bytes) -> int:
 sequenceDiagram
     participant C as Client
     participant S as Server
+    S->>C: Ch0 0x04 (server challenge & map_name)
     C->>S: Ch0 0x0e (join request, class 3)
     Note over S: Validate checksum, hash, password, slots, bans
     S->>C: Ch1 0x22 (protocol parameters, 2-bit counter 0..3)
     S->>C: Ch1 0x21 (server info & 16-slot initial roster)
-    S->>C: Ch0 class 3 pre-game confirmation
+    S->>C: Ch0 0x0a (begin game confirmation, class 2)
     Note over C: Load map & precache assets
     C->>S: Ch0 class 5 ready packet
     Note over S: Mark client slot ready (bit 2 / 0x04); set server_state = 1
@@ -546,7 +551,7 @@ Numeric rejection codes are **not** placed inside GT2 close packets. Instead, th
 
 - **Bit order:** **LSB-first** within each byte. Multi-byte integers are little-endian on the wire.
 - **No automatic sign extension:** Multi-bit reads produce raw unsigned values.
-- **Outer Bitstream Frame Prefix (12 bits):** `frame_len` (11 bits, byte length) + `outer_mode` (`1` bit, always `1` for bitstream messages; `0` selects byte-aligned Channel 0 framing).
+- **Outer Bitstream Frame Prefix (12 bits):** `frame_len` (11 bits, byte length) + `outer_mode` (`1` bit, always `1` for bitstream messages; `0` selects nibble-shifted Channel 0 framing as defined in [§1.3](#13-channel-0-outer-framing-12-bit-frame-prefix--16-bit-sub-packet-header)).
 - **Exact Bitstream Message Order:**
   1. **Base Message Header (7 bits):** `header_flag` (1 bit: `0` = full sync / all fields present, `1` = delta sync / presence bitmask follows) + `message_type` (6 bits, `0x00`–`0x38`). Note: `0x0f` chat and `0x37` RCON **require** `header_flag = 0`.
   2. **Optional `element_count`:** Present **only** when `max_count >= 2` (e.g., `0x26` and `0x35`, both `max_count = 16`). Encoded as `element_count - 1` using `ceil(log2(max_count))` bits (`4` bits for `max_count = 16`).
@@ -669,7 +674,7 @@ Numeric rejection codes are **not** placed inside GT2 close packets. Instead, th
 | `0x2e` | `46` | `1` | *(empty)* | `4` | Object/item `3 × int16` state event (`57`b). |
 | `0x2f` | `47` | `1` | *(empty)* | `3` | Game/object damage or event sync (`57`b). |
 | `0x30` | `48` | `1` | *(empty)* | `2` | Object position sync (`105`b). |
-| `0x31` | `49` | `1` | *(empty)* | `3` | Object float + 16-bit normal state update (`57`b). |
+| `0x31` | `49` | `1` | *(empty)* | `3` | Object float + 16-bit normal state update (`73`b: `9 + 32 + 32`). |
 | `0x32` | `50` | `1` | *(empty)* | `3` | Object 6-bit state + boolean flag update (`16`b). |
 | `0x33` | `51` | `1` | *(empty)* | `3` | Object-pair + `int16` interaction/event (`34`b). |
 | `0x34` | `52` | `1` | *(empty)* | `1` | Player ping / latency update. |
