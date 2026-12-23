@@ -523,30 +523,40 @@ def decode_world_packet(
             return ("player_spawn", {"player_index": pidx, "biped_object_index": biped_oid})
         return None
 
-    # 0x27 / 0x28: remote player position (+ optional vehicle/object state)
-    if mtype in (0x27, 0x28):
-        nfields = 1 if mtype == 0x27 else 6
-        pres = br.read(nfields) if hf == 1 else ((1 << nfields) - 1)
+    # 0x27: remote player position
+    if mtype == 0x27:
+        pres = br.read(1) if hf == 1 else 1
         pidx = br.read(5)
         _uid = br.read(6)
         _seq = br.read(4)
         if pres is None or pidx is None or _seq is None:
             return None
-        if mtype == 0x27:
-            if pres & 1:
-                xyz = _read_locality_pos(br, hf, player_baselines, pidx)
-                if xyz is not None:
-                    return ("remote_pos", {"mtype": mtype, "player_index": pidx, "xyz": xyz})
-        else:
-            if pres & 1:
-                _oid = br.read(9)
-            if pres & 2:
-                xyz = _read_locality_pos(br, hf, player_baselines, pidx)
-                if xyz is not None:
-                    return ("remote_pos", {"mtype": mtype, "player_index": pidx, "xyz": xyz})
+        if pres & 1:
+            xyz = _read_locality_pos(br, hf, player_baselines, pidx)
+            if xyz is not None:
+                return ("remote_pos", {"mtype": mtype, "player_index": pidx, "xyz": xyz})
         return None
 
-    # 0x29 / 0x2a: remote player action + position
+    # 0x28: vehicle position & velocity update
+    if mtype == 0x28:
+        pres = br.read(6) if hf == 1 else ((1 << 6) - 1)
+        pidx = br.read(5)
+        _uid = br.read(6)
+        _seq = br.read(4)
+        if pres is None or pidx is None or _seq is None:
+            return None
+        obj_idx: int | None = None
+        if pres & 1:
+            obj_idx = br.read(9)
+            if obj_idx is None:
+                return None
+        if pres & 2:
+            xyz = _read_locality_pos(br, hf, player_baselines, pidx)
+            if xyz is not None:
+                return ("vehicle_pos", {"player_index": pidx, "object_index": obj_idx, "xyz": xyz})
+        return None
+
+    # 0x29 / 0x2a: remote player action + position (0x2a adds vehicle object_index)
     if mtype in (0x29, 0x2a):
         nfields = 8 if mtype == 0x29 else 13
         pres = br.read(nfields) if hf == 1 else ((1 << nfields) - 1)
@@ -560,14 +570,21 @@ def decode_world_packet(
             if (pres >> bit_idx) & 1:
                 if br.read(width) is None:
                     return None
-        pos_bit = 7 if mtype == 0x29 else 8
-        if mtype == 0x2a and ((pres >> 7) & 1):
-            if br.read(9) is None:
-                return None
-        if (pres >> pos_bit) & 1:
-            xyz = _read_locality_pos(br, hf, player_baselines, pidx)
-            if xyz is not None:
-                return ("remote_pos", {"mtype": mtype, "player_index": pidx, "xyz": xyz})
+        if mtype == 0x29:
+            if (pres >> 7) & 1:
+                xyz = _read_locality_pos(br, hf, player_baselines, pidx)
+                if xyz is not None:
+                    return ("remote_pos", {"mtype": mtype, "player_index": pidx, "xyz": xyz})
+        else:
+            veh_obj: int | None = None
+            if (pres >> 7) & 1:
+                veh_obj = br.read(9)
+                if veh_obj is None:
+                    return None
+            if (pres >> 8) & 1:
+                xyz = _read_locality_pos(br, hf, player_baselines, pidx)
+                if xyz is not None:
+                    return ("remote_pos", {"player_index": pidx, "xyz": xyz, "vehicle_obj": veh_obj})
         return None
 
     # 0x0f: in-game chat
