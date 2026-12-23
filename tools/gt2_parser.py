@@ -72,7 +72,7 @@ def tea_decrypt_block(v0: int, v1: int, k: tuple[int, int, int, int]) -> tuple[i
     return v0, v1
 
 
-def gt2_decrypt(data: bytes, key_bytes: bytes) -> bytes:
+def tea_decrypt_buffer(data: bytes, key_bytes: bytes) -> bytes:
     """Exact port of FUN_00531de0."""
     buf = bytearray(data)
     length = len(buf)
@@ -88,9 +88,60 @@ def gt2_decrypt(data: bytes, key_bytes: bytes) -> bytes:
     return bytes(buf)
 
 
+gt2_decrypt = tea_decrypt_buffer
+
+
+def recover_dh_shared_secret(client_seed: bytes, server_seed: bytes, g: int = 3, p: int = 65537) -> tuple[int, bytes]:
+    """Recover client exponent x in 0..p-2 and return (x, shared_secret_16b_be)."""
+    client_pub = int.from_bytes(client_seed, "big")
+    server_pub = int.from_bytes(server_seed, "big")
+    x = None
+    for cand in range(p - 1):
+        if pow(g, cand, p) == client_pub:
+            x = cand
+            break
+    if x is None:
+        raise ValueError(f"Could not recover DH exponent for client_pub={client_pub}")
+    shared = pow(server_pub, x, p).to_bytes(16, "big")
+    return x, shared
+
+
 def halo_crc32(payload: bytes) -> int:
     """Exact port of FUN_004bc540 / FUN_004bc550 (poly 0xEDB88320, init 0xFFFFFFFF, no final XOR)."""
     return zlib.crc32(payload) ^ 0xFFFFFFFF
+
+
+def nibble_shift_right4(data: bytes) -> bytes:
+    """Shift a byte buffer right by 4 bits (LSB-first nibble alignment)."""
+    if len(data) < 2:
+        return b""
+    return bytes(((data[i] >> 4) | ((data[i + 1] & 0x0F) << 4)) for i in range(len(data) - 1))
+
+
+def parse_outer_frame_header(body: bytes) -> dict:
+    """Parse Halo CE's 12-bit/16-bit outer game packet header (FUN_004cc270 / FUN_004cc620).
+
+    byte 0 + low nibble of byte 1 = 12-bit body length (LE),
+    high nibble of byte 1 = 4-bit framing flags/channel.
+    """
+    if len(body) < 2:
+        return {"length": 0, "flags_nibble": 0, "shifted": b""}
+    length_12 = body[0] | ((body[1] & 0x0F) << 8)
+    flags_nibble = (body[1] >> 4) & 0x0F
+    shifted = nibble_shift_right4(body[1:])
+    return {
+        "length": length_12,
+        "flags_nibble": flags_nibble,
+        "shifted": shifted,
+    }
+
+
+def decode_cstr(data: bytes, offset: int = 0) -> tuple[str, int]:
+    """Read a null-terminated ASCII string starting at offset."""
+    end = data.find(b"\x00", offset)
+    if end == -1:
+        return data[offset:].decode("ascii", errors="replace"), len(data)
+    return data[offset:end].decode("ascii", errors="replace"), end + 1
 
 
 def verify_packet_crc(decrypted: bytes) -> bool:
@@ -132,6 +183,9 @@ def main():
     counts = Counter()
     handshake = []
     disconnect = []
+    game_packets = []
+    client_key_seed = None
+    server_key_seed = None
 
     with tsv_path.open(newline="", encoding="utf-8") as f:
         reader = csv.DictReader(f, delimiter="\t")
@@ -139,11 +193,29 @@ def main():
             raw = bytes.fromhex(row["payload_hex"])
             pkt = parse_gt2(raw)
             if pkt is None:
+                # Unreliable game packet (no 0xFE 0xFE header, or escaped 0xFE 0xFE 0xFE 0xFE)
+                if len(raw) >= 4 and raw[:4] == b"\xfe\xfe\xfe\xfe":
+                    payload = raw[2:]
+                elif len(raw) >= 2 and raw[:2] == b"\xfe\xfe":
+                    continue
+                else:
+                    payload = raw
+                game_packets.append(
+                    (row["frame"], row["src_port"], row["dst_port"], False, payload)
+                )
                 continue
             counts[pkt["type"]] += 1
             entry = (row["frame"], row["timestamp"], row["src_port"], row["dst_port"], len(raw), pkt)
-            if pkt["type"] in HANDSHAKE_TYPES:
+            if pkt["type"] == 0x00:
+                game_packets.append(
+                    (row["frame"], row["src_port"], row["dst_port"], True, pkt["body"])
+                )
+            elif pkt["type"] in HANDSHAKE_TYPES:
                 handshake.append(entry)
+                if pkt["type"] == 0x03 and len(pkt["body"]) >= 48:
+                    client_key_seed = pkt["body"][32:48]
+                elif pkt["type"] == 0x04 and len(pkt["body"]) >= 16:
+                    server_key_seed = pkt["body"][:16]
             elif pkt["type"] in DISCONNECT_TYPES:
                 disconnect.append(entry)
 
@@ -190,6 +262,64 @@ def main():
             f"type=0x{pkt['type']:02x} ({pkt['name']}) seq={pkt['seq']} exp={pkt['expected']} "
             f"body={pkt['body'][:16].hex()}{'...' if len(pkt['body']) > 16 else ''}"
         )
+
+    if client_key_seed is not None and server_key_seed is not None:
+        x, shared_secret = recover_dh_shared_secret(client_key_seed, server_key_seed)
+        print(f"\n=== DH Shared Secret Recovery ===")
+        print(f"  client_pub:    {int.from_bytes(client_key_seed, 'big')} (0x{client_key_seed.hex()})")
+        print(f"  server_pub:    {int.from_bytes(server_key_seed, 'big')} (0x{server_key_seed.hex()})")
+        print(f"  recovered x:   {x} (0x{x:04x})")
+        print(f"  shared_secret: {shared_secret.hex()}")
+
+        crc_ok = 0
+        crc_fail = 0
+        decrypted_rows = []
+        for frame, src, dst, reliable, payload in game_packets:
+            dec = tea_decrypt_buffer(payload, shared_secret)
+            ok = verify_packet_crc(dec)
+            if ok:
+                crc_ok += 1
+            else:
+                crc_fail += 1
+            decrypted_rows.append((frame, src, dst, reliable, len(dec), ok, dec))
+
+        print(f"\n=== Decrypted Game Packets ({len(decrypted_rows)} total: {crc_ok} CRC OK, {crc_fail} CRC FAIL) ===")
+        for frame, src, dst, reliable, length, ok, dec in decrypted_rows[:25]:
+            rel_flag = "REL" if reliable else "UNR"
+            crc_str = "OK  " if ok else "FAIL"
+            body = dec[:-4] if length >= 4 else dec
+            print(
+                f"  frame={frame:>4s} {src:>5s}->{dst:<5s} {rel_flag} len={length:>4d} crc={crc_str} "
+                f"hex={body[:32].hex()}"
+            )
+
+        print("\n=== Pre-Game Join Sequence (Frames 7-10) ===")
+        for frame, src, dst, reliable, length, ok, dec in decrypted_rows:
+            if frame not in {"7", "8", "9", "10"} or not ok:
+                continue
+            body = dec[:-4]
+            hdr = parse_outer_frame_header(body)
+            s = hdr["shifted"]
+            pkt_type = s[-1] if s else None
+            print(
+                f"  frame={frame:>2s} {src}->{dst} body_len={len(body):>3d} "
+                f"hdr_len={hdr['length']:>3d} flags_nibble=0x{hdr['flags_nibble']:x} "
+                f"shifted_len={len(s):>3d} tail_byte=0x{pkt_type:02x}"
+            )
+            if frame == "7":
+                # shifted: [02 0c 02 01] [challenge 16B] [map_name cstr] [04]
+                chal, _ = decode_cstr(s, 3)
+                map_name, _ = decode_cstr(s, 20)
+                print(f"    -> challenge={chal!r} map_name={map_name!r} packet_type=0x{pkt_type:02x}")
+            elif frame == "8":
+                # shifted: [inner hdr 3B] [server_name/msg 32B] ... [cdkey_hash cstr] ...
+                msg, _ = decode_cstr(s, 3)
+                hash_str, _ = decode_cstr(s, 37)
+                print(f"    -> field_str={msg!r} cdkey_hash={hash_str[:32]!r} tail_byte=0x{pkt_type:02x}")
+            elif frame == "9":
+                print(f"    -> server_settings_preview={s[:24].hex()} tail_byte=0x{pkt_type:02x}")
+            elif frame == "10":
+                print(f"    -> ack_or_control_bytes={s.hex()} tail_byte=0x{pkt_type:02x}")
 
 
 if __name__ == "__main__":
