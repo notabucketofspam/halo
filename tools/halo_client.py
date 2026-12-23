@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Local UDP test client for Halo CE (GT2 + DH + TEA + Pre-Game Join + 0x0d Keepalive)."""
+"""Local UDP test client for Halo CE (GT2 + DH + TEA + Join + 0x0d Input)."""
 
 import argparse
+import math
 import random
 import socket
 import struct
@@ -15,10 +16,15 @@ HALO_PREGAME_KEY = b"message in a bot"
 BLOODGULCH_CHECKSUM = 0x7B309554
 
 DEFAULT_CDKEY_HASH = "4486253cba68da6786359e7ff2c7b467650b627fa5bfd179baa5e5fae811658e7640e1b0"
-INITIAL_0D_FRAME17 = bytes.fromhex("0cb8290c0438125fa0fffff7")
 
 DH_G = 3
 DH_P = 65537  # 0x10001
+
+# digital_throttle 4-bit mask (docs/14_client_input_0d.md)
+THROTTLE_FWD = 0b1000
+THROTTLE_BACK = 0b0100
+THROTTLE_LEFT = 0b0010
+THROTTLE_RIGHT = 0b0001
 
 
 def make_challenge(length: int = 32) -> bytes:
@@ -168,7 +174,6 @@ def build_join_request_0e(
     password: str = "",
     cdkey_hash_hex: str = DEFAULT_CDKEY_HASH,
 ) -> bytes:
-    """Build 148-byte 0x0e (message_client_join_game_request_packet) sub-packet."""
     pw_bytes = password[:8].encode("utf-16-be").ljust(18, b"\x00")[:18]
     name_bytes = player_name[:11].encode("utf-16-be").ljust(24, b"\x00")[:24]
     cdkey_bytes = (cdkey_hash_hex[:72].encode("ascii") + b"\x00").ljust(73, b"\x00")
@@ -191,7 +196,6 @@ def build_join_request_0e(
 
 
 def build_map_precached_15(map_name: str = "bloodgulch") -> bytes:
-    """Build 260-byte 0x15 (map precached) sub-packet."""
     map_bytes = map_name.encode("ascii")[:255].ljust(256, b"\x00")
     sub = struct.pack("<HB", (260 << 4) | 0x0C, 0x01) + map_bytes + b"\x15"
     assert len(sub) == 260
@@ -199,22 +203,62 @@ def build_map_precached_15(map_name: str = "bloodgulch") -> bytes:
 
 
 def build_client_loaded_1a() -> bytes:
-    """Build 8-byte 0x1a (client loaded) sub-packet."""
     sub = struct.pack("<HB4sB", (8 << 4) | 0x0C, 0x01, b"\x00\x00\x00\x00", 0x1A)
     assert len(sub) == 8
     return sub
 
 
-def build_client_update_0d(update_id: int) -> bytes:
-    """Build 5-byte bit-1 0x0d client update (presence=000000000, 6-bit update_id)."""
-    bits = (
-        5                          # bits 0..10: frame_len = 5 bytes
-        | (1 << 11)                # bit 11: outer_mode = 1 (bitstream path)
-        | (1 << 12)                # bit 12: header_flag = 1 (presence bitmap follows)
-        | (0x0D << 13)             # bits 13..18: message_type = 0x0d
-        | ((update_id & 0x3F) << 28)  # bits 28..33: 6-bit update_id (bits 19..27 = 0)
-    )
-    return bits.to_bytes(5, "little")
+def build_client_update_0d(
+    update_id: int,
+    update_tick_count: int | None = None,
+    control_flags: int | None = None,
+    yaw: float | None = None,
+    pitch: float | None = None,
+    digital_throttle: int | None = None,
+    fixed_1bit: int | None = None,
+    weapon_index: int | None = None,
+    grenade_index: int | None = None,
+    integer_medium: int | None = None,
+) -> bytes:
+    """Build a bit-1 0x0d client input packet (LSB-first, docs/14_client_input_0d.md)."""
+    fields = [
+        (update_tick_count, 5, lambda v: v & 0x1F),
+        (control_flags, 15, lambda v: v & 0x7FFF),
+        (yaw, 32, lambda v: struct.unpack("<I", struct.pack("<f", v))[0]),
+        (pitch, 32, lambda v: struct.unpack("<I", struct.pack("<f", v))[0]),
+        (digital_throttle, 4, lambda v: v & 0x0F),
+        (fixed_1bit, 1, lambda v: v & 0x01),
+        (weapon_index, 3, lambda v: ((1 if v == -1 else 0) << 2) | (v & 3)),
+        (grenade_index, 2, lambda v: ((1 if v == -1 else 0) << 1) | (v & 1)),
+        (integer_medium, 16, lambda v: v & 0xFFFF),
+    ]
+
+    presence = 0
+    for idx, (val, _, _) in enumerate(fields):
+        if val is not None:
+            presence |= 1 << idx
+
+    bits = 0
+    pos = 11  # reserve bits 0..10 for frame_len
+
+    def write_bits(value: int, width: int) -> None:
+        nonlocal bits, pos
+        bits |= (value & ((1 << width) - 1)) << pos
+        pos += width
+
+    write_bits(1, 1)                   # bit 11: outer_mode = 1
+    write_bits(1, 1)                   # bit 12: header_flag = 1
+    write_bits(0x0D, 6)                # bits 13..18: message_type = 0x0d
+    write_bits(presence, 9)            # bits 19..27: presence[0..8]
+    write_bits(update_id & 0x3F, 6)    # bits 28..33: update_id
+
+    for val, width, encoder in fields:
+        if val is not None:
+            write_bits(encoder(val), width)
+
+    total_bytes = (pos + 7) // 8
+    bits |= total_bytes & 0x7FF        # bits 0..10: frame_len
+    return bits.to_bytes(total_bytes, "little")
 
 
 def build_gt2_reliable(msg_type: int, serial: int, expected_serial: int, payload: bytes = b"") -> bytes:
@@ -267,6 +311,8 @@ def cmd_join(
     hold: float,
     tick_interval: float,
     random_hash: bool,
+    demo: bool,
+    flags: int | None,
 ) -> None:
     priv_exp, client_key_seed = dh_generate_keypair()
     cdkey_hash = (
@@ -352,19 +398,41 @@ def cmd_join(
         print(f"[->] Game 0x15 Map Precached sent (serial={next_serial}, map='{map_name}')")
         next_serial = (next_serial + 1) & 0xFFFF
 
-        # 4. In-game loop: send 0x1a + initial 0x0d, then periodic 5-byte 0x0d updates
+        # 4. In-game loop: send 0x1a + initial 0x0d, then periodic 0x0d updates
         sent_loaded = False
         update_id = 0
         updates_sent = 0
+        start_ingame = 0.0
         next_update_at = 0.0
         deadline = time.monotonic() + hold
-        sock.settimeout(0.05)
+        sock.settimeout(0.02)
 
         while time.monotonic() < deadline:
             now = time.monotonic()
             if sent_loaded and now >= next_update_at:
                 update_id = (update_id + 1) & 0x3F
-                upd_body = build_client_update_0d(update_id)
+                elapsed = now - start_ingame
+
+                if demo:
+                    yaw = (elapsed * 1.2) % (2.0 * math.pi)
+                    pitch = 0.35 * math.sin(elapsed * 2.5)
+                    # Pulse crouch/jump/fire bits periodically during demo
+                    demo_flags = 0x0002 if (int(elapsed * 2) % 4 == 0) else 0x0000
+                    upd_body = build_client_update_0d(
+                        update_id=update_id,
+                        control_flags=demo_flags if flags is None else flags,
+                        yaw=yaw,
+                        pitch=pitch,
+                        digital_throttle=THROTTLE_FWD,
+                    )
+                elif flags is not None:
+                    upd_body = build_client_update_0d(
+                        update_id=update_id,
+                        control_flags=flags,
+                    )
+                else:
+                    upd_body = build_client_update_0d(update_id=update_id)
+
                 sock.sendto(
                     build_gt2_reliable(0x00, next_serial, next_expected, encrypt_game_body(upd_body, tea_key)),
                     (host, port),
@@ -372,8 +440,8 @@ def cmd_join(
                 next_serial = (next_serial + 1) & 0xFFFF
                 updates_sent += 1
                 next_update_at = now + tick_interval
-                if updates_sent % 20 == 0:
-                    print(f"[->] Sent {updates_sent} keepalive 0x0d updates (last update_id={update_id})")
+                if updates_sent % 30 == 0:
+                    print(f"[->] Sent {updates_sent} 0x0d updates (update_id={update_id})")
 
             try:
                 data, _ = sock.recvfrom(65535)
@@ -412,18 +480,26 @@ def cmd_join(
                     print(f"[->] Game 0x1a Client Loaded sent (serial={next_serial})")
                     next_serial = (next_serial + 1) & 0xFFFF
 
-                    # Initial 0x0d (Frame 17, update_id=0) to initialize update_tick_count != 0
+                    # Initial 0x0d (update_id=0) initializing update_tick_count=1
+                    init_0d = build_client_update_0d(
+                        update_id=0,
+                        update_tick_count=1,
+                        yaw=0.0,
+                        pitch=0.0,
+                        digital_throttle=0,
+                        grenade_index=-1,
+                        integer_medium=0xFFFF,
+                    )
                     sock.sendto(
-                        build_gt2_reliable(
-                            0x00, next_serial, next_expected, encrypt_game_body(INITIAL_0D_FRAME17, tea_key)
-                        ),
+                        build_gt2_reliable(0x00, next_serial, next_expected, encrypt_game_body(init_0d, tea_key)),
                         (host, port),
                     )
-                    print(f"[->] Initial 0x0d (update_id=0, Frame 17) sent (serial={next_serial})")
+                    print(f"[->] Initial 0x0d (update_id=0, {len(init_0d)} B) sent (serial={next_serial})")
                     next_serial = (next_serial + 1) & 0xFFFF
 
                     sent_loaded = True
-                    next_update_at = time.monotonic() + tick_interval
+                    start_ingame = time.monotonic()
+                    next_update_at = start_ingame + tick_interval
             else:
                 print(f"[<-] GT2 ctrl 0x{mtype:02x}: {pkt['payload'].hex()}")
 
@@ -439,9 +515,11 @@ def main() -> None:
     parser.add_argument("--timeout", type=float, default=3.0)
     parser.add_argument("--name", default="PyClient", help="Player name for --join")
     parser.add_argument("--password", default="", help="Server password if any")
-    parser.add_argument("--hold", type=float, default=30.0, help="Seconds to stay connected after join")
-    parser.add_argument("--tick-interval", type=float, default=0.1, help="Seconds between 0x0d keepalive updates")
+    parser.add_argument("--hold", type=float, default=45.0, help="Seconds to stay connected")
+    parser.add_argument("--tick-interval", type=float, default=0.05, help="Seconds between 0x0d updates (0.05 = 20 Hz)")
     parser.add_argument("--random-hash", action="store_true", help="Randomize 32-char CD-key hash prefix")
+    parser.add_argument("--demo", action="store_true", help="Walk in a circle and look around")
+    parser.add_argument("--flags", type=lambda s: int(s, 0), default=None, help="15-bit control_flags mask (e.g. 0x0002)")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--query", action="store_true", help="Send GameSpy \\status\\ query")
     group.add_argument("--join", action="store_true", help="Complete GT2 handshake and stay in match")
@@ -459,6 +537,8 @@ def main() -> None:
             args.hold,
             args.tick_interval,
             args.random_hash,
+            args.demo,
+            args.flags,
         )
 
 
