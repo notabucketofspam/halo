@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local UDP test client for Halo CE (GT2) on 127.0.0.1:2304."""
+"""Local UDP test client for Halo CE (GT2 + DH + TEA) on 127.0.0.1:2304."""
 
 import argparse
 import random
@@ -10,6 +10,9 @@ import zlib
 GT2_MAGIC = b"\xfe\xfe"
 GT2_CHALLENGE_KEY = b"3b8dd8995f7c40a9a5c5b7dd5b481341"
 HALO_CE_BUILD_VERSION = 616999  # 0x00096A27 (LE: 27 6a 09 00)
+
+DH_G = 3
+DH_P = 65537  # 0x10001
 
 
 def make_challenge(length: int = 32) -> bytes:
@@ -48,6 +51,83 @@ def halo_crc32(payload: bytes) -> int:
     return zlib.crc32(payload) ^ 0xFFFFFFFF
 
 
+def dh_generate_keypair() -> tuple[int, bytes]:
+    """Generate random 64-bit priv_exp and 16-byte big-endian pub_key (FUN_00531260)."""
+    priv_exp = random.getrandbits(64)
+    pub_key = pow(DH_G, priv_exp, DH_P)
+    return priv_exp, pub_key.to_bytes(16, "big")
+
+
+def dh_derive_tea_key(peer_seed: bytes, priv_exp: int) -> tuple[int, int, int, int]:
+    """Compute 16-byte big-endian shared secret and unpack as 4 x LE uint32 TEA key."""
+    peer_pub = int.from_bytes(peer_seed[:16], "big")
+    shared = pow(peer_pub, priv_exp, DH_P).to_bytes(16, "big")
+    return struct.unpack("<4I", shared)
+
+
+def tea_encrypt_block(v0: int, v1: int, k: tuple[int, int, int, int]) -> tuple[int, int]:
+    """Exact port of FUN_00531c50 (32-round TEA encryption)."""
+    sum_val = 0
+    delta = 0x9E3779B9
+    for _ in range(32):
+        sum_val = (sum_val + delta) & 0xFFFFFFFF
+        v0 = (v0 + (((v1 << 4) + k[0]) ^ ((v1 >> 5) + k[1]) ^ (sum_val + v1))) & 0xFFFFFFFF
+        v1 = (v1 + (((v0 >> 5) + k[3]) ^ ((v0 << 4) + k[2]) ^ (sum_val + v0))) & 0xFFFFFFFF
+    return v0, v1
+
+
+def tea_decrypt_block(v0: int, v1: int, k: tuple[int, int, int, int]) -> tuple[int, int]:
+    """Exact port of FUN_00531d40 (32-round TEA decryption)."""
+    sum_val = 0xC6EF3720
+    delta = 0x61C88647
+    for _ in range(32):
+        v1 = (v1 - (((v0 >> 5) + k[3]) ^ ((v0 << 4) + k[2]) ^ (sum_val + v0))) & 0xFFFFFFFF
+        v0 = (v0 - (((v1 << 4) + k[0]) ^ ((v1 >> 5) + k[1]) ^ (sum_val + v1))) & 0xFFFFFFFF
+        sum_val = (sum_val + delta) & 0xFFFFFFFF
+    return v0, v1
+
+
+def tea_encrypt_buffer(buf: bytes, k: tuple[int, int, int, int]) -> bytes:
+    """Exact port of FUN_00531ce0."""
+    if len(buf) < 8:
+        return buf
+    data = bytearray(buf)
+    aligned = (len(data) // 8) * 8
+    for off in range(0, aligned, 8):
+        v0, v1 = struct.unpack_from("<2I", data, off)
+        struct.pack_into("<2I", data, off, *tea_encrypt_block(v0, v1, k))
+    if len(data) % 8 != 0:
+        off = len(data) - 8
+        v0, v1 = struct.unpack_from("<2I", data, off)
+        struct.pack_into("<2I", data, off, *tea_encrypt_block(v0, v1, k))
+    return bytes(data)
+
+
+def tea_decrypt_buffer(buf: bytes, k: tuple[int, int, int, int]) -> bytes:
+    """Exact port of FUN_00531de0."""
+    if len(buf) < 8:
+        return buf
+    data = bytearray(buf)
+    if len(data) % 8 != 0:
+        off = len(data) - 8
+        v0, v1 = struct.unpack_from("<2I", data, off)
+        struct.pack_into("<2I", data, off, *tea_decrypt_block(v0, v1, k))
+    aligned = (len(data) // 8) * 8
+    for off in range(0, aligned, 8):
+        v0, v1 = struct.unpack_from("<2I", data, off)
+        struct.pack_into("<2I", data, off, *tea_decrypt_block(v0, v1, k))
+    return bytes(data)
+
+
+def decrypt_and_verify(payload: bytes, k: tuple[int, int, int, int]) -> tuple[bytes, bool]:
+    """Decrypt GT2 app payload and verify trailing little-endian CRC32."""
+    dec = tea_decrypt_buffer(payload, k)
+    if len(dec) < 4:
+        return dec, False
+    body, recv_crc = dec[:-4], struct.unpack("<I", dec[-4:])[0]
+    return body, (halo_crc32(body) == recv_crc)
+
+
 def build_gt2_reliable(msg_type: int, serial: int, expected_serial: int, payload: bytes = b"") -> bytes:
     return GT2_MAGIC + struct.pack(">Bhh", msg_type, serial, expected_serial) + payload
 
@@ -59,6 +139,8 @@ def build_gt2_ack(expected_serial: int) -> bytes:
 def parse_gt2_header(data: bytes) -> dict:
     if len(data) < 3 or data[:2] != GT2_MAGIC:
         return {"raw": True, "payload": data}
+    if len(data) >= 4 and data[2:4] == GT2_MAGIC:
+        return {"raw": True, "escaped": True, "payload": data[2:]}
 
     msg_type = data[2]
     if msg_type < 8 and len(data) >= 7:
@@ -90,6 +172,8 @@ def cmd_query(host: str, port: int, timeout: float) -> None:
 
 
 def cmd_connect(host: str, port: int, timeout: float) -> None:
+    priv_exp, client_key_seed = dh_generate_keypair()
+
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.settimeout(timeout)
 
@@ -105,21 +189,11 @@ def cmd_connect(host: str, port: int, timeout: float) -> None:
         if p02.get("raw") or p02["msg_type"] != 0x02 or len(p02["payload"]) < 64:
             print(f"[<-] Unexpected reply to 0x01: {p02}")
             return
-
-        client_chal_resp = p02["payload"][:32]
         server_chal = p02["payload"][32:64]
-        expected_client_resp = gt2_challenge_transform(client_chal)
-        match = all(
-            client_chal_resp[i] == expected_client_resp[i]
-            for i in range(32)
-            if i not in (0, 0x0D)
-        )
-        print(f"[<-] 0x02 Server Challenge (serial={p02['serial']}, ack={p02['expected_serial']}, verify={match})")
+        print(f"[<-] 0x02 Server Challenge (serial={p02['serial']}, ack={p02['expected_serial']})")
 
-        # Step 3: 0x03 Client Response
+        # Step 3: 0x03 Client Response (with real DH public key)
         server_chal_resp = gt2_challenge_transform(server_chal)
-        # Placeholder 16-byte DH public key from capture until we extract the exact DH modulus/generator
-        client_key_seed = bytes.fromhex("00000000000000000000000000002907")
         app_connect_data = struct.pack("<I", HALO_CE_BUILD_VERSION)
         pkt_03 = build_gt2_reliable(
             0x03,
@@ -127,33 +201,51 @@ def cmd_connect(host: str, port: int, timeout: float) -> None:
             expected_serial=1,
             payload=server_chal_resp + client_key_seed + app_connect_data,
         )
-        print(f"[->] 0x03 Client Response ({len(pkt_03)} bytes)")
+        print(f"[->] 0x03 Client Response (pub={client_key_seed.hex()})")
         sock.sendto(pkt_03, (host, port))
 
-        # Step 4: Wait for 0x04 Connect Accept or 0x05 Connect Reject (skip standalone 0x64 ACKs)
+        # Step 4: Wait for 0x04 Connect Accept
+        tea_key = None
+        next_expected = 2
         while True:
             data, _ = sock.recvfrom(65535)
             pkt = parse_gt2_header(data)
             if not pkt.get("raw") and pkt["msg_type"] == 0x64:
-                print(f"[<-] 0x64 Standalone ACK ({pkt['payload'].hex()})")
                 continue
-
             if not pkt.get("raw") and pkt["msg_type"] == 0x04:
                 server_key_seed = pkt["payload"][:16]
-                print(f"[<-] 0x04 Connect Accept! (serial={pkt['serial']}, ack={pkt['expected_serial']})")
-                print(f"     server_key_seed: {server_key_seed.hex()}")
-                # ACK the 0x04 and close cleanly
-                sock.sendto(build_gt2_ack(pkt["serial"] + 1), (host, port))
-                sock.sendto(build_gt2_reliable(0x06, serial=2, expected_serial=pkt["serial"] + 1), (host, port))
-                print("[->] 0x06 Connect Close sent")
+                tea_key = dh_derive_tea_key(server_key_seed, priv_exp)
+                next_expected = pkt["serial"] + 1
+                print(f"[<-] 0x04 Connect Accept! server_pub={server_key_seed.hex()}")
+                print(f"     derived TEA key (LE u32x4): {[hex(x) for x in tea_key]}")
+                sock.sendto(build_gt2_ack(next_expected), (host, port))
                 break
-
             if not pkt.get("raw") and pkt["msg_type"] == 0x05:
-                print(f"[<-] 0x05 Connect Reject! payload={pkt['payload'].hex()} ({pkt['payload']!r})")
-                break
+                print(f"[<-] 0x05 Connect Reject! payload={pkt['payload'].hex()}")
+                return
 
-            print(f"[<-] Other packet: {pkt}")
-            break
+        # Step 5: Listen briefly for initial encrypted game packets from server
+        sock.settimeout(1.5)
+        try:
+            for _ in range(5):
+                data, _ = sock.recvfrom(65535)
+                pkt = parse_gt2_header(data)
+                if pkt.get("raw"):
+                    body, crc_ok = decrypt_and_verify(pkt["payload"], tea_key)
+                    print(f"[<-] Unreliable game pkt ({len(body)} B, crc_ok={crc_ok}): {body[:32].hex()}")
+                elif pkt["msg_type"] == 0x00:
+                    body, crc_ok = decrypt_and_verify(pkt["payload"], tea_key)
+                    next_expected = pkt["serial"] + 1
+                    sock.sendto(build_gt2_ack(next_expected), (host, port))
+                    print(f"[<-] 0x00 Reliable game pkt (serial={pkt['serial']}, {len(body)} B, crc_ok={crc_ok}): {body[:32].hex()}")
+                else:
+                    print(f"[<-] Control msg 0x{pkt['msg_type']:02x}: {pkt['payload'].hex()}")
+        except socket.timeout:
+            pass
+
+        # Clean disconnect
+        sock.sendto(build_gt2_reliable(0x06, serial=2, expected_serial=next_expected), (host, port))
+        print("[->] 0x06 Connect Close sent")
 
 
 def main() -> None:
@@ -163,7 +255,7 @@ def main() -> None:
     parser.add_argument("--timeout", type=float, default=3.0)
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--query", action="store_true", help="Send GameSpy \\status\\ query")
-    group.add_argument("--connect", action="store_true", help="Run GT2 0x01 -> 0x04 handshake")
+    group.add_argument("--connect", action="store_true", help="Run GT2 handshake and decrypt initial game packets")
     args = parser.parse_args()
 
     if args.query:
