@@ -164,7 +164,8 @@ def cmd_join(
                 sub = unpack_shifted_subpacket(body)
                 chal = sub[3:20].split(b"\x00", 1)[0].decode("ascii", errors="replace")
                 map_name = sub[20:-1].split(b"\x00", 1)[0].decode("ascii", errors="replace")
-                print(f"[<-] Game 0x04 (crc_ok={crc_ok}): challenge='{chal}', map='{map_name}'")
+                machine_index, _u2 = struct.unpack(">II", sub[12:20])
+                print(f"[<-] Game 0x04 (crc_ok={crc_ok}): machine_index={machine_index}, challenge='{chal}', map='{map_name}'")
                 break
 
         # 3. Send 0x0e Join Request + 0x15 Map Precached
@@ -200,6 +201,7 @@ def cmd_join(
         my_pos: list[float | None] = [None, None, None]
         remote_players: dict[int, tuple[float, float, float]] = {}
         biped_to_player: dict[int, int] = {}
+        unr_counts: dict[int, int] = {}
 
         while time.monotonic() < deadline:
             now = time.monotonic()
@@ -249,7 +251,11 @@ def cmd_join(
                 updates_sent += 1
                 next_update_at = now + tick_interval
                 if updates_sent % 30 == 0:
-                    print(f"[->] Sent {updates_sent} 0x0d updates (update_id={update_id})")
+                    summary = ", ".join(f"0x{k:02x}:{v}" for k, v in sorted(unr_counts.items()))
+                    print(
+                        f"[->] Sent {updates_sent} 0x0d updates | "
+                        f"UNR: {{{summary}}} | my_pos={my_pos} | remotes={remote_players}"
+                    )
 
             try:
                 data, _ = sock.recvfrom(65535)
@@ -260,6 +266,9 @@ def cmd_join(
             if pkt.get("raw"):
                 body, crc_ok = decrypt_and_verify(pkt["payload"], tea_key)
                 if crc_ok:
+                    if len(body) >= 3:
+                        mtype = (int.from_bytes(body[:3], "little") >> 13) & 0x3F
+                        unr_counts[mtype] = unr_counts.get(mtype, 0) + 1
                     _handle_world_packet(
                         body, player_baselines, obj_baselines, my_pos, remote_players, biped_to_player
                     )
