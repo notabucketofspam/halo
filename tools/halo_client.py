@@ -104,10 +104,10 @@ def _handle_world_packet(
     biped_to_player: dict[int, int],
     roster: dict[int, dict],
     score_state: dict,
-) -> None:
+) -> tuple[str, dict] | None:
     decoded = decode_world_packet(body, player_baselines, obj_baselines, score_state)
     if decoded is None:
-        return
+        return None
     kind, info = decoded
     if kind == "local_pos":
         x, y, z = info["xyz"]
@@ -238,6 +238,19 @@ def _handle_world_packet(
         else:
             target_str = _resolve_player_name(target, roster)
         print(f"[hud 0x18] {ev_label} player={label} target={target_str}")
+    elif kind == "game_state":
+        print(f"[game_state] state={info['state']}")
+    elif kind == "map_reset":
+        print(f"[map_reset] flag={info['flag']}")
+        score_state.clear()
+        player_baselines.clear()
+        obj_baselines.clear()
+        my_pos[:] = [None, None, None]
+        remote_players.clear()
+        biped_to_player.clear()
+    elif kind == "mp_sound":
+        print(f"[mp_sound] sound_id={info['sound_id']}")
+    return decoded
 
 
 def cmd_join(
@@ -355,6 +368,8 @@ def cmd_join(
 
         # 4. In-game loop: send 0x1a + initial 0x0d, then periodic 0x0d updates
         sent_loaded = False
+        in_pgcr = False
+        current_map_name = map_name
         update_id = 0
         updates_sent = 0
         start_ingame = 0.0
@@ -371,9 +386,55 @@ def cmd_join(
         score_state: dict = {}
         unr_counts: dict[int, int] = {}
 
+        def _process_decoded(decoded: tuple[str, dict] | None) -> None:
+            nonlocal in_pgcr, current_map_name, next_serial, next_update_at, sent_loaded
+            if decoded is None:
+                return
+            kind, info = decoded
+            if kind == "game_state":
+                if info["state"] in (1, 2, 3):
+                    in_pgcr = True
+            elif kind == "roster":
+                new_map = info.get("map_name") or current_map_name
+                map_changed = bool(info.get("map_name") and info["map_name"] != current_map_name)
+                if in_pgcr or map_changed:
+                    print(f"[map_rotate] new map={new_map}")
+                    score_state.clear()
+                    roster.clear()
+                    player_baselines.clear()
+                    obj_baselines.clear()
+                    my_pos[:] = [None, None, None]
+                    remote_players.clear()
+                    biped_to_player.clear()
+                    for p in info["players"]:
+                        slot = p["slot"]
+                        entry = {k: p[k] for k in ("name", "team", "machine_index") if k in p}
+                        if entry.get("name"):
+                            roster[slot] = entry
+                    if info.get("variant_name"):
+                        score_state["_variant_name"] = info["variant_name"]
+                    current_map_name = new_map
+                    precache_body = pack_game_frame(build_map_precached_15(new_map))
+                    sock.sendto(
+                        build_gt2_reliable(0x00, next_serial, next_expected, encrypt_game_body(precache_body, tea_key)),
+                        (host, port),
+                    )
+                    print(f"[->] Game 0x15 Map Precached sent (serial={next_serial}, map='{new_map}')")
+                    next_serial = (next_serial + 1) & 0xFFFF
+                    if sent_loaded:
+                        loaded_body = pack_game_frame(build_client_loaded_1a())
+                        sock.sendto(
+                            build_gt2_reliable(0x00, next_serial, next_expected, encrypt_game_body(loaded_body, tea_key)),
+                            (host, port),
+                        )
+                        print(f"[->] Game 0x1a Client Loaded sent (serial={next_serial})")
+                        next_serial = (next_serial + 1) & 0xFFFF
+                    in_pgcr = False
+                    next_update_at = time.monotonic() + tick_interval
+
         while time.monotonic() < deadline:
             now = time.monotonic()
-            if sent_loaded and now >= next_update_at:
+            if sent_loaded and not in_pgcr and now >= next_update_at:
                 update_id = (update_id + 1) & 0x3F
                 elapsed = now - start_ingame
 
@@ -437,9 +498,10 @@ def cmd_join(
                     if len(body) >= 3:
                         mtype = (int.from_bytes(body[:3], "little") >> 13) & 0x3F
                         unr_counts[mtype] = unr_counts.get(mtype, 0) + 1
-                    _handle_world_packet(
+                    decoded = _handle_world_packet(
                         body, player_baselines, obj_baselines, my_pos, remote_players, biped_to_player, roster, score_state
                     )
+                    _process_decoded(decoded)
                 else:
                     print(f"[<-] UNR game pkt CRC FAIL ({len(body)} B)")
                 continue
@@ -460,9 +522,10 @@ def cmd_join(
                 sock.sendto(build_gt2_ack(next_expected), (host, port))
                 print(f"[<-] REL game pkt (serial={pkt['serial']}, {len(body)} B, crc_ok={crc_ok}): {body[:16].hex()}")
                 if crc_ok:
-                    _handle_world_packet(
+                    decoded = _handle_world_packet(
                         body, player_baselines, obj_baselines, my_pos, remote_players, biped_to_player, roster, score_state
                     )
+                    _process_decoded(decoded)
                 if not sent_loaded and len(body) == 10 and (body[1] & 0x0F) == 0x00:
                     sub = unpack_shifted_subpacket(body)
                     if len(sub) >= 8 and sub[-1] == 0x06:

@@ -752,6 +752,39 @@ def decode_world_packet(
             "f32": f32,
         })
 
+    # 0x16: game-engine state transition (1=GAME_OVER, 2=PGCR, 3=POST_PGCR)
+    if mtype == 0x16:
+        if hf == 1:
+            pres = br.read(1)
+            if not pres:
+                return None
+        state = br.read(32)
+        if state is None:
+            return None
+        return ("game_state", {"state": state})
+
+    # 0x17: map reset trigger (sv_map_reset)
+    if mtype == 0x17:
+        if hf == 1:
+            pres = br.read(1)
+            if not pres:
+                return None
+        flag = br.read(1)
+        if flag is None:
+            return None
+        return ("map_reset", {"flag": flag})
+
+    # 0x19: multiplayer sound event
+    if mtype == 0x19:
+        if hf == 1:
+            pres = br.read(1)
+            if not pres:
+                return None
+        sound_id = br.read(32)
+        if sound_id is None:
+            return None
+        return ("mp_sound", {"sound_id": sound_id})
+
     # 0x18: multiplayer kill / death / betrayal / HUD event
     if mtype == 0x18:
         pres = br.read(3) if hf == 1 else 0b111
