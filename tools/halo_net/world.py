@@ -642,6 +642,26 @@ def decode_world_packet(
             "f32": f32,
         })
 
+    # 0x18: multiplayer kill / death / betrayal / HUD event
+    if mtype == 0x18:
+        pres = br.read(3) if hf == 1 else 0b111
+        if pres is None:
+            return None
+        pidx = br.read(5) if (pres & (1 << 0)) else None
+        event_id = br.read(32) if (pres & (1 << 1)) else None
+        target_handle = br.read(32) if (pres & (1 << 2)) else None
+        if (
+            ((pres & (1 << 0)) and pidx is None)
+            or ((pres & (1 << 1)) and event_id is None)
+            or ((pres & (1 << 2)) and target_handle is None)
+        ):
+            return None
+        return ("hud_event", {
+            "player_index": pidx,
+            "event_id": event_id,
+            "target_handle": target_handle,
+        })
+
     # 0x35: batch player ping sync (max_count = 16)
     if mtype == 0x35:
         count_m1 = br.read(4)

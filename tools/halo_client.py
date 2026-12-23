@@ -76,6 +76,11 @@ _ACTION_NAMES = {
     11: "flip_vehicle",
 }
 
+_HUD_EVENT_NAMES = {
+    0x08: "KILL",
+    0x0D: "BETRAYAL",
+}
+
 
 def _handle_world_packet(
     body: bytes,
@@ -201,6 +206,14 @@ def _handle_world_packet(
             f"[action 0x0a] player={label} action={act_label} ({act_id}) "
             f"id={info['event_id']} obj1={info['obj1']} sub={info['u16_b']} obj2={info['obj2']}"
         )
+    elif kind == "hud_event":
+        pidx = info["player_index"]
+        label = roster.get(pidx, {}).get("name", f"#{pidx}") if pidx is not None else "None"
+        event_id = info["event_id"]
+        ev_label = _HUD_EVENT_NAMES.get(event_id, f"0x{event_id:02x}") if event_id is not None else "None"
+        target = info["target_handle"]
+        target_str = f"0x{target & 0xFFFF:04x} (0x{target:08x})" if target is not None else "None"
+        print(f"[hud 0x18] {ev_label} player={label} target={target_str}")
 
 
 def cmd_join(
