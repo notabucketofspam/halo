@@ -279,7 +279,12 @@ def cmd_join(
                     _handle_world_packet(
                         body, player_baselines, obj_baselines, my_pos, remote_players, biped_to_player
                     )
-
+                if not sent_loaded and len(body) == 10 and (body[1] & 0x0F) == 0x00:
+                    sub = unpack_shifted_subpacket(body)
+                    if len(sub) >= 8 and sub[-1] == 0x06:
+                        reason = struct.unpack(">I", sub[3:7])[0]
+                        print(f"[<-] Game 0x06 Join Rejected (reason={reason})")
+                        return
                 if not sent_loaded:
                     loaded_body = pack_game_frame(build_client_loaded_1a())
                     sock.sendto(
