@@ -50,6 +50,15 @@ def cmd_query(host: str, port: int, timeout: float) -> None:
         print(data.decode("latin-1", errors="replace"))
 
 
+def _format_score_entries(scores: list[int], roster: dict[int, dict]) -> str:
+    parts = []
+    for idx, val in enumerate(scores):
+        if val != 0 or idx in roster:
+            label = roster.get(idx, {}).get("name", f"#{idx}")
+            parts.append(f"{label}={val}")
+    return ", ".join(parts) if parts else "(empty)"
+
+
 def _handle_world_packet(
     body: bytes,
     player_baselines: dict[int, tuple[float, float, float]],
@@ -58,8 +67,9 @@ def _handle_world_packet(
     remote_players: dict[int, tuple[float, float, float]],
     biped_to_player: dict[int, int],
     roster: dict[int, dict],
+    score_state: dict,
 ) -> None:
-    decoded = decode_world_packet(body, player_baselines, obj_baselines)
+    decoded = decode_world_packet(body, player_baselines, obj_baselines, score_state)
     if decoded is None:
         return
     kind, info = decoded
@@ -121,6 +131,24 @@ def _handle_world_packet(
         print(f"[chat ch={info['channel']}] {sender_name}: {info['text']}")
     elif kind == "rcon_response":
         print(f"[rcon] {info['text']}")
+    elif kind == "scoreboard":
+        mode = info["mode"]
+        if mode == "CTF":
+            red, blue = info["scores"][0], info["scores"][1]
+            print(f"[score CTF] red={red} blue={blue} state={info['state']} hdr={info['header']}")
+        elif mode == "Slayer":
+            s0 = _format_score_entries(info["scores_0"], roster)
+            s1 = _format_score_entries(info["scores_1"], roster)
+            print(f"[score Slayer] [{s0}] | [{s1}]")
+        elif mode == "Oddball":
+            s0 = _format_score_entries(info["scores_0"], roster)
+            print(f"[score Oddball] [{s0}]")
+        elif mode == "King":
+            s0 = _format_score_entries(info["scores"], roster)
+            print(f"[score King] [{s0}] hill={info['hill_state']}")
+        elif mode == "Race":
+            s0 = _format_score_entries(info["scores_0"], roster)
+            print(f"[score Race] [{s0}] f3={info['field_3']} f4={info['field_4']}")
 
 
 def cmd_join(
@@ -251,6 +279,7 @@ def cmd_join(
         remote_players: dict[int, tuple[float, float, float]] = {}
         biped_to_player: dict[int, int] = {}
         roster: dict[int, dict] = {}
+        score_state: dict = {}
         unr_counts: dict[int, int] = {}
 
         while time.monotonic() < deadline:
@@ -320,7 +349,7 @@ def cmd_join(
                         mtype = (int.from_bytes(body[:3], "little") >> 13) & 0x3F
                         unr_counts[mtype] = unr_counts.get(mtype, 0) + 1
                     _handle_world_packet(
-                        body, player_baselines, obj_baselines, my_pos, remote_players, biped_to_player, roster
+                        body, player_baselines, obj_baselines, my_pos, remote_players, biped_to_player, roster, score_state
                     )
                 else:
                     print(f"[<-] UNR game pkt CRC FAIL ({len(body)} B)")
@@ -343,7 +372,7 @@ def cmd_join(
                 print(f"[<-] REL game pkt (serial={pkt['serial']}, {len(body)} B, crc_ok={crc_ok}): {body[:16].hex()}")
                 if crc_ok:
                     _handle_world_packet(
-                        body, player_baselines, obj_baselines, my_pos, remote_players, biped_to_player, roster
+                        body, player_baselines, obj_baselines, my_pos, remote_players, biped_to_player, roster, score_state
                     )
                 if not sent_loaded and len(body) == 10 and (body[1] & 0x0F) == 0x00:
                     sub = unpack_shifted_subpacket(body)

@@ -234,12 +234,173 @@ def _decode_roster_21(br: BitReader, hf: int) -> dict | None:
     }
 
 
+def _read_int32_array(
+    br: BitReader,
+    hf: int,
+    count: int,
+    baseline: list[int],
+) -> list[int] | None:
+    if len(baseline) < count:
+        baseline.extend([0] * (count - len(baseline)))
+    if hf == 0:
+        vals = []
+        for _ in range(count):
+            v = br.read(32)
+            if v is None:
+                return None
+            vals.append(v)
+        baseline[:count] = vals
+        return list(baseline)
+    mask = br.read(count)
+    if mask is None:
+        return None
+    for i in range(count):
+        if (mask >> i) & 1:
+            v = br.read(32)
+            if v is None:
+                return None
+            baseline[i] = v
+    return list(baseline)
+
+
+def _decode_scoreboard(
+    br: BitReader,
+    hf: int,
+    mtype: int,
+    score_state: dict,
+) -> tuple[str, dict] | None:
+    state = score_state.setdefault(mtype, {})
+    if mtype == 0x10:
+        # Slayer: 2-bit presence mask, two 16-slot int32 arrays
+        pres = br.read(2) if hf == 1 else 0b11
+        if pres is None:
+            return None
+        arr0 = state.setdefault("scores_0", [0] * 16)
+        arr1 = state.setdefault("scores_1", [0] * 16)
+        if pres & (1 << 0):
+            res = _read_int32_array(br, hf, 16, arr0)
+            if res is None:
+                return None
+        if pres & (1 << 1):
+            res = _read_int32_array(br, hf, 16, arr1)
+            if res is None:
+                return None
+        return ("scoreboard", {
+            "mtype": mtype,
+            "mode": "Slayer",
+            "scores_0": list(arr0),
+            "scores_1": list(arr1),
+        })
+
+    if mtype == 0x11:
+        # CTF: 32-bit header field, 2-bit presence mask, 2-slot int32 array, 8-bit integer_small
+        header_val = br.read(32)
+        if header_val is None:
+            return None
+        state["header"] = header_val
+        pres = br.read(2) if hf == 1 else 0b11
+        if pres is None:
+            return None
+        scores = state.setdefault("scores", [0, 0])
+        if pres & (1 << 0):
+            res = _read_int32_array(br, hf, 2, scores)
+            if res is None:
+                return None
+        if pres & (1 << 1):
+            st = br.read(8)
+            if st is None:
+                return None
+            state["state"] = st
+        return ("scoreboard", {
+            "mtype": mtype,
+            "mode": "CTF",
+            "header": state.get("header", 0),
+            "scores": list(scores),
+            "state": state.get("state", 0),
+        })
+
+    if mtype == 0x12:
+        # Oddball: 3-bit presence mask, three 16-slot int32 arrays
+        pres = br.read(3) if hf == 1 else 0b111
+        if pres is None:
+            return None
+        arrs = [state.setdefault(f"scores_{i}", [0] * 16) for i in range(3)]
+        for i in range(3):
+            if pres & (1 << i):
+                res = _read_int32_array(br, hf, 16, arrs[i])
+                if res is None:
+                    return None
+        return ("scoreboard", {
+            "mtype": mtype,
+            "mode": "Oddball",
+            "scores_0": list(arrs[0]),
+            "scores_1": list(arrs[1]),
+            "scores_2": list(arrs[2]),
+        })
+
+    if mtype == 0x13:
+        # King of the Hill: 2-bit presence mask, one 16-slot int32 array + 32-bit integer_large
+        pres = br.read(2) if hf == 1 else 0b11
+        if pres is None:
+            return None
+        scores = state.setdefault("scores", [0] * 16)
+        if pres & (1 << 0):
+            res = _read_int32_array(br, hf, 16, scores)
+            if res is None:
+                return None
+        if pres & (1 << 1):
+            val = br.read(32)
+            if val is None:
+                return None
+            state["hill_state"] = val
+        return ("scoreboard", {
+            "mtype": mtype,
+            "mode": "King",
+            "scores": list(scores),
+            "hill_state": state.get("hill_state", 0),
+        })
+
+    if mtype == 0x14:
+        # Race: 5-bit presence mask, three 16-slot int32 arrays + two 32-bit integer_large fields
+        pres = br.read(5) if hf == 1 else 0b11111
+        if pres is None:
+            return None
+        arrs = [state.setdefault(f"scores_{i}", [0] * 16) for i in range(3)]
+        for i in range(3):
+            if pres & (1 << i):
+                res = _read_int32_array(br, hf, 16, arrs[i])
+                if res is None:
+                    return None
+        if pres & (1 << 3):
+            val = br.read(32)
+            if val is None:
+                return None
+            state["field_3"] = val
+        if pres & (1 << 4):
+            val = br.read(32)
+            if val is None:
+                return None
+            state["field_4"] = val
+        return ("scoreboard", {
+            "mtype": mtype,
+            "mode": "Race",
+            "scores_0": list(arrs[0]),
+            "scores_1": list(arrs[1]),
+            "scores_2": list(arrs[2]),
+            "field_3": state.get("field_3", 0),
+            "field_4": state.get("field_4", 0),
+        })
+
+    return None
+
+
 def decode_world_packet(
     body: bytes,
     player_baselines: dict[int, tuple[float, float, float]],
     obj_baselines: dict[int, tuple[float, float, float]],
+    score_state: dict | None = None,
 ) -> tuple[str, dict] | None:
-    """Decode key server-to-client world-state messages (0x23, 0x08, 0x27-0x2a, 0x0f, 0x21, 0x05)."""
+    """Decode key server-to-client world-state messages (0x23, 0x08, 0x10-0x14, 0x27-0x2a, 0x0f, 0x21, 0x05)."""
     if len(body) < 4:
         return None
     br = BitReader(body, 11)
@@ -358,6 +519,10 @@ def decode_world_packet(
         if text is None:
             return None
         return ("rcon_response", {"text": text})
+
+    # 0x10-0x14: game-engine scoreboard updates
+    if mtype in (0x10, 0x11, 0x12, 0x13, 0x14):
+        return _decode_scoreboard(br, hf, mtype, score_state if score_state is not None else {})
 
     # 0x21: initial server info & player roster
     if mtype == 0x21:
