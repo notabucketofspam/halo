@@ -59,6 +59,24 @@ def _format_score_entries(scores: list[int], roster: dict[int, dict]) -> str:
     return ", ".join(parts) if parts else "(empty)"
 
 
+_CHAT_CHANNELS = {
+    0: "ALL",
+    1: "TEAM",
+    2: "VEH",
+    3: "SERVER",
+    4: "HUD",
+}
+
+_ACTION_NAMES = {
+    5: "use_device",
+    6: "swap_weapon",
+    7: "pickup",
+    8: "enter_vehicle",
+    9: "enter_vehicle",
+    11: "flip_vehicle",
+}
+
+
 def _handle_world_packet(
     body: bytes,
     player_baselines: dict[int, tuple[float, float, float]],
@@ -128,7 +146,8 @@ def _handle_world_packet(
     elif kind == "chat":
         sender = info["sender"]
         sender_name = roster.get(sender, {}).get("name", f"#{sender}")
-        print(f"[chat ch={info['channel']}] {sender_name}: {info['text']}")
+        ch_label = _CHAT_CHANNELS.get(info["channel"], f"ch={info['channel']}")
+        print(f"[chat {ch_label}] {sender_name}: {info['text']}")
     elif kind == "rcon_response":
         print(f"[rcon] {info['text']}")
     elif kind == "scoreboard":
@@ -149,21 +168,38 @@ def _handle_world_packet(
         elif mode == "Race":
             s0 = _format_score_entries(info["scores_0"], roster)
             print(f"[score Race] [{s0}] f3={info['field_3']} f4={info['field_4']}")
+    elif kind == "player_stats":
+        pidx = info["player_index"]
+        label = roster.get(pidx, {}).get("name", f"#{pidx}") if pidx is not None else "None"
+        print(
+            f"[stats 0x15] player={label} stats={info['stats']} "
+            f"u32={info['u32']} flag={info['flag']} f32={info['f32']}"
+        )
+    elif kind == "pings":
+        parts = []
+        for entry in info:
+            slot = entry["slot"]
+            label = roster.get(slot, {}).get("name", f"#{slot}") if slot is not None else "None"
+            parts.append(f"{label}={entry['ping']}ms")
+        print(f"[pings 0x35] {', '.join(parts) if parts else '(empty)'}")
     elif kind == "event_07":
         pidx = info["player_index"]
         label = roster.get(pidx, {}).get("name", f"#{pidx}") if pidx is not None else "None"
         print(
-            f"[event 0x07] sub={info['subtype']} arg1={info['arg1']} "
-            f"player={label} arg2={info['arg2']}"
+            f"[player_add 0x07] slot={info['subtype']} datum={info['arg1']} "
+            f"player={label} info={info['arg2']}"
         )
     elif kind == "event_09":
-        print(f"[event 0x09] oid={info['object_index']} flag={info['flag']}")
+        action = "vehicle_exit" if info["flag"] else "vehicle_enter"
+        print(f"[{action} 0x09] oid={info['object_index']} is_exiting={info['flag']}")
     elif kind == "event_0a":
         pidx = info["player_index"]
         label = roster.get(pidx, {}).get("name", f"#{pidx}") if pidx is not None else "None"
+        act_id = info["u16_a"]
+        act_label = _ACTION_NAMES.get(act_id, f"action_{act_id}") if act_id is not None else "None"
         print(
-            f"[event 0x0a] player={label} id={info['event_id']} "
-            f"obj1={info['obj1']} u16=({info['u16_a']}, {info['u16_b']}) obj2={info['obj2']}"
+            f"[action 0x0a] player={label} action={act_label} ({act_id}) "
+            f"id={info['event_id']} obj1={info['obj1']} sub={info['u16_b']} obj2={info['obj2']}"
         )
 
 

@@ -600,6 +600,65 @@ def decode_world_packet(
             "obj2": obj2,
         })
 
+    # 0x15: per-player scoreboard / stats update
+    if mtype == 0x15:
+        pres = br.read(17) if hf == 1 else ((1 << 17) - 1)
+        if pres is None:
+            return None
+        pidx = br.read(5) if hf == 1 else None
+        if hf == 1 and pidx is None:
+            return None
+        stats: list[int | None] = []
+        for i in range(14):
+            if pres & (1 << i):
+                val = br.read(16)
+                if val is None:
+                    return None
+                stats.append(val)
+            else:
+                stats.append(None)
+        u32: int | None = None
+        if pres & (1 << 14):
+            u32 = br.read(32)
+            if u32 is None:
+                return None
+        flag: bool | None = None
+        if pres & (1 << 15):
+            raw_flag = br.read(1)
+            if raw_flag is None:
+                return None
+            flag = bool(raw_flag)
+        f32: float | None = None
+        if pres & (1 << 16):
+            raw_f = br.read(32)
+            if raw_f is None:
+                return None
+            f32 = struct.unpack("<f", struct.pack("<I", raw_f))[0]
+        return ("player_stats", {
+            "player_index": pidx,
+            "stats": stats,
+            "u32": u32,
+            "flag": flag,
+            "f32": f32,
+        })
+
+    # 0x35: batch player ping sync (max_count = 16)
+    if mtype == 0x35:
+        count_m1 = br.read(4)
+        if count_m1 is None:
+            return None
+        entries: list[dict] = []
+        for _ in range(count_m1 + 1):
+            pres = br.read(2) if hf == 1 else 0b11
+            if pres is None:
+                return None
+            slot = br.read(8) if (pres & 1) else None
+            ping = br.read(32) if (pres & 2) else None
+            if ((pres & 1) and slot is None) or ((pres & 2) and ping is None):
+                return None
+            entries.append({"slot": slot, "ping": ping})
+        return ("pings", entries)
+
     # 0x05: remote entity/biped state (keyed by object_index)
     if mtype == 0x05:
         pres = br.read(6) if hf == 1 else 0b111111
