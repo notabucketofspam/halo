@@ -50,12 +50,196 @@ def _read_locality_pos(
     return coords
 
 
+_UNIVERSAL_VARIANT_WIDTHS = (
+    1, 8, 8, 8, 9, 32, 1, 8, 8, 8,
+    32, 32, 32, 32, 32, 32, 32, 32, 32, 32,
+    8, 32, 1, 32,
+)
+
+
+def _read_wide_str(br: BitReader, len_bits: int) -> str | None:
+    length = br.read(len_bits)
+    if length is None:
+        return None
+    chars = []
+    for _ in range(length):
+        c = br.read(16)
+        if c is None:
+            return None
+        chars.append(chr(c))
+    return "".join(chars)
+
+
+def _read_ascii_str(br: BitReader, len_bits: int) -> str | None:
+    length = br.read(len_bits)
+    if length is None:
+        return None
+    raw = bytearray()
+    for _ in range(length):
+        b = br.read(8)
+        if b is None:
+            return None
+        raw.append(b)
+    return raw.decode("ascii", errors="replace")
+
+
+def _skip_bits(br: BitReader, n: int) -> bool:
+    if br.pos + n > br.total_bits:
+        return False
+    br.pos += n
+    return True
+
+
+def _decode_roster_21(br: BitReader, hf: int) -> dict | None:
+    pres = br.read(11) if hf == 1 else 0x7FF
+    if pres is None:
+        return None
+
+    server_name: str | None = None
+    map_name: str | None = None
+    variant_name: str | None = None
+    max_players: int | None = None
+    player_count: int | None = None
+    players: list[dict] = []
+
+    # 0: network_game_name (Kind 6, max_chars=64 -> 7-bit len + UTF-16LE)
+    if pres & (1 << 0):
+        server_name = _read_wide_str(br, 7)
+        if server_name is None:
+            return None
+
+    # 1: network_map (Kind 9, num_fields=2)
+    if pres & (1 << 1):
+        map_pres = br.read(2) if hf == 1 else 0b11
+        if map_pres is None:
+            return None
+        if (map_pres & 1) and not _skip_bits(br, 32):
+            return None
+        if map_pres & 2:
+            map_name = _read_ascii_str(br, 8)
+            if map_name is None:
+                return None
+
+    # 2: game_variant (Kind 9, num_fields=5)
+    if pres & (1 << 2):
+        gv_pres = br.read(5) if hf == 1 else 0b11111
+        if gv_pres is None:
+            return None
+        if gv_pres & 1:
+            variant_name = _read_wide_str(br, 5)
+            if variant_name is None:
+                return None
+        if (gv_pres & 2) and not _skip_bits(br, 32):
+            return None
+        if gv_pres & 4:
+            uv_pres = br.read(24) if hf == 1 else ((1 << 24) - 1)
+            if uv_pres is None:
+                return None
+            for idx, width in enumerate(_UNIVERSAL_VARIANT_WIDTHS):
+                if (uv_pres >> idx) & 1:
+                    if not _skip_bits(br, width):
+                        return None
+        if gv_pres & 8:
+            if hf == 1:
+                ge_mask = br.read(56)
+                if ge_mask is None:
+                    return None
+                for i in range(56):
+                    if ((ge_mask >> i) & 1) and not _skip_bits(br, 8):
+                        return None
+            else:
+                if not _skip_bits(br, 56 * 8):
+                    return None
+        if (gv_pres & 16) and not _skip_bits(br, 1):
+            return None
+
+    # 3: state byte
+    if (pres & (1 << 3)) and not _skip_bits(br, 8):
+        return None
+    # 4: max_players
+    if pres & (1 << 4):
+        max_players = br.read(8)
+        if max_players is None:
+            return None
+    # 5: flags word
+    if (pres & (1 << 5)) and not _skip_bits(br, 16):
+        return None
+    # 6: player_count
+    if pres & (1 << 6):
+        player_count = br.read(16)
+        if player_count is None:
+            return None
+
+    # 7: network_game_players (16 slots)
+    if pres & (1 << 7):
+        slot_mask = br.read(16) if hf == 1 else 0xFFFF
+        if slot_mask is None:
+            return None
+        for slot in range(16):
+            if not ((slot_mask >> slot) & 1):
+                continue
+            p_pres = br.read(7) if hf == 1 else 0x7F
+            if p_pres is None:
+                return None
+            entry: dict = {"slot": slot}
+            if p_pres & (1 << 0):
+                pname = _read_wide_str(br, 4)
+                if pname is None:
+                    return None
+                entry["name"] = pname
+            if p_pres & (1 << 1):
+                val = br.read(16)
+                if val is None:
+                    return None
+                entry["meta_18"] = val
+            if p_pres & (1 << 2):
+                val = br.read(16)
+                if val is None:
+                    return None
+                entry["meta_1a"] = val
+            if p_pres & (1 << 3):
+                val = br.read(8)
+                if val is None:
+                    return None
+                entry["machine_index"] = val
+            if p_pres & (1 << 4):
+                val = br.read(8)
+                if val is None:
+                    return None
+                entry["controller_index"] = val
+            if p_pres & (1 << 5):
+                val = br.read(8)
+                if val is None:
+                    return None
+                entry["team"] = val
+            if p_pres & (1 << 6):
+                val = br.read(8)
+                if val is None:
+                    return None
+                entry["player_list_index"] = val
+            players.append(entry)
+
+    # 8..10: trailing integer_large fields (optional if truncated)
+    for bit_idx in (8, 9, 10):
+        if pres & (1 << bit_idx):
+            br.read(32)
+
+    return {
+        "server_name": server_name,
+        "map_name": map_name,
+        "variant_name": variant_name,
+        "max_players": max_players,
+        "player_count": player_count,
+        "players": players,
+    }
+
+
 def decode_world_packet(
     body: bytes,
     player_baselines: dict[int, tuple[float, float, float]],
     obj_baselines: dict[int, tuple[float, float, float]],
 ) -> tuple[str, dict] | None:
-    """Decode key server-to-client world-state messages (0x23, 0x08, 0x27-0x2a, 0x05)."""
+    """Decode key server-to-client world-state messages (0x23, 0x08, 0x27-0x2a, 0x0f, 0x21, 0x05)."""
     if len(body) < 4:
         return None
     br = BitReader(body, 11)
@@ -163,6 +347,13 @@ def decode_world_packet(
                 chars.append(chr(c))
             text = "".join(chars)
         return ("chat", {"channel": channel, "sender": sender, "text": text})
+
+    # 0x21: initial server info & player roster
+    if mtype == 0x21:
+        roster_info = _decode_roster_21(br, hf)
+        if roster_info is not None:
+            return ("roster", roster_info)
+        return None
 
     # 0x05: remote entity/biped state (keyed by object_index)
     if mtype == 0x05:

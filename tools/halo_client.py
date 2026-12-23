@@ -29,6 +29,7 @@ from halo_net.packets import (
     DEFAULT_CDKEY_HASH,
     HALO_CE_BUILD_VERSION,
     THROTTLE_FWD,
+    build_chat_0f,
     build_client_loaded_1a,
     build_client_update_0d,
     build_join_request_0e,
@@ -53,6 +54,7 @@ def _handle_world_packet(
     my_pos: list[float | None],
     remote_players: dict[int, tuple[float, float, float]],
     biped_to_player: dict[int, int],
+    roster: dict[int, dict],
 ) -> None:
     decoded = decode_world_packet(body, player_baselines, obj_baselines)
     if decoded is None:
@@ -86,6 +88,34 @@ def _handle_world_packet(
         if oid in biped_to_player:
             remote_players[biped_to_player[oid]] = xyz
         print(f"[obj 0x05] id={oid:3d} xyz=({xyz[0]:.2f}, {xyz[1]:.2f}, {xyz[2]:.2f})")
+    elif kind == "roster":
+        for p in info["players"]:
+            slot = p["slot"]
+            existing = roster.get(slot, {})
+            existing.update(
+                {
+                    k: p[k]
+                    for k in ("name", "team", "machine_index")
+                    if k in p
+                }
+            )
+            if existing.get("name"):
+                roster[slot] = existing
+            elif slot in roster:
+                del roster[slot]
+        players_str = ", ".join(
+            f"[{s}] {d.get('name', '?')} (t={d.get('team', '?')}, m={d.get('machine_index', '?')})"
+            for s, d in sorted(roster.items())
+        )
+        print(
+            f"[roster 0x21] server={info['server_name']!r} map={info['map_name']!r} "
+            f"variant={info['variant_name']!r} players({info['player_count']}/{info['max_players']}): "
+            f"{players_str or '(none)'}"
+        )
+    elif kind == "chat":
+        sender = info["sender"]
+        sender_name = roster.get(sender, {}).get("name", f"#{sender}")
+        print(f"[chat ch={info['channel']}] {sender_name}: {info['text']}")
 
 
 def cmd_join(
@@ -101,6 +131,7 @@ def cmd_join(
     track: bool,
     machine_index: int,
     flags: int | None,
+    say: str | None,
 ) -> None:
     priv_exp, client_key_seed = dh_generate_keypair()
     cdkey_hash = (
@@ -201,6 +232,7 @@ def cmd_join(
         my_pos: list[float | None] = [None, None, None]
         remote_players: dict[int, tuple[float, float, float]] = {}
         biped_to_player: dict[int, int] = {}
+        roster: dict[int, dict] = {}
         unr_counts: dict[int, int] = {}
 
         while time.monotonic() < deadline:
@@ -270,7 +302,7 @@ def cmd_join(
                         mtype = (int.from_bytes(body[:3], "little") >> 13) & 0x3F
                         unr_counts[mtype] = unr_counts.get(mtype, 0) + 1
                     _handle_world_packet(
-                        body, player_baselines, obj_baselines, my_pos, remote_players, biped_to_player
+                        body, player_baselines, obj_baselines, my_pos, remote_players, biped_to_player, roster
                     )
                 else:
                     print(f"[<-] UNR game pkt CRC FAIL ({len(body)} B)")
@@ -293,7 +325,7 @@ def cmd_join(
                 print(f"[<-] REL game pkt (serial={pkt['serial']}, {len(body)} B, crc_ok={crc_ok}): {body[:16].hex()}")
                 if crc_ok:
                     _handle_world_packet(
-                        body, player_baselines, obj_baselines, my_pos, remote_players, biped_to_player
+                        body, player_baselines, obj_baselines, my_pos, remote_players, biped_to_player, roster
                     )
                 if not sent_loaded and len(body) == 10 and (body[1] & 0x0F) == 0x00:
                     sub = unpack_shifted_subpacket(body)
@@ -327,6 +359,15 @@ def cmd_join(
                     print(f"[->] Initial 0x0d (update_id=0, {len(init_0d)} B) sent (serial={next_serial})")
                     next_serial = (next_serial + 1) & 0xFFFF
 
+                    if say is not None:
+                        chat_pkt = build_chat_0f(say, channel=0)
+                        sock.sendto(
+                            build_gt2_reliable(0x00, next_serial, next_expected, encrypt_game_body(chat_pkt, tea_key)),
+                            (host, port),
+                        )
+                        print(f"[->] Game 0x0f chat sent (serial={next_serial}): {say!r}")
+                        next_serial = (next_serial + 1) & 0xFFFF
+
                     sent_loaded = True
                     start_ingame = time.monotonic()
                     next_update_at = start_ingame + tick_interval
@@ -352,6 +393,7 @@ def main() -> None:
     parser.add_argument("--track", action="store_true", help="Aim yaw/pitch toward the first detected remote player")
     parser.add_argument("--machine-index", type=int, default=0)
     parser.add_argument("--flags", type=lambda s: int(s, 0), default=None, help="15-bit control_flags mask (e.g. 0x0002)")
+    parser.add_argument("--say", default=None, help="Optional in-game chat message (0x0f) to send after joining")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--query", action="store_true", help="Send GameSpy \\status\\ query")
     group.add_argument("--join", action="store_true", help="Complete GT2 handshake and stay in match")
@@ -373,6 +415,7 @@ def main() -> None:
             args.track,
             args.machine_index,
             args.flags,
+            args.say,
         )
 
 
