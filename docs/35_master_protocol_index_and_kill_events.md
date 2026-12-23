@@ -50,27 +50,27 @@ All header fields were read directly from `haloceded.exe` memory (`PTR_DAT_00557
 | `0x1f` | `31` | `0x005a6c48` | `1` | `0x00597f98` (empty) | `12` | — | Object state update |
 | `0x20` | `32` | `0x005a7320` | `1` | `0x00597f98` (empty) | `16` | — | Object state update |
 | `0x21` | `33` | `0x005a96a0` | `1` | `0x00597f98` (empty) | `11` | — | **Player roster / pregame join state** (`docs/26`, `docs/27`, `docs/28`) |
-| `0x22` | `34` | `0x005ac238` | `1` | `0x00597f98` (empty) | `2` | — | Session / game state message |
+| `0x22` | `34` | `0x005ac238` | `1` | `0x00597f98` (empty) | `2` | `FUN_004d89f0` | **Protocol parameters array** (`docs/40`) |
 | `0x23` | `35` | `0x005aa9d8` | `1` | `0x00597f98` (empty) | `3` | — | **Server update** (`docs/17`) |
-| `0x24` | `36` | `0x005aaa40` | `1` | `0x00597f98` (empty) | `8` | — | World / server update |
-| `0x25` | `37` | `0x005aab40` | `1` | `0x005aaaf8` | `7` | — | Headered update |
+| `0x24` | `36` | `0x005aaa40` | `1` | `0x00597f98` (empty) | `8` | `FUN_004d4da0` | **Local player vehicle/physics state update** (`docs/40`) |
+| `0x25` | `37` | `0x005aab40` | `1` | `0x005aaaf8` | `7` | `FUN_004d4340`, `FUN_004d4840` | **Remote player action update** (`docs/40`) |
 | `0x26` | `38` | `0x005aabe8` | `16` | `0x005aaaf8` | `7` | — | **Batched server update** (`max_count = 16`; `docs/17`) |
-| `0x27` | `39` | `0x005aacd8` | `1` | `0x005aac90` | `1` | — | Headered 1-field update |
+| `0x27` | `39` | `0x005aacd8` | `1` | `0x005aac90` | `1` | `FUN_004d4840` | **Remote player position update** (headered; `docs/40`) |
 | `0x28` | `40` | `0x005aad20` | `1` | `0x005aac90` | `6` | — | Headered update |
 | `0x29` | `41` | `0x005aae10` | `1` | `0x005aadb8` | `8` | — | **Bit-aligned state update** (`docs/25`) |
 | `0x2a` | `42` | `0x005aaec8` | `1` | `0x005aadb8` | `13` | — | Headered state update |
-| `0x2b` | `43` | `0x005a71b8` | `1` | `0x00597f98` (empty) | `4` | — | Object / world message |
-| `0x2c` | `44` | `0x005a7150` | `1` | `0x00597f98` (empty) | `3` | — | Object / world message |
-| `0x2d` | `45` | `0x005a7230` | `1` | `0x00597f98` (empty) | `4` | — | Object / world message |
-| `0x2e` | `46` | `0x005a72a8` | `1` | `0x00597f98` (empty) | `4` | — | Object / world message |
-| `0x2f` | `47` | `0x00598998` | `1` | `0x00597f98` (empty) | `3` | — | Game state message |
-| `0x30` | `48` | `0x005a6eb8` | `1` | `0x00597f98` (empty) | `2` | — | Object / world message |
-| `0x31` | `49` | `0x005ac0f0` | `1` | `0x00597f98` (empty) | `3` | — | Session / engine message |
-| `0x32` | `50` | `0x005ac158` | `1` | `0x00597f98` (empty) | `3` | — | Session / engine message |
-| `0x33` | `51` | `0x005a6f28` | `1` | `0x00597f98` (empty) | `3` | — | Object / world message |
+| `0x2b` | `43` | `0x005a71b8` | `1` | `0x00597f98` (empty) | `4` | `FUN_004b0260` | **Object/item 3×`int16` state event** (`57` bits; `docs/40`) |
+| `0x2c` | `44` | `0x005a7150` | `1` | `0x00597f98` (empty) | `3` | `FUN_004af300` | **Object/item 2×`int16` state event** (`41` bits; `docs/40`) |
+| `0x2d` | `45` | `0x005a7230` | `1` | `0x00597f98` (empty) | `4` | `FUN_004b05a0` | **Object/item 3×`int16` state event** (`57` bits; `docs/40`) |
+| `0x2e` | `46` | `0x005a72a8` | `1` | `0x00597f98` (empty) | `4` | `FUN_004b17f0` | **Object/item 3×`int16` state event** (`57` bits; `docs/40`) |
+| `0x2f` | `47` | `0x00598998` | `1` | `0x00597f98` (empty) | `3` | `FUN_0045b2d0` | **Game/object damage or event sync** (`57` bits; `docs/40`) |
+| `0x30` | `48` | `0x005a6eb8` | `1` | `0x00597f98` (empty) | `2` | `FUN_004aa850` | **Object position sync** (`105` bits; `docs/40`) |
+| `0x31` | `49` | `0x005ac0f0` | `1` | `0x00597f98` (empty) | `3` | `FUN_004dc690` | **Object float + 16-bit normal state update** (`57` bits; `docs/40`) |
+| `0x32` | `50` | `0x005ac158` | `1` | `0x00597f98` (empty) | `3` | `FUN_004dae60` | **Object 6-bit state + boolean flag update** (`16` bits; `docs/40`) |
+| `0x33` | `51` | `0x005a6f28` | `1` | `0x00597f98` (empty) | `3` | `FUN_004abf10` | **Object-pair + `int16` interaction/event** (`34` bits; `docs/40`) |
 | `0x34` | `52` | `0x005a8e18` | `1` | `0x00597f98` (empty) | `1` | `FUN_004c6300` | **Player ping / latency update** (`player + 0xdc`; `docs/34`) |
 | `0x35` | `53` | `0x005aa4a8` | `16` | `0x00597f98` (empty) | `2` | `FUN_004c9710` | **Batch player ping / latency sync** (`max_count = 16`; `docs/34`) |
-| `0x36` | `54` | `0x005aa840` | `1` | `0x00597f98` (empty) | `1` | — | Server / network control message |
+| `0x36` | `54` | `0x005aa840` | `1` | `0x00597f98` (empty) | `1` | `FUN_004d1b70` | **MOTD (Message of the Day) text** (`docs/40`) |
 | `0x37` | `55` | `0x005aa680` | `1` | `0x00597f98` (empty) | `2` | — | **RCON message** (`docs/30`) |
 | `0x38` | `56` | `0x005aa748` | `1` | `0x00597f98` (empty) | `1` | — | **RCON response** (`docs/30`) |
 
