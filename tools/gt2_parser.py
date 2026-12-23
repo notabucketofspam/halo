@@ -307,19 +307,47 @@ def main():
                 f"shifted_len={len(s):>3d} tail_byte=0x{pkt_type:02x}"
             )
             if frame == "7":
-                # shifted: [02 0c 02 01] [challenge 16B] [map_name cstr] [04]
+                # shifted: [0c 02] [01] [challenge 17B] [map_name cstr] [04]
+                sub_len = (s[0] | (s[1] << 8)) >> 4
+                sub_flags = s[0] & 0x0F
+                version = s[2]
                 chal, _ = decode_cstr(s, 3)
                 map_name, _ = decode_cstr(s, 20)
-                print(f"    -> challenge={chal!r} map_name={map_name!r} packet_type=0x{pkt_type:02x}")
+                print(
+                    f"    -> sub_hdr=(len={sub_len}, flags=0x{sub_flags:x}) ver={version} "
+                    f"challenge={chal!r} map_name={map_name!r} packet_type=0x{pkt_type:02x}"
+                )
             elif frame == "8":
-                # shifted: [inner hdr 3B] [server_name/msg 32B] ... [cdkey_hash cstr] ...
-                msg, _ = decode_cstr(s, 3)
-                hash_str, _ = decode_cstr(s, 37)
-                print(f"    -> field_str={msg!r} cdkey_hash={hash_str[:32]!r} tail_byte=0x{pkt_type:02x}")
+                # shifted: [4c 09] [01] [key 16B] [password wchar_t[9] BE] [cdkey_hash 73B] [flag 1B] [name wchar_t[12] BE] [color uint16[2] BE] [meta 4B] [ver uint32 BE]
+                sub_len = (s[0] | (s[1] << 8)) >> 4
+                sub_flags = s[0] & 0x0F
+                version = s[2]
+                key_16, _ = decode_cstr(s, 3)
+                password = s[0x13:0x25].decode("utf-16-be", errors="replace").split("\x00")[0]
+                cdkey_hash, _ = decode_cstr(s, 0x25)
+                player_flag = s[0x6E]
+                player_name = s[0x6F:0x87].decode("utf-16-be", errors="replace").split("\x00")[0]
+                color = struct.unpack_from(">HH", s, 0x87)
+                meta = s[0x8B:0x8F].hex()
+                net_ver = struct.unpack_from(">I", s, 0x8F)[0]
+                print(
+                    f"    -> sub_hdr=(len={sub_len}, flags=0x{sub_flags:x}) ver={version} "
+                    f"key={key_16!r} pw={password!r} cdkey_hash={cdkey_hash[:32]!r} "
+                    f"flag=0x{player_flag:02x} name={player_name!r} color={color} "
+                    f"meta={meta} net_ver=0x{net_ver:08x}"
+                )
             elif frame == "9":
                 print(f"    -> server_settings_preview={s[:24].hex()} tail_byte=0x{pkt_type:02x}")
             elif frame == "10":
-                print(f"    -> ack_or_control_bytes={s.hex()} tail_byte=0x{pkt_type:02x}")
+                # shifted: [8c 00] [01] [payload 4B] [1a]
+                sub_len = (s[0] | (s[1] << 8)) >> 4
+                sub_flags = s[0] & 0x0F
+                version = s[2]
+                payload_hex = s[3:7].hex()
+                print(
+                    f"    -> sub_hdr=(len={sub_len}, flags=0x{sub_flags:x}) ver={version} "
+                    f"payload={payload_hex} packet_type=0x{pkt_type:02x}"
+                )
 
 
 if __name__ == "__main__":
