@@ -136,6 +136,65 @@ def parse_outer_frame_header(body: bytes) -> dict:
     }
 
 
+def read_bits_lsb(data: bytes, bit_pos: int, count: int) -> tuple[int, int]:
+    """Read `count` bits LSB-first starting at `bit_pos` (matches bitstream_read_bits_u32)."""
+    val = 0
+    for i in range(count):
+        b = bit_pos + i
+        bit = (data[b >> 3] >> (b & 7)) & 1
+        val |= bit << i
+    return val, bit_pos + count
+
+
+MSG_0D_FIELDS = [
+    "update_tick_count",
+    "control_flags",
+    "real_0c",
+    "real_10",
+    "digital_throttle",
+    "fixed_width_1bit",
+    "fixed_width_weapon_index",
+    "fixed_width_grenade_index",
+    "integer_medium",
+]
+
+
+def parse_msg_0d(body: bytes) -> dict | None:
+    """Decode outer 11-bit len + 1-bit mode flag + message 0x0d header/presence/update_id."""
+    if len(body) < 4:
+        return None
+    p = 0
+    frame_len, p = read_bits_lsb(body, p, 11)
+    mode_flag, p = read_bits_lsb(body, p, 1)
+    if mode_flag != 1:
+        return None
+    header_flag, p = read_bits_lsb(body, p, 1)
+    msg_type, p = read_bits_lsb(body, p, 6)
+    if msg_type != 0x0D:
+        return None
+    if header_flag:
+        presence = []
+        for _ in range(len(MSG_0D_FIELDS)):
+            bit, p = read_bits_lsb(body, p, 1)
+            presence.append(bit)
+    else:
+        presence = [1] * len(MSG_0D_FIELDS)
+    update_id, p = read_bits_lsb(body, p, 6)
+    total_bits = len(body) * 8
+    rem_bits = "".join(str(read_bits_lsb(body, p + i, 1)[0]) for i in range(max(0, total_bits - p)))
+    present_names = [name for name, flag in zip(MSG_0D_FIELDS, presence) if flag]
+    return {
+        "frame_len": frame_len,
+        "mode_flag": mode_flag,
+        "header_flag": header_flag,
+        "msg_type": msg_type,
+        "presence": presence,
+        "present_fields": present_names,
+        "update_id": update_id,
+        "remaining_bits": rem_bits,
+    }
+
+
 def decode_cstr(data: bytes, offset: int = 0) -> tuple[str, int]:
     """Read a null-terminated ASCII string starting at offset."""
     end = data.find(b"\x00", offset)
@@ -348,6 +407,23 @@ def main():
                     f"    -> sub_hdr=(len={sub_len}, flags=0x{sub_flags:x}) ver={version} "
                     f"payload={payload_hex} packet_type=0x{pkt_type:02x}"
                 )
+
+        print("\n=== In-Game Client Update Message 0x0d (Frames 17, 18, 21, 22, 24, 26, 29) ===")
+        for frame, src, dst, reliable, length, ok, dec in decrypted_rows:
+            if frame not in {"17", "18", "21", "22", "24", "26", "29"} or not ok:
+                continue
+            body = dec[:-4]
+            parsed = parse_msg_0d(body)
+            if parsed is None:
+                print(f"  frame={frame:>2s} (not msg 0x0d) hex={body.hex()}")
+                continue
+            print(
+                f"  frame={frame:>2s} {src}->{dst} len={parsed['frame_len']:2d} mode={parsed['mode_flag']} "
+                f"hflag={parsed['header_flag']} type=0x{parsed['msg_type']:02x} "
+                f"pres={''.join(str(b) for b in parsed['presence'])} "
+                f"update_id={parsed['update_id']:2d} fields={parsed['present_fields']} "
+                f"rem({len(parsed['remaining_bits'])})={parsed['remaining_bits']}"
+            )
 
 
 if __name__ == "__main__":
