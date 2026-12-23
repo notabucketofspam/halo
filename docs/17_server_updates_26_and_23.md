@@ -26,7 +26,7 @@ This document records the bit-level wire schemas for the two dominant live serve
 | Pres Bit | Struct Offset | Type Desc | Name | Write / Read Fn | Config Addr | Bit Width / Format |
 | --- | --- | --- | --- | --- | --- | --- |
 | `0` | `+0x00` | `0x005a8ef0` | `update_tick_count` | — | `0x005a8ee8` (`5`) | **`5`** bits (`0..31`) |
-| `1` | `+0x04` | `0x005a8f80` | `control_flags` | — | `0x005a8f58` (`15`) | **`15`** bits action bitmask |
+| `1` | `+0x04` | `0x005a8f80` | `control_flags` | `0x004d6d60` / `0x004d6e60` | `0x005a8f58` (`15`, 10 enabled) | **`10`** wire bits (enabled bits `[0, 1, 4, 6, 7, 10, 11, 12, 13, 14]`; see `docs/15_control_flags_and_chat.md`) |
 | `2` | `+0x24` | `0x005a6408` | `fixed_width_normal_8bit` | `0x004d7350` / `0x004d7510` | `0x005a63f8` (`8, 8, 20, 20`) | **`16`** bits (quantized normal) |
 | `3` | `+0x10` | `0x005a8fe8` | `digital_throttle` | `0x004d7c00` | `NULL` | **`4`** bits (`fwd+`, `fwd-`, `strafe+`, `strafe-`) |
 | `4` | `+0x18` | `0x005a9058` | `fixed_width_1bit` | — | `0x005a9050` (`1`) | **`1`** bit |

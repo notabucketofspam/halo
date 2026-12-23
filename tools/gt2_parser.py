@@ -160,7 +160,7 @@ MSG_0D_FIELDS = [
 
 MSG_26_FIELDS = [
     ("update_tick_count", 5),
-    ("control_flags", 15),
+    ("control_flags", 10),
     ("fixed_width_normal_8bit", 16),
     ("digital_throttle", 4),
     ("fixed_width_1bit", 1),
