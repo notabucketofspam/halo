@@ -1,2 +1,5 @@
 /docs/OpenSauce
 __pycache__/
+.vs/
+obj/
+x64/
