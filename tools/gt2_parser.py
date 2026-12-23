@@ -265,6 +265,136 @@ def parse_msg_02(body: bytes) -> dict | None:
     }
 
 
+def _read_utf16le_str(data: bytes, bit_pos: int, len_bits: int) -> tuple[str, int]:
+    """Read a Kind 6 wide string: len_bits length prefix + len * 16-bit UTF-16LE chars."""
+    length, bit_pos = read_bits_lsb(data, bit_pos, len_bits)
+    chars = []
+    for _ in range(length):
+        code, bit_pos = read_bits_lsb(data, bit_pos, 16)
+        chars.append(code)
+    raw = b"".join(struct.pack("<H", c) for c in chars)
+    return raw.decode("utf-16-le", errors="replace"), bit_pos
+
+
+UNIVERSAL_VARIANT_FIELDS = [
+    ("field_00_bool", "bool", 1),
+    ("field_01_u8", "u8", 8),
+    ("field_02_u8", "u8", 8),
+    ("field_03_u8", "u8", 8),
+    ("universal_variant_flags", "flags", 9),
+    ("field_08_u32", "u32", 32),
+    ("field_0c_bool", "bool", 1),
+    ("field_0d_u8", "u8", 8),
+    ("field_0e_u8", "u8", 8),
+    ("field_0f_u8", "u8", 8),
+    ("field_10_u32", "u32", 32),
+    ("field_14_u32", "u32", 32),
+    ("field_18_u32", "u32", 32),
+    ("field_1c_u32", "u32", 32),
+    ("field_20_real", "real", 32),
+    ("field_24_u32", "u32", 32),
+    ("field_28_u32", "u32", 32),
+    ("field_2c_u32", "u32", 32),
+    ("field_30_u32", "u32", 32),
+    ("field_34_u32", "u32", 32),
+    ("field_38_u8", "u8", 8),
+    ("field_3c_u32", "u32", 32),
+    ("field_40_bool", "bool", 1),
+    ("field_44_u32", "u32", 32),
+]
+
+
+def parse_msg_21(body: bytes) -> dict | None:
+    """Decode message 0x21 (server info & initial player roster, header_flag=0 full sync)."""
+    if len(body) < 4:
+        return None
+    p = 0
+    frame_len, p = read_bits_lsb(body, p, 11)
+    mode_flag, p = read_bits_lsb(body, p, 1)
+    if mode_flag != 1:
+        return None
+    header_flag, p = read_bits_lsb(body, p, 1)
+    msg_type, p = read_bits_lsb(body, p, 6)
+    if msg_type != 0x21:
+        return None
+
+    game_name, p = _read_utf16le_str(body, p, 7)
+
+    map_int, p = read_bits_lsb(body, p, 32)
+    map_len, p = read_bits_lsb(body, p, 8)
+    map_bytes = bytearray()
+    for _ in range(map_len):
+        b, p = read_bits_lsb(body, p, 8)
+        map_bytes.append(b)
+    map_name = map_bytes.decode("ascii", errors="replace")
+
+    variant_name, p = _read_utf16le_str(body, p, 5)
+    variant_int, p = read_bits_lsb(body, p, 32)
+    universal_variant = {}
+    for fname, fkind, fbits in UNIVERSAL_VARIANT_FIELDS:
+        val, p = read_bits_lsb(body, p, fbits)
+        if fkind == "real":
+            universal_variant[fname] = struct.unpack("<f", struct.pack("<I", val))[0]
+        else:
+            universal_variant[fname] = val
+    game_engine_variant = []
+    for _ in range(56):
+        b, p = read_bits_lsb(body, p, 8)
+        game_engine_variant.append(b)
+    game_variant_flags, p = read_bits_lsb(body, p, 1)
+
+    settings_3, p = read_bits_lsb(body, p, 8)
+    settings_4, p = read_bits_lsb(body, p, 8)
+    settings_5, p = read_bits_lsb(body, p, 16)
+    settings_6, p = read_bits_lsb(body, p, 16)
+
+    players = []
+    for slot in range(16):
+        pname, p = _read_utf16le_str(body, p, 4)
+        m0, p = read_bits_lsb(body, p, 16)
+        m1, p = read_bits_lsb(body, p, 16)
+        s0, p = read_bits_lsb(body, p, 8)
+        s1, p = read_bits_lsb(body, p, 8)
+        s2, p = read_bits_lsb(body, p, 8)
+        s3, p = read_bits_lsb(body, p, 8)
+        players.append({
+            "slot": slot,
+            "name": pname,
+            "color_or_meta_18": m0,
+            "color_or_meta_1a": m1,
+            "machine_index": s0,
+            "controller_index": s1,
+            "team": s2,
+            "player_list_index": s3,
+        })
+
+    trail_8, p = read_bits_lsb(body, p, 32)
+    trail_9, p = read_bits_lsb(body, p, 32)
+    trail_10, p = read_bits_lsb(body, p, 32)
+
+    total_bits = len(body) * 8
+    rem_bits = "".join(str(read_bits_lsb(body, p + i, 1)[0]) for i in range(max(0, total_bits - p)))
+    return {
+        "frame_len": frame_len,
+        "header_flag": header_flag,
+        "network_game_name": game_name,
+        "network_map": {"int": map_int, "name": map_name},
+        "game_variant": {
+            "name": variant_name,
+            "int": variant_int,
+            "universal_variant": universal_variant,
+            "game_engine_variant_hex": bytes(game_engine_variant).hex(),
+            "game_variant_flags": game_variant_flags,
+        },
+        "settings": (settings_3, settings_4, settings_5, settings_6),
+        "players": players,
+        "trailing_ints": (trail_8, trail_9, trail_10),
+        "bits_consumed": p,
+        "total_bits": total_bits,
+        "remaining_bits": rem_bits,
+    }
+
+
 def parse_msg_23(body: bytes) -> dict | None:
     """Decode message 0x23 (local_player_update_sequence_number, update_id, point3d)."""
     if len(body) < 4:
@@ -626,6 +756,26 @@ def main():
                 )
             elif frame == "9":
                 print(f"    -> server_settings_preview={s[:24].hex()} tail_byte=0x{pkt_type:02x}")
+                m21 = parse_msg_21(body)
+                if m21 is not None:
+                    print(f"    -> parse_msg_21: network_game_name={m21['network_game_name']!r}")
+                    print(f"       network_map={m21['network_map']!r}")
+                    gv = m21["game_variant"]
+                    print(
+                        f"       game_variant: name={gv['name']!r} int=0x{gv['int']:08x} "
+                        f"uv_flags=0b{gv['universal_variant']['universal_variant_flags']:09b} "
+                        f"gv_flags={gv['game_variant_flags']} "
+                        f"engine_hex={gv['game_engine_variant_hex'][:32]}..."
+                    )
+                    print(f"       settings(3..6)={m21['settings']}")
+                    for pl in m21["players"]:
+                        if pl["name"] or pl["player_list_index"] != 0xFF:
+                            print(f"       player[{pl['slot']}]: {pl}")
+                    print(f"       trailing_ints(8..10)={m21['trailing_ints']}")
+                    print(
+                        f"       bits={m21['bits_consumed']}/{m21['total_bits']} "
+                        f"rem({len(m21['remaining_bits'])})={m21['remaining_bits']!r}"
+                    )
             elif frame == "10":
                 # shifted: [8c 00] [01] [payload 4B] [1a]
                 sub_len = (s[0] | (s[1] << 8)) >> 4
