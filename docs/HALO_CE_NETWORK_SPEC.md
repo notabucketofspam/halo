@@ -22,15 +22,101 @@ The game server listens on a single UDP socket (default port `2302`, configurabl
 | `len >= 3 && buf[0..1] == 0xFE 0xFE` | GT2 Control / Escape | If `len >= 4 && buf[2..3] == 0xFE 0xFE`, strip the 2-byte escape prefix and pass to the encrypted game payload handler. Otherwise `buf[2] == 0x01` is an unconnected GT2 connect request, `buf[2] == 0x68` (`'h'`) is ignored, `< 8` is GT2 reliable/control, and `>= 8` is extended GT2 control. |
 | All other datagrams (connected peer) | Encrypted Game Payload | Decrypted, CRC32-verified, and dispatched to the GT2 channel handler. |
 
-### 1.2 GT2 UDP Encryption & Reliability
+### 1.2 GT2 UDP Encryption, Handshake & Reliability
 
 1. **Receive Buffer:** Implementations should allocate a 65,535-byte (`0xFFFF`) UDP receive buffer. `WSAECONNRESET` triggers connection teardown handling; `WSAEMSGSIZE` is ignored.
-2. **Encryption & Integrity:** After a GT2 connection is established, game payloads are encrypted on the wire and protected by a trailing **4-byte CRC-32**.
-3. **Channels:**
-   - **Channel 0 (Pre-Game / Reliable Control):** Carries 12-bit-framed `network_game_messages_group` packets (join request `0x0e`, server acceptance/rejection, ready notification, and mid-session map rotation `0x21`).
+2. **GT2 Outer Headers (Byte-Aligned):**
+   - **Reliable Header (`msg_type` `0x00`–`0x06`, 7 bytes):**
+
+     | Offset | Size | Endianness | Field | Notes |
+     | --- | --- | --- | --- | --- |
+     | `+0x00` | `2` B | raw | `magic` | Always `0xFE 0xFE`. |
+     | `+0x02` | `1` B | uint8 | `msg_type` | `0x00`–`0x06` (`0x00` = reliable game data). |
+     | `+0x03` | `2` B | BE `int16` | `serial_number` | Monotonic per-direction reliable sequence number. |
+     | `+0x05` | `2` B | BE `int16` | `expected_serial_number` | Cumulative ACK of peer's next expected serial. |
+
+   - **Unreliable / Control Header (`msg_type` `0x64`–`0x68`, 3 bytes):** `0xFE 0xFE` + 1-byte `msg_type`.
+3. **GT2 Connection Handshake (`0x01`–`0x06`, reliable payloads start at offset `+0x07`):**
+
+   | Type | Name | State Transition | Payload Layout |
+   | --- | --- | --- | --- |
+   | `0x01` | Client Challenge | S: `2 -> 3` | `client_challenge[32]` (ASCII `0x21`–`0x7D`, `>= 32` B). |
+   | `0x02` | Server Challenge | C: `0 -> 1` | `client_challenge_response[32]` + `server_challenge[32]` (`>= 64` B). |
+   | `0x03` | Client Response | S: `3 -> 4` | `server_challenge_response[32]` + `client_key_seed[16]` (BE DH pubkey) + `app_connect_data` (`>= 48` B; Halo CE sends LE `uint32` client build `0x00096A27`). |
+   | `0x04` | Connect Accept | C: `1 -> 5` | `server_key_seed[16]` (BE DH pubkey). |
+   | `0x05` | Connect Reject | C: `1 -> closed` | Application-defined `reject_reason` bytes. |
+   | `0x06` | Connect Close | Both: closed | Empty (`0` bytes). |
+
+   **Challenge Transform (`gt2_challenge_transform`):** Uses hardcoded 32-byte ASCII key `"3b8dd8995f7c40a9a5c5b7dd5b481341"`. Validator skips indices `0` and `0x0D` (`13`), which senders fill with random printable ASCII `(rand() % 0x5D) + '!'`:
+
+   ```python
+   GT2_CHALLENGE_KEY = b"3b8dd8995f7c40a9a5c5b7dd5b481341"
+
+   def gt2_challenge_transform(src: bytes, key: bytes = GT2_CHALLENGE_KEY) -> bytes:
+       klen = len(key)
+       out = bytearray(32)
+       for i in range(32):
+           if i in (0, 0x0D):
+               out[i] = ord("!")  # sender uses (rand() % 0x5D) + '!'
+           else:
+               d = src[i] if i in (1, 0x0E) else src[i - 1]
+               if d >= 128:
+                   d -= 256
+               k1 = key[(src[i] + i) % klen]
+               if k1 >= 128:
+                   k1 -= 256
+               u5 = (k1 + src[i] * i) & 0x1F
+               k2 = key[(d * i * 0x4647) % klen]
+               if k2 >= 128:
+                   k2 -= 256
+               out[i] = (abs(src[u5] ^ k2) % 0x5D) + ord("!")
+       return bytes(out)
+   ```
+
+4. **DH Key Derivation & TEA Wire Cipher:**
+   - **DH Parameters:** Generator `g = 3`, prime modulus `p = 65537` (`0x10001`). Each peer generates a random 64-bit private exponent `priv_exp` (16 uppercase hex chars) and transmits `pub_key = pow(3, priv_exp, 65537)` as a 16-byte **big-endian** buffer (`client_key_seed` / `server_key_seed`).
+   - **Session Key:** `session_key = pow(peer_pub, priv_exp, 65537)` stored as a 16-byte big-endian buffer and interpreted directly as 4 × 32-bit TEA key words `k[0..3]`.
+   - **Packet Cipher (32-round TEA, in-place on 8-byte blocks):**
+     - If `length < 8`, buffer is left unmodified.
+     - **Encrypt:** Encrypt aligned 8-byte blocks from `0` to `(length // 8) * 8`, then if `length % 8 != 0`, encrypt the trailing 8 bytes `buf[length - 8 : length]`.
+     - **Decrypt:** Exact **reverse** order — if `length % 8 != 0`, decrypt `buf[length - 8 : length]` first, then decrypt aligned blocks `0` to `(length // 8) * 8`.
+
+     ```python
+     def tea_encrypt_block(v0: int, v1: int, k: tuple[int, int, int, int]) -> tuple[int, int]:
+         s, delta = 0, 0x9E3779B9
+         for _ in range(32):
+             s = (s + delta) & 0xFFFFFFFF
+             v0 = (v0 + (((v1 << 4) + k[0]) ^ ((v1 >> 5) + k[1]) ^ (s + v1))) & 0xFFFFFFFF
+             v1 = (v1 + (((v0 >> 5) + k[3]) ^ ((v0 << 4) + k[2]) ^ (s + v0))) & 0xFFFFFFFF
+         return v0, v1
+
+     def tea_decrypt_block(v0: int, v1: int, k: tuple[int, int, int, int]) -> tuple[int, int]:
+         s, delta = 0xC6EF3720, 0x61C88647
+         for _ in range(32):
+             v1 = (v1 - (((v0 >> 5) + k[3]) ^ ((v0 << 4) + k[2]) ^ (s + v0))) & 0xFFFFFFFF
+             v0 = (v0 - (((v1 << 4) + k[0]) ^ ((v1 >> 5) + k[1]) ^ (s + v1))) & 0xFFFFFFFF
+             s = (s + delta) & 0xFFFFFFFF
+         return v0, v1
+     ```
+
+5. **Trailing CRC-32 Integrity Check:**
+   - Standard IEEE 802.3 reflected polynomial `0xEDB88320`, initial value `0xFFFFFFFF`, **no final XOR** (`crc = zlib.crc32(payload) ^ 0xFFFFFFFF`).
+   - Appended as a **4-byte little-endian `uint32_t`** to the decrypted game payload before TEA encryption.
+6. **GT2 Control & Keepalive Messages (`0x64`–`0x68`, payload at offset `+0x03`):**
+
+   | Type | Name | Payload Layout | Behavior |
+   | --- | --- | --- | --- |
+   | `0x64` | Standalone ACK | `expected_serial_number` (2B BE `int16`) | Drops acknowledged reliable packets from send queue. |
+   | `0x65` | Range ACK | `range_start` (2B BE `int16`), optional `range_end` (2B BE `int16`) | Acknowledges inclusive serial range `[start, end]`. |
+   | `0x66` | Ping Request | arbitrary payload | Rewrites byte `+0x02` to `0x67` and echoes datagram verbatim. |
+   | `0x67` | Pong Response | `magic` (4B LE `"time"` / `0x656D6974`), `timestamp` (4B LE `uint32`) | Computes RTT against `GetTickCount()`. |
+   | `0x68` | Control / Disconnect | empty (`0` B) | Signals connection close. |
+
+7. **Channels:**
+   - **Channel 0 (Pre-Game / Reliable Control):** Carries 12-bit-framed `network_game_messages_group` packets (challenge `0x04`, rejection `0x06`, begin game `0x0a`, join request `0x0e`, client loaded `0x1a`, and mid-session map rotation `0x21`).
    - **Channel 1 (Reliable In-Game Bitstream):** Carries bitstream messages (`0x00`–`0x38`) for world snapshots, player lifecycle, chat, scoreboards, RCON, MOTD, and game-engine state transitions.
    - **Channel 2 (In-Game State Updates):** Carries high-frequency bitstream state updates (e.g., `0x0d` client inputs, `0x23`/`0x26`/`0x29`/`0x2a` player updates).
-4. **Priority & Reliability:** Control and lifecycle messages are sent reliably at priority `3` (RCON `0x38` uses priority `9`).
+8. **Priority & Reliability:** Control and lifecycle messages are sent reliably at priority `3` (RCON `0x38` uses priority `9`).
 
 ### 1.3 Channel 0 Outer Framing (12-Bit Header)
 
@@ -65,6 +151,17 @@ Inner packet dispatch:
    - `6`: `int16_t` length-prefixed byte blob
    - `7`: `int16_t` count-prefixed array of nested sub-structs (up to `count` elements)
    - `9`: End-of-descriptor sentinel
+
+### 1.4 Key Channel 0 Packet Schemas
+
+In addition to `0x0e` (documented in [§3.1](#31-pre-game-join-request-0x0e-channel-0-class-3)), the core pre-game handshake uses these Channel 0 packets (`max_version = 1`, flags nibble `0xC`):
+
+| `packet_type` | Class | Name | Wire Fields (after 1B version, before trailing 1B `packet_type`) |
+| --- | --- | --- | --- |
+| `0x04` (`4`) | `2` | `message_server_new_client_challenge_packet` | `challenge` (`bytes[8]`, null-padded), `pad` (`1` B struct pad, 0 wire bytes), `field_a` (`uint32` BE), `field_b` (`uint32` BE), `map_name` (null-terminated C string, up to 127 B). |
+| `0x06` (`6`) | `2` | `message_server_machine_rejected_packet` | `reason_code` (`uint32` BE; see [§3.5](#35-kick-ban--rejection-reason-codes-0x000x07)). |
+| `0x0a` (`10`) | `2` | `message_server_begin_game_packet` | `value` (`uint32` BE, `0` on join acceptance confirmation). |
+| `0x1a` (`26`) | `5` | `message_client_loaded_packet` | `value` (`uint32` BE, `0` — signals map loaded & assets precached / ready). |
 
 ---
 
@@ -201,8 +298,46 @@ def sb2_derive_key(secret_key: bytes, validate: bytearray, server_key: bytes) ->
 ```
 
 Initialize a 261-byte (`0x105`) stream cipher state `s`:
-- `s[0..255]`: permutation initialized to `0..255`, shuffled from `i = 255` down to `0` using the derived key.
-- `s[0x100] = s[1]`, `s[0x101] = s[3]`, `s[0x102] = s[5]`, `s[0x103] = s[7]`, `s[0x104] = s[0]`.
+- `s[0..255]`: permutation initialized to `0..255`, then shuffled from `i = 255` down to `0` using the derived key:
+
+```python
+def sb2_init_state(key: bytes) -> bytearray:
+    s = bytearray(261)
+    for i in range(256):
+        s[i] = i
+    if not key:
+        return s
+    klen = len(key)
+    kpos = 0
+    acc = 0
+    for i in range(255, -1, -1):
+        if i == 0:
+            swap_idx = 0
+        else:
+            mask = 1
+            while mask < i:
+                mask = (mask << 1) | 1
+            tries = 0
+            while True:
+                acc = (acc + s[acc] + key[kpos]) & 0xFF
+                kpos += 1
+                if kpos >= klen:
+                    kpos = 0
+                    acc = (acc + klen) & 0xFF
+                swap_idx = acc & mask
+                tries += 1
+                if tries > 11:
+                    swap_idx %= i
+                if swap_idx <= i:
+                    break
+        s[i], s[swap_idx] = s[swap_idx], s[i]
+    s[0x100] = s[1]
+    s[0x101] = s[3]
+    s[0x102] = s[5]
+    s[0x103] = s[7]
+    s[0x104] = s[0]
+    return s
+```
 
 Decrypt each subsequent byte `c` of the TCP stream:
 
@@ -228,7 +363,15 @@ The decrypted stream consists of:
 1. **Header:** 4-byte `public_ip` + 2-byte `default_port` (`-1` indicates an error string follows).
 2. **Field Table:** 1-byte field count + `(type, name\0)` descriptors.
 3. **Popular Values:** 1-byte count + null-terminated strings.
-4. **Server Entries:** Repeated server records terminated by sentinel IP `0xFF 0xFF 0xFF 0xFF`.
+4. **Server Entries:** Repeated variable-length server records terminated by sentinel IP `0xFF 0xFF 0xFF 0xFF`:
+   - `+0x00` (1 B): `flags` bitmask.
+   - `+0x01` (4 B): `public_ip` (IPv4 bytes; `0xFF 0xFF 0xFF 0xFF` ends the list).
+   - If `flags & 0x02`: `+4` B `private_ip` (IPv4).
+   - If `flags & 0x08`: `+4` B extra IP/value.
+   - If `flags & 0x10`: `+2` B `private_port` (`uint16` BE).
+   - If `flags & 0x20`: `+2` B `public_port` (`uint16` BE).
+   - If `flags & 0x40`: variable inline field values (decoded against the field table from step 2).
+   - If `flags & 0x80`: variable popular-value indexed fields (indexed into the table from step 3).
 
 ### 2.5 GameSpy CD-Key Validation (`gcd`, UDP `29910`)
 
@@ -277,20 +420,20 @@ Pending `\auth\` requests are retransmitted every **2000 ms**. After **3 attempt
 
 | Wire Offset | Field Type | Count | Purpose |
 | --- | --- | --- | --- |
-| `0x00` | `bytes` | `16` | 16-byte challenge/key hash. |
+| `0x00` | `bytes` | `16` | Hardcoded 16-byte ASCII constant `"message in a bot"`. |
 | `0x10` | `wchar_t` BE | `9` | Server password (`wchar_t[9]`, 18 bytes). |
 | `0x22` | `bytes` | `73` | Null-terminated 72-byte GameSpy CD-key `response` string. |
 | `0x6B` | `bytes` | `1` | Player flag / team byte. |
 | `0x6C` | `wchar_t` BE | `12` | Player name (`wchar_t[12]`, 24 bytes). |
 | `0x84` | `uint16` BE | `2` | Player color / metadata. |
 | `0x88` | `bytes` | `4` | 4-byte metadata. |
-| `0x8C` | `uint32` BE | `1` | Dynamic map checksum XORed with the join challenge. |
+| `0x8C` | `uint32` BE | `1` | Dynamic map checksum cyclically XORed with the challenge from Channel 0 `0x04`. |
 
 Server validation order:
 1. Server state must be `0` (loading) or `1` (active), and accepting clients.
 2. If client slot already has bit `1` (`0x02`) set, ignore as duplicate join.
-3. Dynamic `.map` checksum (see §3.2) must match payload offset `0x8C`; else reject with `0x00`.
-4. 16-byte key/hash must match; else reject with `0x01`.
+3. Dynamic `.map` checksum (see §3.2) cyclically XORed with the ASCII `challenge` string received in Channel 0 packet `0x04` must match payload offset `0x8C`; else reject with `0x00`.
+4. 16-byte key at offset `0x00` must equal `"message in a bot"`; else reject with `0x01`.
 5. Password must match (first 8 `wchar_t` chars) if password required; else reject with `0x02`.
 6. Admission / slot-availability check; else reject with `0x03` (`GAME FULL`).
 7. Ban / CD-key check; else reject with `0x06` (`BANNED`).
@@ -318,7 +461,20 @@ Feed chunks in this strict order:
 2. Model data (`[model_data_offset : model_data_offset + model_data_size]`).
 3. Tag data (`[tag_data_offset : tag_data_offset + tag_data_size]`).
 
-The resulting `uint32` (e.g., `bloodgulch.map` = `0x7B309554`, `beavercreek.map` = `0x07B3876A`, `boardingaction.map` = `0xF4DEEF94`, `sidewinder.map` = `0xBD95CF55`) is cyclically XORed with the join challenge string and transmitted big-endian in `0x0e`.
+The resulting `uint32` (e.g., `bloodgulch.map` = `0x7B309554`, `beavercreek.map` = `0x07B3876A`, `boardingaction.map` = `0xF4DEEF94`, `sidewinder.map` = `0xBD95CF55`) is cyclically XORed in **little-endian byte order** with the ASCII `challenge` string received in Channel 0 packet `0x04` for `max(4, len(challenge))` iterations, and the resulting `uint32` is transmitted **big-endian** in `0x0e` offset `0x8C`:
+
+```python
+def xor_map_checksum(checksum: int, challenge: bytes) -> int:
+    if not challenge:
+        return checksum
+    buf = bytearray(checksum.to_bytes(4, "little"))
+    iters = max(4, len(challenge))
+    c_idx = 0
+    for i in range(iters):
+        buf[i & 3] ^= challenge[c_idx]
+        c_idx = (c_idx + 1) % len(challenge)
+    return int.from_bytes(buf, "little")
+```
 
 ### 3.3 Server Acceptance, Initial World Snapshot & First Spawn
 
@@ -390,11 +546,14 @@ Numeric rejection codes are **not** placed inside GT2 close packets. Instead, th
 
 - **Bit order:** **LSB-first** within each byte. Multi-byte integers are little-endian on the wire.
 - **No automatic sign extension:** Multi-bit reads produce raw unsigned values.
-- **Base Message Header (7 bits):**
-  - Bit `0` (1 bit): `header_flag` (`0` = no per-element header / full sync, `1` = include message header table). Note: `0x0f` chat and `0x37` RCON **require** `header_flag = 0`.
-  - Bits `1..6` (6 bits): `message_type` (`0x00`–`0x38`).
-- **`max_count` Arrays:** If a message descriptor has `max_count > 1` (e.g., `0x26` and `0x35`, both `16`), an `element_count` field follows the 7-bit base header.
-- **Presence Bitmasks:** For delta-encoded array fields (such as `object_change_colors`), full sync (`prev == NULL`) writes all elements with no mask. Delta sync (`prev != NULL`) writes a `count`-bit presence bitmask followed only by changed elements.
+- **Outer Bitstream Frame Prefix (12 bits):** `frame_len` (11 bits, byte length) + `outer_mode` (`1` bit, always `1` for bitstream messages; `0` selects byte-aligned Channel 0 framing).
+- **Exact Bitstream Message Order:**
+  1. **Base Message Header (7 bits):** `header_flag` (1 bit: `0` = full sync / all fields present, `1` = delta sync / presence bitmask follows) + `message_type` (6 bits, `0x00`–`0x38`). Note: `0x0f` chat and `0x37` RCON **require** `header_flag = 0`.
+  2. **Optional `element_count`:** Present **only** when `max_count >= 2` (e.g., `0x26` and `0x35`, both `max_count = 16`). Encoded as `element_count - 1` using `ceil(log2(max_count))` bits (`4` bits for `max_count = 16`).
+  3. **Optional `num_fields` Presence Bitmask:** Present **only** when `header_flag == 1`. 1 bit per body field (repeated for each element when `element_count > 1`).
+  4. **Optional Header Table:** Present **only** when the descriptor defines a non-empty header table (`H_OBJ`, `H_UNIT`, `H_VEH`, `H_0D`, `H_CTF`, `H_PSTAT`, `H_ACT`, `H_RPOS`, `H_RP`).
+  5. **Body Fields:** Every field (when `header_flag == 0`) or only fields whose presence bit is `1` (when `header_flag == 1`), in descriptor order.
+- **Array Presence Bitmasks:** For Kind `8` fixed-size array fields (e.g., `object_change_colors`, `network_game_players`, `parameters_protocol_array`, scoreboard arrays), full sync (`baseline == NULL`) writes all elements with no mask. Delta sync (`baseline != NULL`) writes a `count`-bit presence bitmask followed only by changed elements.
 
 ### 4.2 Primitive & Packed Field Codecs
 
@@ -408,7 +567,7 @@ Numeric rejection codes are **not** placed inside GT2 close packets. Instead, th
 | `remote_player_action_update_baseline_id` | `3` bits | 3-bit rolling baseline ID. |
 | `remote_player_update_sequence_number` | `4` bits | 4-bit rolling sequence number. |
 | `digital_throttle` | `4` bits | Delta-suppressed if unchanged. Bit 3 (`0x8`): fwd (`> +0.0001f`); Bit 2 (`0x4`): back (`< -0.0001f`); Bit 1 (`0x2`): left (`> +0.0001f`); Bit 0 (`0x1`): right (`< -0.0001f`). |
-| `player_index` | `5` bits | Player slot index (`0..31`). |
+| `player_index` | `5` bits | Player slot index (`0..31`; valid `0..15`, sentinel `17`). |
 | `local_player_update_sequence_number` | `5` bits | 5-bit local sequence number. |
 | `update_tick_count` | `5` bits | 5-bit tick delta. |
 | `fixed_width_6bits` | `6` bits | Raw 6-bit unsigned value (`0..63`). |
@@ -416,25 +575,42 @@ Numeric rejection codes are **not** placed inside GT2 close packets. Instead, th
 | `grenade_counts` | `6` bits | Delta-suppressed if unchanged. High 3 bits = `frag` (`val >> 3`), low 3 bits = `plasma` (`val & 7`). |
 | `integer_small` / `damage_data_flags` | `8` bits | Raw 8-bit integer / bitmask. |
 | `object_index` | `9` bits | World object table index (`0..511`). |
-| `control_flags` | `15` bits | Unit control button bitmask (fire, jump, crouch, reload, etc.). |
+| `control_flags` | **`10` bits** | **10 wire-enabled bits** from a 15-bit unit control mask (see table below). |
 | `integer_medium` | `16` bits | Raw 16-bit integer. |
-| `fixed_width_normal_8bit` | `16` bits | Quantized 3D unit normal (8-bit components). |
-| `fixed_width_normal_16bit` | `16` bits | Quantized unit normal (16-bit). |
+| `fixed_width_normal_8bit` | `16` bits | Two 8-bit angles `(q1, q2)`: `ang1 = (q1 / 255.0) * pi`, `ang2 = (q2 / 255.0) * 2*pi - pi/2`; unit vector `(cos(ang2)*sin(ang1), sin(ang2)*sin(ang1), cos(ang1))` (terms `|v| < 0.0001` clamped to `0`). |
+| `fixed_width_normal_16bit` | **`32` bits** | Same spherical normal encoding as `fixed_width_normal_8bit`, using two 16-bit angles (`q1, q2` in `0..65535`, divisor `65535.0`). |
 | `integer_large` / `definition_index` | `32` bits | Raw 32-bit integer / tag definition ID. |
 | `real` | `32` bits | IEEE-754 single-precision float. |
 | `time` | `32` bits | Delta-suppressed raw 32-bit tick/time value (0 bits if unchanged). |
-| `translational_velocity` | `48` bits | 3 × 16-bit quantized floats, range `[-100.0, +100.0]`. |
-| `angular_velocity` | `48` bits | 3 × 16-bit quantized floats, range `[-8.0, +8.0]`. |
+| `translational_velocity` | `48` bits | 3 × 16-bit quantized floats, range `[-100.0, +100.0]`: `val = (q / 65535.0) * 200.0 - 100.0`. |
+| `angular_velocity` | `48` bits | 3 × 16-bit quantized floats, range `[-8.0, +8.0]`: `val = (q / 65535.0) * 16.0 - 8.0`. |
 | `vector2d` | `64` bits | 2 × 32-bit IEEE-754 floats. |
-| `locality_reference_position` | `75`b abs / `1+30`b delta | 75-bit absolute position, or 1-bit flag + 30-bit delta from reference. |
+| `locality_reference_position` | `75`b abs / `1+30`b delta | Global bounds `[-5000.0, +5000.0]`. If `baseline == NULL`: no flag, 3 × **25-bit** unsigned (`val = (q / 33554431.0) * 10000.0 - 5000.0`). If `baseline != NULL`: **1-bit** `is_absolute` flag (`1` = 3 × 25b abs, `0` = delta). Delta mode: 3 × (`1`-bit sign `1`=neg + **9-bit** magnitude, radius `8.0f`: `delta = ±(q / 511.0) * 8.0`). Write skips if Euclidean delta `<= 0.01f`. |
 | `point3d` / `vector3d` | `96` bits | 3 × 32-bit IEEE-754 floats. |
 | `object_change_colors` | `384`b full / `12+32×k`b delta | 12 × `real` (4 color slots × 3 RGB floats). Full sync has no mask; delta sync prefixes a 12-bit presence mask. |
 | `rcon_password` (Kind 5 ASCII) | `4 + 8×len` bits | Length `0..8`, raw ASCII bytes, no wire NUL. |
 | `rcon_command` (Kind 5 ASCII) | `7 + 8×len` bits | Length `0..64`, raw ASCII bytes, no wire NUL. |
 | `rcon_response` (Kind 5 ASCII) | `7 + 8×len` bits | Length `0..80`, raw ASCII bytes, no wire NUL. |
-| `motd_text` (Kind 5 ASCII) | `var` (max 255B) | ASCII string, up to 255 bytes. |
-| `hud_chat_message_ptr` (Kind 10) | `var` | UTF-16LE wide string. |
-| `parameters_protocol_array` | `var` | Up to 64 × `integer_large` (32-bit) entries. |
+| `motd_text` (Kind 5 ASCII) | `8 + 8×len` bits | Length `0..255` (`8`-bit prefix), raw ASCII bytes, no wire NUL. |
+| `hud_chat_message_ptr` (Kind 10 → Kind 6) | `8 + 16×len` bits | No null-flag bit. Length `0..255` (`8`-bit prefix), raw UTF-16LE code units, no wire NUL. |
+| `parameters_protocol_array` (Kind 8) | `2048`b full / `64+32×k`b delta | 64 × `integer_large` (32-bit) entries. |
+
+#### `control_flags` 10-Bit Wire Mapping (from 15-Bit Unit Control Mask)
+
+| Bit | Mask | Wire Order | Standard Flag |
+| --- | --- | --- | --- |
+| `0` | `0x0001` | 1st | `crouch` |
+| `1` | `0x0002` | 2nd | `jump` |
+| `4` | `0x0010` | 3rd | `flashlight` |
+| `6` | `0x0040` | 4th | `action` |
+| `7` | `0x0080` | 5th | `melee` |
+| `10` | `0x0400` | 6th | `reload` |
+| `11` | `0x0800` | 7th | `primary_trigger` (fire) |
+| `12` | `0x1000` | 8th | `secondary_trigger` (grenade) |
+| `13` | `0x2000` | 9th | `grenade` (alt/secondary) |
+| `14` | `0x4000` | 10th | `exchange_weapon` (switch weapon) |
+
+*(Bits `2`=`user1`, `3`=`user2`, `5`=`exact_facing`, `8`=`look_dont_turn`, and `9`=`force_alert` are **disabled on the wire** and consume 0 bits.)*
 
 ---
 
@@ -509,6 +685,8 @@ Numeric rejection codes are **not** placed inside GT2 close packets. Instead, th
 | `H_OBJ` (`26`b) | `0x01`, `0x02`, `0x03` | `object_index` (`9`b), `integer_small` (`8`b), `integer_small` (`8`b), `boolean` (`1`b) |
 | `H_UNIT` (`27`b) | `0x04` | `object_index` (`9`b), `integer_small` (`8`b), `integer_small` (`8`b), `boolean` (`1`b), `boolean` (`1`b) |
 | `H_VEH` (`26`b+`time`) | `0x05` | `integer_small` (`8`b), `integer_small` (`8`b), `object_index` (`9`b), `time` (`32`b), `boolean` (`1`b) |
+| `H_0D` (`6`b) | `0x0d` | `update_id` (`6`b) |
+| `H_CTF` (`32`b) | `0x11` | `integer_large` (`32`b) |
 | `H_PSTAT` (`5`b) | `0x15` | `player_index` (`5`b) |
 | `H_ACT` (`14`b) | `0x25`, `0x26` | `player_index` (`5`b), `update_id` (`6`b), `remote_player_action_update_baseline_id` (`3`b) |
 | `H_RPOS` (`15`b) | `0x27`, `0x28` | `player_index` (`5`b), `update_id` (`6`b), `remote_player_update_sequence_number` (`4`b) |
@@ -523,7 +701,7 @@ Numeric rejection codes are **not** placed inside GT2 close packets. Instead, th
 - **`0x04` (`H_UNIT`):** `[grenade_counts, fixed_width_3bits, fixed_width_6bits, boolean]`
 - **`0x05` (`H_VEH`):** `[boolean, locality_reference_position, translational_velocity, angular_velocity, fixed_width_normal_8bit, fixed_width_normal_8bit]`
 - **`0x1b` (Active Weapon):** `[object_index (unit), object_index (weapon), boolean]`
-- **`0x1c` (Large Entity):** `[definition_index, object_index × 6, integer_small, point3d, fixed_width_normal_8bit × 2, translational_velocity, angular_velocity]` (field order: def, obj, `int16`, player, obj×5, `int8`, point3d, norm×2, lin_vel, ang_vel)
+- **`0x1c` (Large Entity):** `[definition_index, object_index, integer_medium, player_index, object_index × 5, integer_small, point3d, fixed_width_normal_8bit × 2, translational_velocity, angular_velocity]`
 - **`0x1d` (Unit/Biped Create):** `[definition_index, object_index, integer_medium, player_index, object_index, fixed_width_normal_8bit × 2, object_change_colors, boolean, fixed_width_6bits, integer_small, point3d, translational_velocity, grenade_counts, fixed_width_3bits, fixed_width_6bits, boolean]`
 - **`0x1e` (Vehicle/Object Create):** `[definition_index, object_index, integer_medium, player_index, object_index, fixed_width_normal_8bit × 2, angular_velocity, integer_small, locality_reference_position, translational_velocity]`
 - **`0x1f` (Item/Equipment Create):** `[definition_index, object_index, integer_medium, player_index, object_index, integer_large, fixed_width_normal_8bit × 2, integer_small, point3d, translational_velocity, angular_velocity]`
@@ -536,9 +714,24 @@ Numeric rejection codes are **not** placed inside GT2 close packets. Instead, th
 - **`0x32`:** `[object_index, fixed_width_6bits, boolean]`
 - **`0x33`:** `[object_index, object_index, integer_medium]`
 
-### 5.4 Player & Vehicle Updates (`0x22`, `0x24`–`0x2a`)
+### 5.4 Player, Roster & Vehicle Updates (`0x07`–`0x0a`, `0x0d`, `0x1a`, `0x21`–`0x2a`)
 
+- **`0x07` (Player Add / Sync, `77`b):** `[integer_small (machine slot), integer_large (player datum), player_index, integer_large (player info)]`
+- **`0x08` (Player Unit / Vehicle / Weapon Bind):** `[player_index, object_index (biped), integer_large, object_index (parent/vehicle), integer_medium, object_index × 4 (weapon slots), integer_medium (active weapon idx), integer_medium × 2]`
+- **`0x09` (Unit Vehicle Enter / Exit, `10`b):** `[object_index, boolean (is_exiting)]`
+- **`0x0a` (Player / Unit Action Event, `87`b):** `[player_index, integer_large (sub-param), object_index (target), integer_medium (action type: 5=use, 6=swap, 7=pickup, 8/9=enter vehicle, 11=flip), integer_medium (seat/sub-param), object_index (secondary/replaced weapon)]`
+- **`0x0d` (Client Input Update, `H_0D`):** `[update_tick_count (5b), control_flags (10b), real (yaw), real (pitch), digital_throttle (4b), fixed_width_1bit (1b), fixed_width_weapon_index (3b), fixed_width_grenade_index (2b), integer_medium (16b)]`
+- **`0x1a` (Player Team Change):** `[integer_small, integer_small]`
+- **`0x21` (Server Info & Initial Roster, 11 fields):**
+  - `[0]` `network_game_name` (Kind 6: 7-bit len + UTF-16LE, max 64 chars)
+  - `[1]` `network_map` (Kind 9: `[integer_large (32b), map_name (8-bit len + ASCII, max 128)]`)
+  - `[2]` `game_variant` (Kind 9: `[description (5-bit len + UTF-16LE, max 24), integer_large (32b), universal_variant (24 fields, 484b: bool, u8×3, 9b flags, u32, bool, u8×3, u32×4, real, u32×5, u8, u32, bool, u32), game_engine_variant (56 × u8 = 448b), game_variant_flags (1b)]`)
+  - `[3..4]` `integer_small × 2` (server state, `max_players`)
+  - `[5..6]` `integer_medium × 2` (flags/password word, `current_player_count`)
+  - `[7]` `network_game_players` (Kind 8 array, 16 × `network_player`: `[name (4-bit len + UTF-16LE, max 12), integer_medium × 2, integer_small × 4 (machine_index, controller_index, team, player_list_index)]`)
+  - `[8..10]` `integer_large × 3`
 - **`0x22` (Protocol Params):** `[integer_small, parameters_protocol_array]`
+- **`0x23` (Local Player Position):** `[local_player_update_sequence_number (5b), update_id (6b), point3d (96b abs; 3b mask + axes when hf=1)]`
 - **`0x24` (Local Vehicle Physics):** `[local_player_update_sequence_number, update_id, object_index, locality_reference_position, translational_velocity, angular_velocity, fixed_width_normal_8bit × 2]`
 - **`0x25` / `0x26` (`H_ACT`, `0x26` has `max_count = 16`):** `[update_tick_count, control_flags, fixed_width_normal_8bit, digital_throttle, fixed_width_1bit, fixed_width_weapon_index, fixed_width_grenade_index]`
 - **`0x27` (`H_RPOS`):** `[locality_reference_position]`
@@ -546,8 +739,9 @@ Numeric rejection codes are **not** placed inside GT2 close packets. Instead, th
 - **`0x29` (`H_RP`):** Same 7 leading action fields as `0x25` + `[locality_reference_position]`
 - **`0x2a` (`H_RP`):** Same 7 leading action fields as `0x25` + `[object_index (vehicle), locality_reference_position, translational_velocity, angular_velocity, fixed_width_normal_8bit × 2]`
 
-### 5.5 Combat, Killfeed & HUD Events (`0x0b`, `0x0c`, `0x0e`, `0x18`)
+### 5.5 Combat, Killfeed & HUD Events (`0x06`, `0x0b`, `0x0c`, `0x0e`, `0x18`)
 
+- **`0x06` (HUD Item / Pickup Notification, Unicast):** `[definition_index (32b), integer_small (8b), integer_medium (16b)]`
 - **`0x0b` (Damage / Hit Event, `209`b):** `[integer_large, object_index, damage_data_flags (8b), vector3d (96b), real, real]`
 - **`0x0c` (Unit Health/Shield/State):** `[object_index, boolean × 7, integer_medium, real, vector2d, integer_large]`
 - **`0x0e` (Player 2-Slot Counter Delta, `37`b):** `[player_index, integer_medium (slot 0..1), integer_medium (delta)]`
@@ -586,7 +780,12 @@ Gametype overrides: **Race** uses `0x16` (lap/flag progress), `0x20`–`0x25` (l
 ### 5.6 Chat (`0x0f`), Scoreboards (`0x10`–`0x15`), Ping (`0x34`–`0x35`), MOTD (`0x36`) & RCON (`0x37`–`0x38`)
 
 - **`0x0f` (HUD / Chat Text):** `[channel (8b), sender_player_index (8b, 0xff=server), hud_chat_message_ptr (UTF-16LE)]`. `header_flag` must be `0`. Channel values: `0` = All (broadcast), `1` = Team, `2` = Vehicle, `3` = Server chat (`"%S"`), `4` = System / HUD notification.
-- **`0x10`–`0x14` (Mode Scoreboards):** `0x10` Slayer, `0x11` CTF, `0x12` Oddball, `0x13` King of the Hill, `0x14` Race.
+- **`0x10` (Slayer Scoreboard):** `[slayer_score_array (16 × u32), slayer_score_array (16 × u32)]`
+- **`0x11` (CTF Scoreboard, `H_CTF`):** `[ctf_score_array (2 × u32), integer_small (8b)]`
+- **`0x12` (Oddball Scoreboard):** `[oddball_score_array (16 × u32) × 3]`
+- **`0x13` (King of the Hill Scoreboard):** `[king_score_array (16 × u32), integer_large (32b)]`
+- **`0x14` (Race Scoreboard):** `[race_score_array (16 × u32) × 3, integer_large (32b), integer_large (32b)]`
+  *(All 5 scoreboard arrays use Kind 8: full sync = `count × 32` bits; delta sync = `count`-bit presence mask + `32` bits per changed element.)*
 - **`0x15` (Player Scoreboard / Stats, `H_PSTAT`):** `[integer_medium × 14, integer_large, boolean, real]` (`289`b + optional `5`b `player_index` header).
 - **`0x34` (Player Ping):** `[integer_small]`
 - **`0x35` (Batch Player Ping, `max_count = 16`):** `[integer_small, integer_large]`
