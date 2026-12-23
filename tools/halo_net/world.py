@@ -123,13 +123,10 @@ def decode_world_packet(
     if mtype in (0x29, 0x2a):
         nfields = 8 if mtype == 0x29 else 13
         pres = br.read(nfields) if hf == 1 else ((1 << nfields) - 1)
-        if hf == 1:
-            print(f"[raw 0x{mtype:02x}] len={len(body)} hf={hf} pres={pres:08b} hex={body.hex()}")
         pidx = br.read(5)
         _uid = br.read(6)
-        _base = br.read(3) if hf == 1 else 0
         _seq = br.read(4)
-        if pres is None or pidx is None or _base is None or _seq is None:
+        if pres is None or pidx is None or _seq is None:
             return None
         # Skip the 7 action fields (control_flags = 10 bits, normal = 40 bits when DAT_005ac3e0 == 0)
         for bit_idx, width in enumerate((5, 10, 40, 4, 1, 3, 2)):
