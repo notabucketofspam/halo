@@ -19,12 +19,24 @@ THROTTLE_RIGHT = 0b0001
 # Only these 10 bits of the 15-bit control_flags mask are serialized on the wire (0x005a8f5c)
 CONTROL_FLAG_WIRE_BITS = (0, 1, 4, 6, 7, 10, 11, 12, 13, 14)
 
+# Standard Halo unit control_flags (10 wire-enabled bits, docs/22_reason3_and_combat_hud.md)
+FLAG_CROUCH = 0x0001
+FLAG_JUMP = 0x0002
+FLAG_FLASHLIGHT = 0x0010
+FLAG_ACTION = 0x0040
+FLAG_MELEE = 0x0080
+FLAG_RELOAD = 0x0400
+FLAG_FIRE = 0x0800
+FLAG_SECONDARY_TRIGGER = 0x1000
+FLAG_GRENADE = 0x2000
+FLAG_EXCHANGE_WEAPON = 0x4000
 
 def build_join_request_0e(
     challenge: str,
     player_name: str = "PyClient",
     password: str = "",
     cdkey_hash_hex: str = DEFAULT_CDKEY_HASH,
+    machine_index: int = 0,
 ) -> bytes:
     pw_bytes = password[:8].encode("utf-16-be").ljust(18, b"\x00")[:18]
     name_bytes = player_name[:11].encode("utf-16-be").ljust(24, b"\x00")[:24]
@@ -40,7 +52,7 @@ def build_join_request_0e(
     sub += b"\x04"                               # 0x6e: player flag / team byte
     sub += name_bytes                            # 0x6f: wchar_t[12] BE player name
     sub += struct.pack(">HH", 5, 0xFFFF)         # 0x87: player color / metadata
-    sub += bytes.fromhex("0000ffff")             # 0x8b: metadata
+    sub += struct.pack("<BBBB", machine_index & 0xFF, 0, 0xFF, 0xFF)  # 0x8b: machine_idx, ctrl_idx, team, slot
     sub += struct.pack(">I", xored_checksum)     # 0x8f: XORed map checksum (BE)
     sub += b"\x0e"                               # 0x93: packet_type = 0x0e
     assert len(sub) == 148

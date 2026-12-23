@@ -99,6 +99,7 @@ def cmd_join(
     random_hash: bool,
     demo: bool,
     track: bool,
+    machine_index: int,
     flags: int | None,
 ) -> None:
     priv_exp, client_key_seed = dh_generate_keypair()
@@ -168,7 +169,7 @@ def cmd_join(
 
         # 3. Send 0x0e Join Request + 0x15 Map Precached
         join_body = pack_game_frame(
-            build_join_request_0e(chal, player_name=player_name, password=password, cdkey_hash_hex=cdkey_hash)
+            build_join_request_0e(chal, player_name=player_name, password=password, cdkey_hash_hex=cdkey_hash, machine_index=machine_index)
         )
         sock.sendto(
             build_gt2_reliable(0x00, next_serial, next_expected, encrypt_game_body(join_body, tea_key)),
@@ -340,6 +341,7 @@ def main() -> None:
     parser.add_argument("--random-hash", action="store_true", help="Randomize 32-char CD-key hash prefix")
     parser.add_argument("--demo", action="store_true", help="Walk in a circle and look around")
     parser.add_argument("--track", action="store_true", help="Aim yaw/pitch toward the first detected remote player")
+    parser.add_argument("--machine-index", type=int, default=0)
     parser.add_argument("--flags", type=lambda s: int(s, 0), default=None, help="15-bit control_flags mask (e.g. 0x0002)")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--query", action="store_true", help="Send GameSpy \\status\\ query")
@@ -360,6 +362,7 @@ def main() -> None:
             args.random_hash,
             args.demo,
             args.track,
+            args.machine_index,
             args.flags,
         )
 
