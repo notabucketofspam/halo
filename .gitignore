@@ -4,3 +4,4 @@ __pycache__/
 obj/
 x64/
 log.txt
+maps/
