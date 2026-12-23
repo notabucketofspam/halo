@@ -132,3 +132,29 @@ def build_client_update_0d(
     total_bytes = (pos + 7) // 8
     bits |= total_bytes & 0x7FF        # bits 0..10: frame_len
     return bits.to_bytes(total_bytes, "little")
+
+
+def build_chat_0f(text: str, channel: int = 0) -> bytes:
+    """Build a bit-1 0x0f in-game chat packet (header_flag=0 required by FUN_0049f580)."""
+    msg = text[:255]
+    bits = 0
+    pos = 11  # reserve bits 0..10 for frame_len
+
+    def write_bits(value: int, width: int) -> None:
+        nonlocal bits, pos
+        bits |= (value & ((1 << width) - 1)) << pos
+        pos += width
+
+    write_bits(1, 1)              # outer_mode = 1
+    write_bits(0, 1)              # header_flag = 0 (required by server)
+    write_bits(0x0F, 6)           # message_type = 0x0f
+    write_bits(channel & 0xFF, 8) # channel: 0=all, 1=team, 2=vehicle
+    write_bits(0xFF, 8)           # sender_index (server overwrites)
+    write_bits(len(msg), 8)       # 8-bit wide-string length prefix
+    for ch in msg:
+        write_bits(ord(ch) & 0xFFFF, 16)
+
+    total_bytes = (pos + 7) // 8
+    bits |= total_bytes & 0x7FF
+    return bits.to_bytes(total_bytes, "little")
+

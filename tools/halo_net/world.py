@@ -143,6 +143,27 @@ def decode_world_packet(
                 return ("remote_pos", {"mtype": mtype, "player_index": pidx, "xyz": xyz})
         return None
 
+    # 0x0f: in-game chat
+    if mtype == 0x0F:
+        pres = br.read(3) if hf == 1 else 0b111
+        if pres is None:
+            return None
+        channel = br.read(8) if (pres & 1) else 0
+        sender = br.read(8) if (pres & 2) else 0xFF
+        text = ""
+        if pres & 4:
+            length = br.read(8)
+            if length is None:
+                return None
+            chars = []
+            for _ in range(length):
+                c = br.read(16)
+                if c is None:
+                    return None
+                chars.append(chr(c))
+            text = "".join(chars)
+        return ("chat", {"channel": channel, "sender": sender, "text": text})
+
     # 0x05: remote entity/biped state (keyed by object_index)
     if mtype == 0x05:
         pres = br.read(6) if hf == 1 else 0b111111
