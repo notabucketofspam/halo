@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local UDP test client for Halo CE (GT2 + DH + TEA + Pre-Game Join) on 127.0.0.1:2304."""
+"""Local UDP test client for Halo CE (GT2 + DH + TEA + Full Pre-Game Join)."""
 
 import argparse
 import random
@@ -11,8 +11,8 @@ import zlib
 GT2_MAGIC = b"\xfe\xfe"
 GT2_CHALLENGE_KEY = b"3b8dd8995f7c40a9a5c5b7dd5b481341"
 HALO_CE_BUILD_VERSION = 616999  # 0x00096A27
-HALO_CE_NET_VERSION = 0x103B9142
 HALO_PREGAME_KEY = b"message in a bot"
+BLOODGULCH_CHECKSUM = 0x7B309554  # Recovered from Frame 7 ('rrskdvx') + Frame 8 (0x103b9142)
 
 DH_G = 3
 DH_P = 65537  # 0x10001
@@ -46,6 +46,18 @@ def gt2_challenge_transform(src: bytes, key: bytes = GT2_CHALLENGE_KEY) -> bytes
             val = src[u5] ^ k2
             out[i] = (abs(val) % 0x5D) + ord("!")
     return bytes(out)
+
+
+def xor_map_checksum(checksum: int, challenge: str) -> int:
+    """Exact port of FUN_0048db50: cyclically XOR 4-byte LE checksum with challenge."""
+    chal_bytes = challenge.encode("ascii")
+    if not chal_bytes:
+        return checksum
+    buf = bytearray(struct.pack("<I", checksum))
+    iters = max(4, len(chal_bytes))
+    for i in range(iters):
+        buf[i % 4] ^= chal_bytes[i % len(chal_bytes)]
+    return struct.unpack("<I", buf)[0]
 
 
 def halo_crc32(payload: bytes) -> int:
@@ -141,19 +153,18 @@ def pack_game_frame(sub_packet: bytes) -> bytes:
 
 
 def unpack_shifted_subpacket(body: bytes) -> bytes:
-    """Shift body[1:] right by 4 bits (LSB-first) to align inner 0x0c sub-packets."""
     if len(body) < 3:
         return b""
     data = body[1:]
     return bytes(((data[i] >> 4) | ((data[i + 1] & 0x0F) << 4)) for i in range(len(data) - 1))
 
 
-def build_join_request_0e(player_name: str = "PyClient", password: str = "") -> bytes:
+def build_join_request_0e(challenge: str, player_name: str = "PyClient", password: str = "") -> bytes:
     """Build 148-byte 0x0e (message_client_join_game_request_packet) sub-packet."""
     pw_bytes = password[:8].encode("utf-16-be").ljust(18, b"\x00")[:18]
     name_bytes = player_name[:11].encode("utf-16-be").ljust(24, b"\x00")[:24]
-    cdkey_hash = (b"4486253cba68da6786359e7ff2c7b467650b627fa5bfd179baa5e5fae811658e7640e1b0\x00")
-    assert len(cdkey_hash) == 73
+    cdkey_hash = b"4486253cba68da6786359e7ff2c7b467650b627fa5bfd179baa5e5fae811658e7640e1b0\x00"
+    xored_checksum = xor_map_checksum(BLOODGULCH_CHECKSUM, challenge)
 
     sub = bytearray()
     sub += struct.pack("<H", (148 << 4) | 0x0C)  # 0x00: sub_hdr (len=148, flags=0xc)
@@ -165,10 +176,18 @@ def build_join_request_0e(player_name: str = "PyClient", password: str = "") -> 
     sub += name_bytes                            # 0x6f: wchar_t[12] BE player name
     sub += struct.pack(">HH", 5, 0xFFFF)         # 0x87: player color / metadata
     sub += bytes.fromhex("0000ffff")             # 0x8b: metadata
-    sub += struct.pack(">I", HALO_CE_NET_VERSION)# 0x8f: network/game version
+    sub += struct.pack(">I", xored_checksum)     # 0x8f: XORed map checksum (BE)
     sub += b"\x0e"                               # 0x93: packet_type = 0x0e
     assert len(sub) == 148
     return bytes(sub)
+
+
+def build_map_precached_15(map_name: str = "bloodgulch") -> bytes:
+    """Build 260-byte 0x15 (map precached) sub-packet."""
+    map_bytes = map_name.encode("ascii")[:255].ljust(256, b"\x00")
+    sub = struct.pack("<HB", (260 << 4) | 0x0C, 0x01) + map_bytes + b"\x15"
+    assert len(sub) == 260
+    return sub
 
 
 def build_client_loaded_1a() -> bytes:
@@ -262,6 +281,8 @@ def cmd_join(host: str, port: int, timeout: float, player_name: str, password: s
                 return
 
         # 2. Receive Frame 7 (0x04 Server Challenge + Map Name)
+        chal = ""
+        map_name = "bloodgulch"
         while True:
             pkt = parse_gt2_header(sock.recvfrom(65535)[0])
             if not pkt.get("raw") and pkt["msg_type"] == 0x00:
@@ -274,14 +295,18 @@ def cmd_join(host: str, port: int, timeout: float, player_name: str, password: s
                 print(f"[<-] Game 0x04 (crc_ok={crc_ok}): challenge='{chal}', map='{map_name}'")
                 break
 
-        # 3. Send Frame 8 (0x0e Client Join Request)
-        join_body = pack_game_frame(build_join_request_0e(player_name=player_name, password=password))
-        enc_join = encrypt_game_body(join_body, tea_key)
-        sock.sendto(build_gt2_reliable(0x00, next_serial, next_expected, enc_join), (host, port))
-        print(f"[->] Game 0x0e Join Request sent (serial={next_serial}, name='{player_name}', {len(join_body)} B)")
+        # 3. Send 0x0e Join Request + 0x15 Map Precached
+        join_body = pack_game_frame(build_join_request_0e(chal, player_name=player_name, password=password))
+        sock.sendto(build_gt2_reliable(0x00, next_serial, next_expected, encrypt_game_body(join_body, tea_key)), (host, port))
+        print(f"[->] Game 0x0e Join Request sent (serial={next_serial}, name='{player_name}')")
         next_serial += 1
 
-        # 4. Listen for Frame 9 (server join accept / settings), then send 0x1a Client Loaded
+        precache_body = pack_game_frame(build_map_precached_15(map_name))
+        sock.sendto(build_gt2_reliable(0x00, next_serial, next_expected, encrypt_game_body(precache_body, tea_key)), (host, port))
+        print(f"[->] Game 0x15 Map Precached sent (serial={next_serial}, map='{map_name}')")
+        next_serial += 1
+
+        # 4. Listen for server accept/settings (Frame 9), then send 0x1a Client Loaded
         sent_loaded = False
         deadline = time.monotonic() + hold
         sock.settimeout(0.5)
@@ -301,7 +326,6 @@ def cmd_join(host: str, port: int, timeout: float, player_name: str, password: s
             if mtype == 0x64:
                 continue
             elif mtype == 0x66:
-                # Echo Ping -> Pong (0x67)
                 sock.sendto(GT2_MAGIC + b"\x67" + pkt["payload"], (host, port))
                 continue
             elif mtype == 0x06 or mtype == 0x68:
@@ -316,8 +340,10 @@ def cmd_join(host: str, port: int, timeout: float, player_name: str, password: s
 
                 if not sent_loaded:
                     loaded_body = pack_game_frame(build_client_loaded_1a())
-                    enc_loaded = encrypt_game_body(loaded_body, tea_key)
-                    sock.sendto(build_gt2_reliable(0x00, next_serial, next_expected, enc_loaded), (host, port))
+                    sock.sendto(
+                        build_gt2_reliable(0x00, next_serial, next_expected, encrypt_game_body(loaded_body, tea_key)),
+                        (host, port),
+                    )
                     print(f"[->] Game 0x1a Client Loaded sent (serial={next_serial})")
                     next_serial += 1
                     sent_loaded = True
@@ -336,7 +362,7 @@ def main() -> None:
     parser.add_argument("--timeout", type=float, default=3.0)
     parser.add_argument("--name", default="PyClient", help="Player name for --join")
     parser.add_argument("--password", default="", help="Server password if any")
-    parser.add_argument("--hold", type=float, default=8.0, help="Seconds to stay connected after join")
+    parser.add_argument("--hold", type=float, default=15.0, help="Seconds to stay connected after join")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--query", action="store_true", help="Send GameSpy \\status\\ query")
     group.add_argument("--join", action="store_true", help="Complete GT2 handshake and join match")
