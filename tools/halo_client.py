@@ -333,6 +333,62 @@ def parse_server_pos_23(body: bytes) -> tuple[int, int, tuple[float | None, floa
     return seq, uid, (coords[0], coords[1], coords[2])
 
 
+def parse_server_obj_05(
+    body: bytes,
+    baselines: dict[int, tuple[float, float, float]],
+) -> tuple[int, tuple[float, float, float] | None] | None:
+    """Decode first 0x05 (remote entity/biped state) position from a bit-1 frame."""
+    if len(body) < 10:
+        return None
+    val = int.from_bytes(body, "little")
+    mode = (val >> 11) & 1
+    hf = (val >> 12) & 1
+    mtype = (val >> 13) & 0x3F
+    if mode != 1 or mtype != 0x05:
+        return None
+
+    pos = 19
+    def read_bits(n: int) -> int:
+        nonlocal pos
+        out = (val >> pos) & ((1 << n) - 1)
+        pos += n
+        return out
+
+    pres = read_bits(6) if hf == 1 else 0b111111
+    _h0 = read_bits(8)
+    _h1 = read_bits(8)
+    obj_idx = read_bits(9)
+    _timestamp = read_bits(32)
+    _h_flag = read_bits(1)
+
+    if pres & 1:
+        _b0 = read_bits(1)
+
+    if not (pres & 2):
+        return obj_idx, None
+
+    is_abs = read_bits(1) if hf == 1 else 1
+    if is_abs:
+        coords = tuple(
+            (read_bits(25) / ((1 << 25) - 1)) * 10000.0 - 5000.0
+            for _ in range(3)
+        )
+        baselines[obj_idx] = coords
+        return obj_idx, coords
+
+    base = baselines.get(obj_idx)
+    deltas = []
+    for _ in range(3):
+        sign = read_bits(1)
+        mag = (read_bits(9) / 511.0) * 8.0
+        deltas.append(-mag if sign else mag)
+    if base is None:
+        return obj_idx, None
+    coords = (base[0] + deltas[0], base[1] + deltas[1], base[2] + deltas[2])
+    baselines[obj_idx] = coords
+    return obj_idx, coords
+
+
 def serial_is_newer(serial: int, expected: int) -> bool:
     return ((serial - expected) & 0xFFFF) < 0x8000
 
@@ -390,7 +446,7 @@ def cmd_join(
         )
         sock.sendto(pkt_03, (host, port))
         print("[->] 0x03 Client Response")
-
+        
         tea_key = None
         next_expected = 2
         next_serial = 2
@@ -449,7 +505,8 @@ def cmd_join(
         start_ingame = 0.0
         next_update_at = 0.0
         deadline = time.monotonic() + hold
-        sock.settimeout(0.02)
+        sock.settimeout(0.02)        
+        obj_baselines: dict[int, tuple[float, float, float]] = {}
 
         while time.monotonic() < deadline:
             now = time.monotonic()
@@ -496,6 +553,10 @@ def cmd_join(
             if pkt.get("raw"):
                 body, crc_ok = decrypt_and_verify(pkt["payload"], tea_key)
                 if crc_ok:
+                    obj_info = parse_server_obj_05(body, obj_baselines)
+                    if obj_info is not None and obj_info[1] is not None:
+                        oid, (ox, oy, oz) = obj_info
+                        print(f"[obj 0x05] id={oid:3d} xyz=({ox:.2f}, {oy:.2f}, {oz:.2f})")
                     pos_info = parse_server_pos_23(body)
                     if pos_info is not None:
                         seq, uid, (x, y, z) = pos_info

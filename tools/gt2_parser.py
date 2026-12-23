@@ -169,6 +169,102 @@ MSG_26_FIELDS = [
 ]
 
 
+MSG_02_FIELDS = [
+    ("point3d", 96),
+    ("translational_velocity", 48),
+    ("angular_velocity", 48),
+]
+
+
+def _dequantize_velocity(raw: int, vmin: float, vmax: float, bits: int = 16) -> float:
+    max_int = (1 << bits) - 1
+    return (vmax - vmin) * (raw / max_int) + vmin
+
+
+def parse_msg_02(body: bytes) -> dict | None:
+    """Decode message 0x02 (object position & velocity update)."""
+    if len(body) < 6:
+        return None
+    p = 0
+    frame_len, p = read_bits_lsb(body, p, 11)
+    mode_flag, p = read_bits_lsb(body, p, 1)
+    if mode_flag != 1:
+        return None
+    header_flag, p = read_bits_lsb(body, p, 1)
+    msg_type, p = read_bits_lsb(body, p, 6)
+    if msg_type != 0x02:
+        return None
+    if header_flag:
+        presence = [0] * 3
+        for i in range(3):
+            presence[i], p = read_bits_lsb(body, p, 1)
+    else:
+        presence = [1, 1, 1]
+    obj_index, p = read_bits_lsb(body, p, 9)
+    int_a, p = read_bits_lsb(body, p, 8)
+    int_b, p = read_bits_lsb(body, p, 8)
+    flag_b, p = read_bits_lsb(body, p, 1)
+
+    pos = None
+    if presence[0]:
+        if header_flag == 0:
+            coords = []
+            for _ in range(3):
+                raw, p = read_bits_lsb(body, p, 32)
+                coords.append(struct.unpack("<f", struct.pack("<I", raw))[0])
+            pos = tuple(coords)
+        else:
+            mask, p = read_bits_lsb(body, p, 3)
+            coords = []
+            for i in range(3):
+                if mask & (1 << i):
+                    if p + 32 > len(body) * 8:
+                        return None
+                    raw, p = read_bits_lsb(body, p, 32)
+                    coords.append(struct.unpack("<f", struct.pack("<I", raw))[0])
+                else:
+                    coords.append(None)
+            pos = tuple(coords)
+
+    vel = None
+    if presence[1]:
+        preset, p = read_bits_lsb(body, p, 1)
+        if preset == 1:
+            vel = (0.0, 0.0, 0.0)
+        else:
+            if p + 48 > len(body) * 8:
+                return None
+            vel = tuple(_dequantize_velocity(read_bits_lsb(body, p + i * 16, 16)[0], -100.0, 100.0, 16) for i in range(3))
+            p += 48
+
+    ang_vel = None
+    if presence[2]:
+        preset, p = read_bits_lsb(body, p, 1)
+        if preset == 1:
+            ang_vel = (0.0, 0.0, 0.0)
+        else:
+            if p + 48 > len(body) * 8:
+                return None
+            ang_vel = tuple(_dequantize_velocity(read_bits_lsb(body, p + i * 16, 16)[0], -8.0, 8.0, 16) for i in range(3))
+            p += 48
+
+    total_bits = len(body) * 8
+    rem_bits = "".join(str(read_bits_lsb(body, p + i, 1)[0]) for i in range(max(0, total_bits - p)))
+    return {
+        "frame_len": frame_len,
+        "header_flag": header_flag,
+        "presence": presence,
+        "object_index": obj_index,
+        "int_a": int_a,
+        "int_b": int_b,
+        "flag_b": flag_b,
+        "point3d": pos,
+        "translational_velocity": vel,
+        "angular_velocity": ang_vel,
+        "remaining_bits": rem_bits,
+    }
+
+
 def parse_msg_23(body: bytes) -> dict | None:
     """Decode message 0x23 (local_player_update_sequence_number, update_id, point3d)."""
     if len(body) < 4:
@@ -581,6 +677,14 @@ def main():
         print("\n=== Server-to-Client First-Message Decoding (Selected Frames) ===")
         for line in s2c_samples:
             print(line)
+
+        print("\n=== Message 0x02 (Frames 14-15) ===")
+        for frame, src, dst, reliable, length, ok, dec in decrypted_rows:
+            if not ok or frame not in {"14", "15"}:
+                continue
+            body = dec[:-4]
+            parsed = parse_msg_02(body)
+            print(f"  frame={frame} body_hex={body.hex()} parsed={parsed}")
 
         print("\n=== In-Game Client Update Message 0x0d (All Matching Frames) ===")
         for frame, src, dst, reliable, length, ok, dec in decrypted_rows:
