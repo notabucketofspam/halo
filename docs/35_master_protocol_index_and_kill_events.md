@@ -27,8 +27,8 @@ All header fields were read directly from `haloceded.exe` memory (`PTR_DAT_00557
 | `0x08` | `8` | `0x005997c0` | `1` | `0x00597f98` (empty) | `12` | `FUN_00472020` | **Player unit / vehicle / weapon sync** (`docs/21`, `docs/33`) |
 | `0x09` | `9` | `0x005abc50` | `1` | `0x00597f98` (empty) | `2` | `FUN_0051e300` | **Unit vehicle enter / exit boolean sync** (`10` bits; `docs/32`, `docs/33`) |
 | `0x0a` | `10` | `0x005998b8` | `1` | `0x00597f98` (empty) | `6` | `FUN_00473590` | **Player / unit action event** (swap/pickup/use/enter/flip; `87` bits; `docs/32`, `docs/33`) |
-| `0x0b` | `11` | `0x00598230` | `1` | `0x00597f98` (empty) | `6` | — | Object / game-state message |
-| `0x0c` | `12` | `0x005abca8` | `1` | `0x00597f98` (empty) | `12` | — | Object / world creation or sync |
+| `0x0b` | `11` | `0x00598230` | `1` | `0x00597f98` (empty) | `6` | `docs/22` | **Damage / hit event** (`209` bits max; `docs/22`, `docs/42`) |
+| `0x0c` | `12` | `0x005abca8` | `1` | `0x00597f98` (empty) | `12` | `docs/22` | **Unit / biped health, shield & state update** (`docs/22`, `docs/42`) |
 | `0x0d` | `13` | `0x005a92a0` | `1` | `0x005a9274` | `9` | client -> server (`FUN_004cc8f0`) | **Client input update** (`docs/13`, `docs/14`) |
 | `0x0e` | `14` | `0x00599978` | `1` | `0x00597f98` (empty) | `3` | `FUN_00474040` | **Player 2-slot `int16` counter delta** (broadcast; see §2) |
 | `0x0f` | `15` | `0x005a3e00` | `1` | `0x00597f98` (empty) | `3` | `FUN_0049f4b0`, `FUN_0049f580`, `FUN_0049f860`, `FUN_0049fa20` | **HUD / chat text message** (`docs/26`, `docs/34`) |
@@ -38,10 +38,10 @@ All header fields were read directly from `haloceded.exe` memory (`PTR_DAT_00557
 | `0x13` | `19` | `0x00598f70` | `1` | `0x00597f98` (empty) | `2` | `FUN_00465ca0` | **King of the Hill scoreboard** (`docs/31`) |
 | `0x14` | `20` | `0x005994f0` | `1` | `0x00597f98` (empty) | `5` | `FUN_00469110` | **Race scoreboard** (`docs/31`) |
 | `0x15` | `21` | `0x00598ac8` | `1` | `0x00598a9c` | `17` | `FUN_00461670` | **Player scoreboard / stats update** (`289` bits + 5b header; `docs/34`) |
-| `0x16` | `22` | `0x00598c10` | `1` | `0x00597f98` (empty) | `1` | `FUN_00461960`, `FUN_00468110` | **Game-engine `integer_large` broadcast** (`32` bits; `docs/33`, `docs/39`) |
-| `0x17` | `23` | `0x00598c58` | `1` | `0x00597f98` (empty) | `1` | `FUN_004629b0` | **Game-engine `boolean` trigger** (`1` bit; `docs/33`, `docs/39`) |
+| `0x16` | `22` | `0x00598c10` | `1` | `0x00597f98` (empty) | `1` | `FUN_00461960`, `FUN_00468110` | **Game-engine state transition** (`1`=Game Over, `2`=PGCR, `3`=Post-PGCR; `32` bits; `docs/41`) |
+| `0x17` | `23` | `0x00598c58` | `1` | `0x00597f98` (empty) | `1` | `FUN_004629b0` | **`sv_map_reset` trigger** (`boolean`, hardcoded `1`; `1` bit; `docs/41`) |
 | `0x18` | `24` | `0x00598a08` | `1` | `0x00597f98` (empty) | `3` | `FUN_0045c230` | **Multiplayer kill / death / betrayal / HUD event** (unicast; see §3) |
-| `0x19` | `25` | `0x005992d8` | `1` | `0x00597f98` (empty) | `1` | `FUN_00466080` | **Game-engine `integer_large` broadcast / unicast** (`32` bits; `docs/39`) |
+| `0x19` | `25` | `0x005992d8` | `1` | `0x00597f98` (empty) | `1` | `FUN_00466080` | **Multiplayer sound event** (`integer_large`, `32` bits; `docs/41`) |
 | `0x1a` | `26` | `0x005996d0` | `1` | `0x00597f98` (empty) | `2` | `FUN_0046ae90`, `FUN_0046aac0` | **Player team change** (broadcast; `docs/34`) |
 | `0x1b` | `27` | `0x005abda0` | `1` | `0x00597f98` (empty) | `3` | `FUN_0051fc60` | **Unit active-weapon / boolean state update** (`19` bits; `docs/39`) |
 | `0x1c` | `28` | `0x005abb28` | `1` | `0x00597f98` (empty) | `15` | `0x0052405f` | **Large object / entity creation or sync** (`docs/39`) |
@@ -49,15 +49,15 @@ All header fields were read directly from `haloceded.exe` memory (`PTR_DAT_00557
 | `0x1e` | `30` | `0x005a6f90` | `1` | `0x00597f98` (empty) | `11` | `FUN_004ad900` | **Object / vehicle creation** (`docs/38`) |
 | `0x1f` | `31` | `0x005a6c48` | `1` | `0x00597f98` (empty) | `12` | `FUN_004a8a10` | **Item / equipment creation** (`docs/38`) |
 | `0x20` | `32` | `0x005a7320` | `1` | `0x00597f98` (empty) | `16` | `FUN_004b2840` | **Weapon creation** (`docs/38`) |
-| `0x21` | `33` | `0x005a96a0` | `1` | `0x00597f98` (empty) | `11` | — | **Player roster / pregame join state** (`docs/26`, `docs/27`, `docs/28`) |
+| `0x21` | `33` | `0x005a96a0` | `1` | `0x00597f98` (empty) | `11` | `FUN_004c9de0` / `FUN_004bcd60` | **Player roster / pregame join state** (`docs/26`, `docs/27`, `docs/28`, `docs/41`) |
 | `0x22` | `34` | `0x005ac238` | `1` | `0x00597f98` (empty) | `2` | `FUN_004d89f0` | **Protocol parameters array** (`docs/40`) |
-| `0x23` | `35` | `0x005aa9d8` | `1` | `0x00597f98` (empty) | `3` | — | **Server update** (`docs/17`) |
+| `0x23` | `35` | `0x005aa9d8` | `1` | `0x00597f98` (empty) | `3` | `docs/17` | **Local player position update** (`docs/17`) |
 | `0x24` | `36` | `0x005aaa40` | `1` | `0x00597f98` (empty) | `8` | `FUN_004d4da0` | **Local player vehicle/physics state update** (`docs/40`) |
 | `0x25` | `37` | `0x005aab40` | `1` | `0x005aaaf8` | `7` | `FUN_004d4340`, `FUN_004d4840` | **Remote player action update** (`docs/40`) |
-| `0x26` | `38` | `0x005aabe8` | `16` | `0x005aaaf8` | `7` | — | **Batched server update** (`max_count = 16`; `docs/17`) |
+| `0x26` | `38` | `0x005aabe8` | `16` | `0x005aaaf8` | `7` | `docs/17` | **Batched remote player action update** (`max_count = 16`; `docs/17`) |
 | `0x27` | `39` | `0x005aacd8` | `1` | `0x005aac90` | `1` | `FUN_004d4840` | **Remote player position update** (headered; `docs/40`) |
 | `0x28` | `40` | `0x005aad20` | `1` | `0x005aac90` | `6` | `FUN_004d4840` | **Vehicle position & physics update** (`docs/38`) |
-| `0x29` | `41` | `0x005aae10` | `1` | `0x005aadb8` | `8` | — | **Bit-aligned state update** (`docs/25`) |
+| `0x29` | `41` | `0x005aae10` | `1` | `0x005aadb8` | `8` | `docs/25` | **Bit-aligned remote player state update** (`docs/25`) |
 | `0x2a` | `42` | `0x005aaec8` | `1` | `0x005aadb8` | `13` | `FUN_004d51a0` | **Vehicle-seated remote player update** (`docs/38`) |
 | `0x2b` | `43` | `0x005a71b8` | `1` | `0x00597f98` (empty) | `4` | `FUN_004b0260` | **Object/item 3×`int16` state event** (`57` bits; `docs/40`) |
 | `0x2c` | `44` | `0x005a7150` | `1` | `0x00597f98` (empty) | `3` | `FUN_004af300` | **Object/item 2×`int16` state event** (`41` bits; `docs/40`) |
@@ -71,8 +71,8 @@ All header fields were read directly from `haloceded.exe` memory (`PTR_DAT_00557
 | `0x34` | `52` | `0x005a8e18` | `1` | `0x00597f98` (empty) | `1` | `FUN_004c6300` | **Player ping / latency update** (`player + 0xdc`; `docs/34`) |
 | `0x35` | `53` | `0x005aa4a8` | `16` | `0x00597f98` (empty) | `2` | `FUN_004c9710` | **Batch player ping / latency sync** (`max_count = 16`; `docs/34`) |
 | `0x36` | `54` | `0x005aa840` | `1` | `0x00597f98` (empty) | `1` | `FUN_004d1b70` | **MOTD (Message of the Day) text** (`docs/40`) |
-| `0x37` | `55` | `0x005aa680` | `1` | `0x00597f98` (empty) | `2` | — | **RCON message** (`docs/30`) |
-| `0x38` | `56` | `0x005aa748` | `1` | `0x00597f98` (empty) | `1` | — | **RCON response** (`docs/30`) |
+| `0x37` | `55` | `0x005aa680` | `1` | `0x00597f98` (empty) | `2` | `FUN_004d00e0` (handler) | **RCON request** (`docs/30`) |
+| `0x38` | `56` | `0x005aa748` | `1` | `0x00597f98` (empty) | `1` | `FUN_004d0290` | **RCON response** (`docs/30`) |
 
 ---
 
