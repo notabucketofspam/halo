@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local UDP test client for Halo CE (GT2 + DH + TEA + Full Pre-Game Join)."""
+"""Local UDP test client for Halo CE (GT2 + DH + TEA + Pre-Game Join + 0x0d Keepalive)."""
 
 import argparse
 import random
@@ -12,7 +12,10 @@ GT2_MAGIC = b"\xfe\xfe"
 GT2_CHALLENGE_KEY = b"3b8dd8995f7c40a9a5c5b7dd5b481341"
 HALO_CE_BUILD_VERSION = 616999  # 0x00096A27
 HALO_PREGAME_KEY = b"message in a bot"
-BLOODGULCH_CHECKSUM = 0x7B309554  # Recovered from Frame 7 ('rrskdvx') + Frame 8 (0x103b9142)
+BLOODGULCH_CHECKSUM = 0x7B309554
+
+DEFAULT_CDKEY_HASH = "4486253cba68da6786359e7ff2c7b467650b627fa5bfd179baa5e5fae811658e7640e1b0"
+INITIAL_0D_FRAME17 = bytes.fromhex("0cb8290c0438125fa0fffff7")
 
 DH_G = 3
 DH_P = 65537  # 0x10001
@@ -159,11 +162,16 @@ def unpack_shifted_subpacket(body: bytes) -> bytes:
     return bytes(((data[i] >> 4) | ((data[i + 1] & 0x0F) << 4)) for i in range(len(data) - 1))
 
 
-def build_join_request_0e(challenge: str, player_name: str = "PyClient", password: str = "") -> bytes:
+def build_join_request_0e(
+    challenge: str,
+    player_name: str = "PyClient",
+    password: str = "",
+    cdkey_hash_hex: str = DEFAULT_CDKEY_HASH,
+) -> bytes:
     """Build 148-byte 0x0e (message_client_join_game_request_packet) sub-packet."""
     pw_bytes = password[:8].encode("utf-16-be").ljust(18, b"\x00")[:18]
     name_bytes = player_name[:11].encode("utf-16-be").ljust(24, b"\x00")[:24]
-    cdkey_hash = b"4486253cba68da6786359e7ff2c7b467650b627fa5bfd179baa5e5fae811658e7640e1b0\x00"
+    cdkey_bytes = (cdkey_hash_hex[:72].encode("ascii") + b"\x00").ljust(73, b"\x00")
     xored_checksum = xor_map_checksum(BLOODGULCH_CHECKSUM, challenge)
 
     sub = bytearray()
@@ -171,7 +179,7 @@ def build_join_request_0e(challenge: str, player_name: str = "PyClient", passwor
     sub += b"\x01"                               # 0x02: version = 1
     sub += HALO_PREGAME_KEY                      # 0x03: 16-byte pre-game key
     sub += pw_bytes                              # 0x13: wchar_t[9] BE password
-    sub += cdkey_hash                            # 0x25: char[73] cdkey hash string
+    sub += cdkey_bytes                           # 0x25: char[73] cdkey hash string
     sub += b"\x04"                               # 0x6e: player flag / team byte
     sub += name_bytes                            # 0x6f: wchar_t[12] BE player name
     sub += struct.pack(">HH", 5, 0xFFFF)         # 0x87: player color / metadata
@@ -197,12 +205,24 @@ def build_client_loaded_1a() -> bytes:
     return sub
 
 
+def build_client_update_0d(update_id: int) -> bytes:
+    """Build 5-byte bit-1 0x0d client update (presence=000000000, 6-bit update_id)."""
+    bits = (
+        5                          # bits 0..10: frame_len = 5 bytes
+        | (1 << 11)                # bit 11: outer_mode = 1 (bitstream path)
+        | (1 << 12)                # bit 12: header_flag = 1 (presence bitmap follows)
+        | (0x0D << 13)             # bits 13..18: message_type = 0x0d
+        | ((update_id & 0x3F) << 28)  # bits 28..33: 6-bit update_id (bits 19..27 = 0)
+    )
+    return bits.to_bytes(5, "little")
+
+
 def build_gt2_reliable(msg_type: int, serial: int, expected_serial: int, payload: bytes = b"") -> bytes:
-    return GT2_MAGIC + struct.pack(">Bhh", msg_type, serial, expected_serial) + payload
+    return GT2_MAGIC + struct.pack(">BHH", msg_type, serial & 0xFFFF, expected_serial & 0xFFFF) + payload
 
 
 def build_gt2_ack(expected_serial: int) -> bytes:
-    return GT2_MAGIC + struct.pack(">Bh", 0x64, expected_serial)
+    return GT2_MAGIC + struct.pack(">BH", 0x64, expected_serial & 0xFFFF)
 
 
 def parse_gt2_header(data: bytes) -> dict:
@@ -213,7 +233,7 @@ def parse_gt2_header(data: bytes) -> dict:
 
     msg_type = data[2]
     if msg_type < 8 and len(data) >= 7:
-        serial, expected_serial = struct.unpack(">hh", data[3:7])
+        serial, expected_serial = struct.unpack(">HH", data[3:7])
         return {
             "raw": False,
             "reliable": True,
@@ -225,6 +245,10 @@ def parse_gt2_header(data: bytes) -> dict:
     return {"raw": False, "reliable": False, "msg_type": msg_type, "payload": data[3:]}
 
 
+def serial_is_newer(serial: int, expected: int) -> bool:
+    return ((serial - expected) & 0xFFFF) < 0x8000
+
+
 def cmd_query(host: str, port: int, timeout: float) -> None:
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.settimeout(timeout)
@@ -234,8 +258,22 @@ def cmd_query(host: str, port: int, timeout: float) -> None:
         print(data.decode("latin-1", errors="replace"))
 
 
-def cmd_join(host: str, port: int, timeout: float, player_name: str, password: str, hold: float) -> None:
+def cmd_join(
+    host: str,
+    port: int,
+    timeout: float,
+    player_name: str,
+    password: str,
+    hold: float,
+    tick_interval: float,
+    random_hash: bool,
+) -> None:
     priv_exp, client_key_seed = dh_generate_keypair()
+    cdkey_hash = (
+        f"{random.getrandbits(128):032x}{DEFAULT_CDKEY_HASH[32:]}"
+        if random_hash
+        else DEFAULT_CDKEY_HASH
+    )
 
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.settimeout(timeout)
@@ -272,7 +310,7 @@ def cmd_join(host: str, port: int, timeout: float, player_name: str, password: s
                 continue
             if not pkt.get("raw") and pkt["msg_type"] == 0x04:
                 tea_key = dh_derive_tea_key(pkt["payload"][:16], priv_exp)
-                next_expected = pkt["serial"] + 1
+                next_expected = (pkt["serial"] + 1) & 0xFFFF
                 sock.sendto(build_gt2_ack(next_expected), (host, port))
                 print(f"[<-] 0x04 Connect Accept (TEA key={[hex(x) for x in tea_key]})")
                 break
@@ -287,7 +325,7 @@ def cmd_join(host: str, port: int, timeout: float, player_name: str, password: s
             pkt = parse_gt2_header(sock.recvfrom(65535)[0])
             if not pkt.get("raw") and pkt["msg_type"] == 0x00:
                 body, crc_ok = decrypt_and_verify(pkt["payload"], tea_key)
-                next_expected = pkt["serial"] + 1
+                next_expected = (pkt["serial"] + 1) & 0xFFFF
                 sock.sendto(build_gt2_ack(next_expected), (host, port))
                 sub = unpack_shifted_subpacket(body)
                 chal = sub[3:20].split(b"\x00", 1)[0].decode("ascii", errors="replace")
@@ -296,21 +334,47 @@ def cmd_join(host: str, port: int, timeout: float, player_name: str, password: s
                 break
 
         # 3. Send 0x0e Join Request + 0x15 Map Precached
-        join_body = pack_game_frame(build_join_request_0e(chal, player_name=player_name, password=password))
-        sock.sendto(build_gt2_reliable(0x00, next_serial, next_expected, encrypt_game_body(join_body, tea_key)), (host, port))
+        join_body = pack_game_frame(
+            build_join_request_0e(chal, player_name=player_name, password=password, cdkey_hash_hex=cdkey_hash)
+        )
+        sock.sendto(
+            build_gt2_reliable(0x00, next_serial, next_expected, encrypt_game_body(join_body, tea_key)),
+            (host, port),
+        )
         print(f"[->] Game 0x0e Join Request sent (serial={next_serial}, name='{player_name}')")
-        next_serial += 1
+        next_serial = (next_serial + 1) & 0xFFFF
 
         precache_body = pack_game_frame(build_map_precached_15(map_name))
-        sock.sendto(build_gt2_reliable(0x00, next_serial, next_expected, encrypt_game_body(precache_body, tea_key)), (host, port))
+        sock.sendto(
+            build_gt2_reliable(0x00, next_serial, next_expected, encrypt_game_body(precache_body, tea_key)),
+            (host, port),
+        )
         print(f"[->] Game 0x15 Map Precached sent (serial={next_serial}, map='{map_name}')")
-        next_serial += 1
+        next_serial = (next_serial + 1) & 0xFFFF
 
-        # 4. Listen for server accept/settings (Frame 9), then send 0x1a Client Loaded
+        # 4. In-game loop: send 0x1a + initial 0x0d, then periodic 5-byte 0x0d updates
         sent_loaded = False
+        update_id = 0
+        updates_sent = 0
+        next_update_at = 0.0
         deadline = time.monotonic() + hold
-        sock.settimeout(0.5)
+        sock.settimeout(0.05)
+
         while time.monotonic() < deadline:
+            now = time.monotonic()
+            if sent_loaded and now >= next_update_at:
+                update_id = (update_id + 1) & 0x3F
+                upd_body = build_client_update_0d(update_id)
+                sock.sendto(
+                    build_gt2_reliable(0x00, next_serial, next_expected, encrypt_game_body(upd_body, tea_key)),
+                    (host, port),
+                )
+                next_serial = (next_serial + 1) & 0xFFFF
+                updates_sent += 1
+                next_update_at = now + tick_interval
+                if updates_sent % 20 == 0:
+                    print(f"[->] Sent {updates_sent} keepalive 0x0d updates (last update_id={update_id})")
+
             try:
                 data, _ = sock.recvfrom(65535)
             except socket.timeout:
@@ -319,7 +383,8 @@ def cmd_join(host: str, port: int, timeout: float, player_name: str, password: s
             pkt = parse_gt2_header(data)
             if pkt.get("raw"):
                 body, crc_ok = decrypt_and_verify(pkt["payload"], tea_key)
-                print(f"[<-] UNR game pkt ({len(body)} B, crc_ok={crc_ok}): {body[:20].hex()}")
+                if not crc_ok:
+                    print(f"[<-] UNR game pkt CRC FAIL ({len(body)} B)")
                 continue
 
             mtype = pkt["msg_type"]
@@ -329,14 +394,14 @@ def cmd_join(host: str, port: int, timeout: float, player_name: str, password: s
                 sock.sendto(GT2_MAGIC + b"\x67" + pkt["payload"], (host, port))
                 continue
             elif mtype == 0x06 or mtype == 0x68:
-                print(f"[<-] Server closed connection (0x{mtype:02x})")
+                print(f"[<-] Server closed connection (0x{mtype:02x}) after {updates_sent} 0x0d updates")
                 return
             elif mtype == 0x00:
                 body, crc_ok = decrypt_and_verify(pkt["payload"], tea_key)
-                if pkt["serial"] >= next_expected:
-                    next_expected = pkt["serial"] + 1
+                if serial_is_newer(pkt["serial"], next_expected):
+                    next_expected = (pkt["serial"] + 1) & 0xFFFF
                 sock.sendto(build_gt2_ack(next_expected), (host, port))
-                print(f"[<-] REL game pkt (serial={pkt['serial']}, {len(body)} B, crc_ok={crc_ok}): {body[:24].hex()}")
+                print(f"[<-] REL game pkt (serial={pkt['serial']}, {len(body)} B, crc_ok={crc_ok}): {body[:16].hex()}")
 
                 if not sent_loaded:
                     loaded_body = pack_game_frame(build_client_loaded_1a())
@@ -345,12 +410,24 @@ def cmd_join(host: str, port: int, timeout: float, player_name: str, password: s
                         (host, port),
                     )
                     print(f"[->] Game 0x1a Client Loaded sent (serial={next_serial})")
-                    next_serial += 1
+                    next_serial = (next_serial + 1) & 0xFFFF
+
+                    # Initial 0x0d (Frame 17, update_id=0) to initialize update_tick_count != 0
+                    sock.sendto(
+                        build_gt2_reliable(
+                            0x00, next_serial, next_expected, encrypt_game_body(INITIAL_0D_FRAME17, tea_key)
+                        ),
+                        (host, port),
+                    )
+                    print(f"[->] Initial 0x0d (update_id=0, Frame 17) sent (serial={next_serial})")
+                    next_serial = (next_serial + 1) & 0xFFFF
+
                     sent_loaded = True
+                    next_update_at = time.monotonic() + tick_interval
             else:
                 print(f"[<-] GT2 ctrl 0x{mtype:02x}: {pkt['payload'].hex()}")
 
-        # Clean disconnect
+        print(f"[i] Held connection for {hold:.1f}s ({updates_sent} 0x0d updates sent)")
         sock.sendto(build_gt2_reliable(0x06, next_serial, next_expected), (host, port))
         print("[->] 0x06 Connect Close sent")
 
@@ -362,16 +439,27 @@ def main() -> None:
     parser.add_argument("--timeout", type=float, default=3.0)
     parser.add_argument("--name", default="PyClient", help="Player name for --join")
     parser.add_argument("--password", default="", help="Server password if any")
-    parser.add_argument("--hold", type=float, default=15.0, help="Seconds to stay connected after join")
+    parser.add_argument("--hold", type=float, default=30.0, help="Seconds to stay connected after join")
+    parser.add_argument("--tick-interval", type=float, default=0.1, help="Seconds between 0x0d keepalive updates")
+    parser.add_argument("--random-hash", action="store_true", help="Randomize 32-char CD-key hash prefix")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--query", action="store_true", help="Send GameSpy \\status\\ query")
-    group.add_argument("--join", action="store_true", help="Complete GT2 handshake and join match")
+    group.add_argument("--join", action="store_true", help="Complete GT2 handshake and stay in match")
     args = parser.parse_args()
 
     if args.query:
         cmd_query(args.host, args.port, args.timeout)
     elif args.join:
-        cmd_join(args.host, args.port, args.timeout, args.name, args.password, args.hold)
+        cmd_join(
+            args.host,
+            args.port,
+            args.timeout,
+            args.name,
+            args.password,
+            args.hold,
+            args.tick_interval,
+            args.random_hash,
+        )
 
 
 if __name__ == "__main__":
