@@ -36,6 +36,7 @@ from halo_net.packets import (
     build_client_update_0d,
     build_join_request_0e,
     build_map_precached_15,
+    build_rcon_37,
 )
 from halo_net.world import decode_world_packet
 
@@ -118,6 +119,8 @@ def _handle_world_packet(
         sender = info["sender"]
         sender_name = roster.get(sender, {}).get("name", f"#{sender}")
         print(f"[chat ch={info['channel']}] {sender_name}: {info['text']}")
+    elif kind == "rcon_response":
+        print(f"[rcon] {info['text']}")
 
 
 def cmd_join(
@@ -135,6 +138,8 @@ def cmd_join(
     flags: int | None,
     say: str | None,
     maps_dir: str,
+    rcon_pass: str = "",
+    rcon_cmd: str | None = None,
 ) -> None:
     priv_exp, client_key_seed = dh_generate_keypair()
     cdkey_hash = (
@@ -372,6 +377,15 @@ def cmd_join(
                     print(f"[->] Initial 0x0d (update_id=0, {len(init_0d)} B) sent (serial={next_serial})")
                     next_serial = (next_serial + 1) & 0xFFFF
 
+                    if rcon_cmd is not None:
+                        rcon_pkt = build_rcon_37(rcon_pass, rcon_cmd)
+                        sock.sendto(
+                            build_gt2_reliable(0x00, next_serial, next_expected, encrypt_game_body(rcon_pkt, tea_key)),
+                            (host, port),
+                        )
+                        print(f"[->] Game 0x37 RCON sent (serial={next_serial}): {rcon_cmd!r}")
+                        next_serial = (next_serial + 1) & 0xFFFF
+
                     if say is not None:
                         chat_pkt = build_chat_0f(say, channel=0)
                         sock.sendto(
@@ -407,6 +421,8 @@ def main() -> None:
     parser.add_argument("--machine-index", type=int, default=0)
     parser.add_argument("--flags", type=lambda s: int(s, 0), default=None, help="15-bit control_flags mask (e.g. 0x0002)")
     parser.add_argument("--say", default=None, help="Optional in-game chat message (0x0f) to send after joining")
+    parser.add_argument("--rcon-pass", default="", help="RCON password for --rcon-cmd")
+    parser.add_argument("--rcon-cmd", default=None, help="Optional RCON command (0x37) to send after joining")
     parser.add_argument("--maps-dir", default="maps", help="Directory containing .map files for checksum computation")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--query", action="store_true", help="Send GameSpy \\status\\ query")
@@ -431,6 +447,8 @@ def main() -> None:
             args.flags,
             args.say,
             args.maps_dir,
+            args.rcon_pass,
+            args.rcon_cmd,
         )
 
 

@@ -348,6 +348,17 @@ def decode_world_packet(
             text = "".join(chars)
         return ("chat", {"channel": channel, "sender": sender, "text": text})
 
+    # 0x38: RCON command response
+    if mtype == 0x38:
+        if hf == 1:
+            pres = br.read(1)
+            if not pres:
+                return None
+        text = _read_ascii_str(br, 7)
+        if text is None:
+            return None
+        return ("rcon_response", {"text": text})
+
     # 0x21: initial server info & player roster
     if mtype == 0x21:
         roster_info = _decode_roster_21(br, hf)

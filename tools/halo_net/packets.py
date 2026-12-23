@@ -159,3 +159,30 @@ def build_chat_0f(text: str, channel: int = 0) -> bytes:
     bits |= total_bytes & 0x7FF
     return bits.to_bytes(total_bytes, "little")
 
+
+def build_rcon_37(password: str, command: str) -> bytes:
+    """Build a bit-1 0x37 RCON request packet (header_flag=0 required by FUN_004d00e0)."""
+    pw = password.encode("ascii", errors="replace")[:8]
+    cmd = command.encode("ascii", errors="replace")[:64]
+    bits = 0
+    pos = 11  # reserve bits 0..10 for frame_len
+
+    def write_bits(value: int, width: int) -> None:
+        nonlocal bits, pos
+        bits |= (value & ((1 << width) - 1)) << pos
+        pos += width
+
+    write_bits(1, 1)              # outer_mode = 1
+    write_bits(0, 1)              # header_flag = 0 (strictly required)
+    write_bits(0x37, 6)           # message_type = 0x37
+    write_bits(len(pw), 4)        # 4-bit password length (0..8)
+    for b in pw:
+        write_bits(b, 8)
+    write_bits(len(cmd), 7)       # 7-bit command length (0..64)
+    for b in cmd:
+        write_bits(b, 8)
+
+    total_bytes = (pos + 7) // 8
+    bits |= total_bytes & 0x7FF
+    return bits.to_bytes(total_bytes, "little")
+
