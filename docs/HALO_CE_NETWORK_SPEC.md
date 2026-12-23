@@ -820,8 +820,9 @@ Gametype overrides: **Race** uses `0x16` (lap/flag progress), `0x20`–`0x25` (l
 - [ ] Listen on UDP `2302` with full demultiplexer (`;`, `\`, `0xFE 0xFD`, `0xFE 0xFE`).
 - [ ] Implement QR2 `PACKET_QUERY` (`0x00`), `PACKET_CHALLENGE` (`0x01` with `gsseckey` + GameSpy Base64), and periodic `PACKET_HEARTBEAT` (`0x03`) to `s1.master.hosthpc.com:27900`.
 - [ ] (Optional) Implement `gcd` UDP `29910` `"gamespy"`-XORed auth (`\auth\`, `\disc\`, `\uon\`/`\uoff\`, `\ucount\`, 2000 ms retry, 3-attempt fail-open).
+- [ ] After GT2 connect accept, send Channel 0 0x04 (message_server_new_client_challenge_packet, class 2) with the join challenge string and map_name.
 - [ ] Validate Channel 0 `0x0e` (server state, `.map` checksum, 16-byte hash, password, slot availability, bans). Emit Channel 0 rejection `0x00`–`0x07` + 1000 ms delayed GT2 close on failure.
-- [ ] Mark client slot connected (bit `1`), send Channel 1 `0x22` (2-bit counter `0..3`), Channel 1 `0x21` (server info + 16-slot roster), and Channel 0 class `3` confirmation.
+- [ ] Mark client slot connected (bit `1`), send Channel 1 `0x22` (2-bit counter `0..3`), Channel 1 `0x21` (server info + 16-slot roster), and Channel 0 0x0a confirmation (message_server_begin_game_packet, class 2).
 - [ ] Wait for Channel 0 class `5` ready packet, mark client ready (bit `2`), ensure `server_state = 1`.
 - [ ] Send Channel 1 `0x36` (MOTD), `0x1c`–`0x20` (active world objects), `0x07`/`0x15`/`0x08` (existing players), and active scoreboard (`0x10`–`0x14`).
 - [ ] Broadcast `0x07`/`0x15` for the new player to others, spawn their biped with `0x1d` + `0x08`.
