@@ -149,6 +149,22 @@ def _handle_world_packet(
         elif mode == "Race":
             s0 = _format_score_entries(info["scores_0"], roster)
             print(f"[score Race] [{s0}] f3={info['field_3']} f4={info['field_4']}")
+    elif kind == "event_07":
+        pidx = info["player_index"]
+        label = roster.get(pidx, {}).get("name", f"#{pidx}") if pidx is not None else "None"
+        print(
+            f"[event 0x07] sub={info['subtype']} arg1={info['arg1']} "
+            f"player={label} arg2={info['arg2']}"
+        )
+    elif kind == "event_09":
+        print(f"[event 0x09] oid={info['object_index']} flag={info['flag']}")
+    elif kind == "event_0a":
+        pidx = info["player_index"]
+        label = roster.get(pidx, {}).get("name", f"#{pidx}") if pidx is not None else "None"
+        print(
+            f"[event 0x0a] player={label} id={info['event_id']} "
+            f"obj1={info['obj1']} u16=({info['u16_a']}, {info['u16_b']}) obj2={info['obj2']}"
+        )
 
 
 def cmd_join(

@@ -531,6 +531,75 @@ def decode_world_packet(
             return ("roster", roster_info)
         return None
 
+    # 0x07: player lifecycle/event message
+    if mtype == 0x07:
+        pres = br.read(4) if hf == 1 else 0b1111
+        if pres is None:
+            return None
+        subtype = br.read(8) if (pres & (1 << 0)) else None
+        arg1 = br.read(32) if (pres & (1 << 1)) else None
+        pidx = br.read(5) if (pres & (1 << 2)) else None
+        arg2 = br.read(32) if (pres & (1 << 3)) else None
+        if (
+            ((pres & (1 << 0)) and subtype is None)
+            or ((pres & (1 << 1)) and arg1 is None)
+            or ((pres & (1 << 2)) and pidx is None)
+            or ((pres & (1 << 3)) and arg2 is None)
+        ):
+            return None
+        return ("event_07", {
+            "subtype": subtype,
+            "arg1": arg1,
+            "player_index": pidx,
+            "arg2": arg2,
+        })
+
+    # 0x09: object boolean event
+    if mtype == 0x09:
+        pres = br.read(2) if hf == 1 else 0b11
+        if pres is None:
+            return None
+        oid = br.read(9) if (pres & (1 << 0)) else None
+        flag = br.read(1) if (pres & (1 << 1)) else None
+        if (
+            ((pres & (1 << 0)) and oid is None)
+            or ((pres & (1 << 1)) and flag is None)
+        ):
+            return None
+        return ("event_09", {
+            "object_index": oid,
+            "flag": flag,
+        })
+
+    # 0x0a: player/damage HUD event
+    if mtype == 0x0A:
+        pres = br.read(6) if hf == 1 else 0b111111
+        if pres is None:
+            return None
+        pidx = br.read(5) if (pres & (1 << 0)) else None
+        event_id = br.read(32) if (pres & (1 << 1)) else None
+        obj1 = br.read(9) if (pres & (1 << 2)) else None
+        u16_a = br.read(16) if (pres & (1 << 3)) else None
+        u16_b = br.read(16) if (pres & (1 << 4)) else None
+        obj2 = br.read(9) if (pres & (1 << 5)) else None
+        if (
+            ((pres & (1 << 0)) and pidx is None)
+            or ((pres & (1 << 1)) and event_id is None)
+            or ((pres & (1 << 2)) and obj1 is None)
+            or ((pres & (1 << 3)) and u16_a is None)
+            or ((pres & (1 << 4)) and u16_b is None)
+            or ((pres & (1 << 5)) and obj2 is None)
+        ):
+            return None
+        return ("event_0a", {
+            "player_index": pidx,
+            "event_id": event_id,
+            "obj1": obj1,
+            "u16_a": u16_a,
+            "u16_b": u16_b,
+            "obj2": obj2,
+        })
+
     # 0x05: remote entity/biped state (keyed by object_index)
     if mtype == 0x05:
         pres = br.read(6) if hf == 1 else 0b111111
