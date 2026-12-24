@@ -39,6 +39,7 @@ export const MSG_REMOTE_PLAYER_STATE = 0x29;
 export const MSG_MOTD = 0x36;
 
 export const OBJECT_INDEX_NONE = 0x1ff;
+export const NETWORK_OBJECT_INDEX_NONE = 0;
 export const PLAYER_INDEX_SERVER = 0xff;
 /** Real `characters\cyborg_mp\cyborg_mp` biped tag definition ID from `maps/bloodgulch.map` (index 147). */
 export const DEFAULT_CYBORG_BIPED_DEF_ID = 0xe2070093;
@@ -75,32 +76,32 @@ export interface PlayerUnitBind08 {
   playerIndex: number; // 5b
   bipedObjectIndex: number; // 9b
   field2?: number; // u32
-  parentObjectIndex?: number; // 9b (0x1ff = none)
-  field4?: number; // u16
-  weaponObjectIndices?: [number, number, number, number]; // 4 × 9b (0x1ff = none)
-  activeWeaponIndex?: number; // u16
-  field7?: number; // u16
-  field8?: number; // u16
+  parentObjectIndex?: number; // 9b (0 = none in FUN_00472020)
+  field4?: number; // u16 (seat index, unit+0x2f0, 0xffff = none)
+  weaponObjectIndices?: [number, number, number, number]; // 4 × 9b (0 = none in FUN_00472020)
+  activeWeaponIndex?: number; // u16 (unit+0x2f2, 0xffff = unarmed)
+  field7?: number; // u16 (player+0x68)
+  field8?: number; // u16 (player+0x6a)
 }
 
-/** `0x08` (Player Unit / Vehicle / Weapon Bind). */
+/** `0x08` (Player Unit / Vehicle / Weapon Bind). Matches haloceded.exe `FUN_00472020`. */
 export function encodePlayerUnitBind08(b: PlayerUnitBind08): Buffer {
   const weapons = b.weaponObjectIndices ?? [
-    OBJECT_INDEX_NONE,
-    OBJECT_INDEX_NONE,
-    OBJECT_INDEX_NONE,
-    OBJECT_INDEX_NONE,
+    NETWORK_OBJECT_INDEX_NONE,
+    NETWORK_OBJECT_INDEX_NONE,
+    NETWORK_OBJECT_INDEX_NONE,
+    NETWORK_OBJECT_INDEX_NONE,
   ];
   return frameBitstreamPacket(MSG_PLAYER_UNIT_BIND, 0, (w) => {
     w.writeBits(b.playerIndex & 0x1f, 5);
     w.writeBits(b.bipedObjectIndex & 0x1ff, 9);
     w.writeUint32(b.field2 ?? 0);
-    w.writeBits((b.parentObjectIndex ?? OBJECT_INDEX_NONE) & 0x1ff, 9);
-    w.writeUint16(b.field4 ?? 0);
+    w.writeBits((b.parentObjectIndex ?? NETWORK_OBJECT_INDEX_NONE) & 0x1ff, 9);
+    w.writeUint16(b.field4 ?? 0xffff);
     for (let i = 0; i < 4; i++) {
-      w.writeBits((weapons[i] ?? OBJECT_INDEX_NONE) & 0x1ff, 9);
+      w.writeBits((weapons[i] ?? NETWORK_OBJECT_INDEX_NONE) & 0x1ff, 9);
     }
-    w.writeUint16(b.activeWeaponIndex ?? 0);
+    w.writeUint16(b.activeWeaponIndex ?? 0xffff);
     w.writeUint16(b.field7 ?? 0);
     w.writeUint16(b.field8 ?? 0);
   });

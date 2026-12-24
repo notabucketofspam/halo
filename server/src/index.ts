@@ -254,8 +254,9 @@ function sendPlayerSpawnBundle(
   send: (payload: Buffer) => void,
   p: PlayerWorldState,
   maxSteps: number,
+  includePlayerAdd07 = true,
 ): void {
-  if (maxSteps >= 3) {
+  if (includePlayerAdd07 && maxSteps >= 3) {
     sendSnapshotPacket(
       send,
       0x07,
@@ -473,12 +474,24 @@ function handleChannel0GamePayload(peer: Gt2PeerSession, payload: Buffer): void 
       );
     }
 
-    // 4. Allocate 9-bit object_index & spawn position, broadcast 0x07+0x15+0x1d+0x08
+    // 4. Allocate 9-bit object_index & spawn position.
+    // Per haloceded.exe FUN_004ca2f0 / FUN_004ca4f0, 0x07 is sent ONLY for *other*
+    // players (the joining client already has itself from 0x21).
     const spawned = world.spawnPlayer(slot.index, playerName, playerTeam);
+    if (cli.snapshotSteps >= 3) {
+      const add07 = encodePlayerAdd07({
+        machineSlot: spawned.playerIndex,
+        playerDatum: (0xe1000000 + spawned.playerIndex) >>> 0,
+        playerIndex: spawned.playerIndex,
+        playerInfo: 0,
+      });
+      broadcastReliable(add07, (s) => s.peerId !== peer.id);
+    }
     sendPlayerSpawnBundle(
       (pkt) => broadcastReliable(pkt),
       spawned,
       cli.snapshotSteps,
+      false,
     );
   }
 }

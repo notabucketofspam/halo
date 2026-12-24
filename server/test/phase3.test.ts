@@ -13,7 +13,6 @@ import {
   MSG_PLAYER_UNIT_BIND,
   MSG_REMOTE_PLAYER_STATE,
   MSG_UNIT_CREATE,
-  OBJECT_INDEX_NONE,
 } from "../src/game/messages.js";
 import { BitReader, BitWriter, frameBitstreamPacket, parseBitstreamHeader } from "../src/net/bitstream.js";
 import {
@@ -183,13 +182,21 @@ describe("Phase 3: Bitstream Messages", () => {
     const b08 = encodePlayerUnitBind08({
       playerIndex: 0,
       bipedObjectIndex: 7,
-      parentObjectIndex: OBJECT_INDEX_NONE,
     });
     const h08 = parseBitstreamHeader(b08);
     assert.ok(h08);
     assert.equal(h08.messageType, MSG_PLAYER_UNIT_BIND);
-    assert.equal(h08.reader.readBits(5), 0);
-    assert.equal(h08.reader.readBits(9), 7);
+    assert.equal(h08.reader.readBits(5), 0); // player_index
+    assert.equal(h08.reader.readBits(9), 7); // biped_obj
+    assert.equal(h08.reader.readUint32(), 0); // field2
+    assert.equal(h08.reader.readBits(9), 0); // parent_obj (0 = none)
+    assert.equal(h08.reader.readUint16(), 0xffff); // seat index (0xffff = none)
+    for (let i = 0; i < 4; i++) {
+      assert.equal(h08.reader.readBits(9), 0); // weapon_objs[i] (0 = none)
+    }
+    assert.equal(h08.reader.readUint16(), 0xffff); // active_weapon_idx (0xffff = unarmed)
+    assert.equal(h08.reader.readUint16(), 0); // field7
+    assert.equal(h08.reader.readUint16(), 0); // field8
 
     const p23 = encodeLocalPlayerPos23(3, 19, { x: 65.5, y: -119.25, z: 2.0 });
     const h23 = parseBitstreamHeader(p23);

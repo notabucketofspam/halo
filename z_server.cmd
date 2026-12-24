@@ -2,5 +2,5 @@
 CD server
 CALL build
 TITLE server
-node . --verbose
+node . --verbose --snapshot-steps 6
 timeout /t 10
