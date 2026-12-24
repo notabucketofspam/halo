@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.Build.NoTargets/3.7.56">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="**\*" Exclude="bin\**;obj\**;*.msbuildproj" />
+    <None Remove="server\**" />
+    <None Remove=".git\**" />
+    <None Remove=".vs\**" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Remove="halo_spec.slnx" />
+  </ItemGroup>
+</Project>
