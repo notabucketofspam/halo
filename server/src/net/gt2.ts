@@ -266,15 +266,24 @@ export class Gt2PeerSession {
       if (payload.length < 32) {
         return;
       }
-      this.sendSerial = 0;
-      this.expectedRecvSerial = (serial + 1) & 0x7fff;
       const clientChallenge = payload.subarray(0, 32);
       const clientChallengeResponse = gt2ChallengeTransform(clientChallenge);
-      this.serverChallenge = generateGt2Challenge(32);
-      this.dhKeyPair = generateDhKeyPair();
+      if (this.state === "awaiting_response" && this.serverChallenge && this.dhKeyPair) {
+        this.logVerbose(
+          `[!] ${this.id} GT2 0x01 duplicate in awaiting_response: reusing serverChallenge`,
+        );
+      } else {
+        this.sendSerial = 0;
+        this.expectedRecvSerial = (serial + 1) & 0x7fff;
+        this.serverChallenge = generateGt2Challenge(32);
+        this.dhKeyPair = generateDhKeyPair();
+      }
 
       const respPayload = Buffer.concat([clientChallengeResponse, this.serverChallenge]);
       const pkt = this.buildReliablePacket(GT2_MSG_SERVER_CHALLENGE, respPayload);
+      this.logVerbose(
+        `[->] ${this.id} len=${pkt.length} GT2 msg_type=${fmtHexByte(GT2_MSG_SERVER_CHALLENGE)} [7:39]=${pkt.subarray(7, 39).toString("hex")} [39:71]=${pkt.subarray(39, 71).toString("hex")}`,
+      );
       this.setState("awaiting_response");
       this.callbacks.send(pkt);
       return;
