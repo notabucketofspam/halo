@@ -97,6 +97,6 @@ describe("GameSpy QR2 responder", () => {
     assert.equal(kv.get("gametype"), "Slayer");
     assert.equal(kv.get("maxplayers"), "16");
     assert.equal(kv.get("dedicated"), "1");
-    assert.equal(kv.get("game_classic"), "1");
+    assert.equal(kv.get("game_classic"), "0");
   });
 });

@@ -50,7 +50,7 @@ describe("GameSpy QR1 responder", () => {
       const text = resp.toString("ascii");
       assert.ok(text.includes(`\\hostname\\${DEFAULT_SERVER_INFO.hostname}`));
       assert.ok(text.includes(`\\gamever\\${DEFAULT_SERVER_INFO.gamever}`));
-      assert.ok(text.includes(`\\hostport\\${DEFAULT_SERVER_INFO.hostport}`));
+      assert.ok(text.includes(`\\hostport\\\\maxplayers\\${DEFAULT_SERVER_INFO.maxplayers}`));
       assert.ok(text.includes(`\\mapname\\${DEFAULT_SERVER_INFO.mapname}`));
       assert.ok(text.includes(`\\gametype\\${DEFAULT_SERVER_INFO.gametype}`));
       assert.ok(text.includes(`\\gamevariant\\${DEFAULT_SERVER_INFO.gamevariant}`));
@@ -61,8 +61,8 @@ describe("GameSpy QR1 responder", () => {
       assert.ok(text.includes(`\\fraglimit\\${DEFAULT_SERVER_INFO.fraglimit}`));
       assert.ok(text.includes(`\\password\\${DEFAULT_SERVER_INFO.password}`));
       assert.ok(text.includes(`\\dedicated\\${DEFAULT_SERVER_INFO.dedicated}`));
-      assert.ok(text.includes("\\player_flags\\0"));
-      assert.ok(text.includes("\\game_flags\\0"));
+      assert.ok(text.includes("\\player_flags\\1128271876,2"));
+      assert.ok(text.includes("\\game_flags\\26"));
       assert.ok(text.includes(`\\game_classic\\${DEFAULT_SERVER_INFO.game_classic}`));
       assert.ok(text.includes("\\player_0\\MasterChief\\score_0\\3\\ping_0\\15\\team_0\\1"));
       assert.ok(text.endsWith("\\final\\\\queryid\\1.1"));

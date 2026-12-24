@@ -14,11 +14,11 @@ export interface Qr1PlayerEntry {
 const SUPPORTED_QUERIES = new Set(["info", "basic", "status", "rules", "players", "query"]);
 
 function buildServerKeyValues(info: Qr2ServerInfo): string {
-  // Exact key order from haloceded.exe keylist_callback (0x00529ee0–0x00529f74)
+  // Exact key order and values from captured haloceded.exe \query response
   const pairs: ReadonlyArray<readonly [string, string | number]> = [
     ["hostname", info.hostname],
-    ["hostport", info.hostport],
     ["gamever", info.gamever],
+    ["hostport", ""],
     ["maxplayers", info.maxplayers],
     ["password", info.password],
     ["mapname", info.mapname],
@@ -30,8 +30,8 @@ function buildServerKeyValues(info: Qr2ServerInfo): string {
     ["teamplay", info.teamplay],
     ["gamevariant", info.gamevariant],
     ["fraglimit", info.fraglimit],
-    ["player_flags", 0],
-    ["game_flags", 0],
+    ["player_flags", "1128271876,2"],
+    ["game_flags", 26],
   ];
   return pairs.map(([k, v]) => `\\${k}\\${v}`).join("");
 }

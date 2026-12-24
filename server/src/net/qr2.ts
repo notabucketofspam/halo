@@ -39,7 +39,7 @@ export const DEFAULT_SERVER_INFO: Qr2ServerInfo = {
   fraglimit: 25,
   password: 0,
   dedicated: 1,
-  game_classic: 1,
+  game_classic: 0,
 };
 
 const SERVER_KEY_MAP: ReadonlyArray<readonly [number, keyof Qr2ServerInfo]> = [
