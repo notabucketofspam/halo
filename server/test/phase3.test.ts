@@ -353,6 +353,9 @@ describe("Phase 3: Bitstream Messages", () => {
     assert.equal(parentObjectIndex, 0);
     assert.ok(Math.abs(Math.hypot(facing.x, facing.y, facing.z) - 1.0) < 0.05);
     assert.ok(Math.abs(Math.hypot(aim.x, aim.y, aim.z) - 1.0) < 0.05);
+    assert.ok(aim.z > 0.95, `expected up.z ~ 1.0, got ${aim.z}`);
+    const dot = facing.x * aim.x + facing.y * aim.y + facing.z * aim.z;
+    assert.ok(Math.abs(dot) < 0.05, `expected forward and up orthogonal, dot=${dot}`);
     assert.equal(changeColors.length, 12);
     assert.equal(flag8, false);
     assert.equal(field9, 0);

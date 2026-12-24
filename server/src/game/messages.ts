@@ -164,8 +164,8 @@ export interface UnitCreate1d {
   field2?: number; // u16
   playerIndex: number; // 5b
   parentObjectIndex?: number; // 9b (0x1ff = none)
-  facing?: Vec3; // fixed_width_normal_8bit
-  aim?: Vec3; // fixed_width_normal_8bit
+  facing?: Vec3; // fixed_width_normal_8bit (forward)
+  up?: Vec3; // fixed_width_normal_8bit (up)
   changeColors?: readonly number[]; // 12 × float32
   flag8?: boolean; // 1b
   field9?: number; // 6b
@@ -181,7 +181,7 @@ export interface UnitCreate1d {
 /** `0x1d` (Unit / Biped Create): all 17 fields per §5.3. */
 export function encodeUnitCreate1d(u: UnitCreate1d): Buffer {
   const forward: Vec3 = u.facing ?? { x: 1, y: 0, z: 0 };
-  const aim: Vec3 = u.aim ?? { x: 1, y: 0, z: 0 };
+  const up: Vec3 = u.up ?? { x: 0, y: 0, z: 1 };
   const velocity: Vec3 = u.velocity ?? { x: 0, y: 0, z: 0 };
   const grenades: GrenadeCounts = u.grenades ?? { frag: 2, plasma: 2 };
 
@@ -192,7 +192,7 @@ export function encodeUnitCreate1d(u: UnitCreate1d): Buffer {
     w.writeBits(u.playerIndex & 0x1f, 5);
     w.writeBits((u.parentObjectIndex ?? NETWORK_OBJECT_INDEX_NONE) & 0x1ff, 9);
     writeNormal8(w, forward);
-    writeNormal8(w, aim);
+    writeNormal8(w, up);
     writeObjectChangeColors(w, u.changeColors ?? DEFAULT_CHANGE_COLORS);
     w.writeBoolean(u.flag8 ?? false);
     w.writeBits((u.field9 ?? 0) & 0x3f, 6);
