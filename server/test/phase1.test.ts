@@ -57,6 +57,28 @@ describe("GT2 auth & Diffie-Hellman", () => {
     assert.equal(validateGt2ChallengeResponse(challenge, mutated), false);
   });
 
+  it("validates captured 0x02/0x03 challenge-response pair from halo_join.pcap", () => {
+    const clientChallenge = Buffer.from(
+      "5f5b5a4772504a617d786132784e5827584d3e79356b695e4a67552724256a58",
+      "hex",
+    );
+    const serverClientResp = Buffer.from(
+      "736c28613d2637342e525078684d3a3f2b3c3d6476302e3f3d5f342a3a6d336d",
+      "hex",
+    );
+    const serverChallenge = Buffer.from(
+      "677d4f595a25747a415d44713f4768567c4434775979754c3a55524b7852283d",
+      "hex",
+    );
+    const clientServerResp = Buffer.from(
+      "4f4834616a3e7d792a3a5d214f3b593e2e50697c5971372e6572413c3f305a30",
+      "hex",
+    );
+
+    assert.equal(validateGt2ChallengeResponse(clientChallenge, serverClientResp), true);
+    assert.equal(validateGt2ChallengeResponse(serverChallenge, clientServerResp), true);
+  });
+
   it("agrees on the same TEA key between two DH peers", () => {
     const client = generateDhKeyPair();
     const server = generateDhKeyPair();

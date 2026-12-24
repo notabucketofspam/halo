@@ -291,6 +291,21 @@ export class Gt2PeerSession {
       const clientPubKey = payload.subarray(32, 48);
 
       if (!validateGt2ChallengeResponse(this.serverChallenge, serverChallengeResponse)) {
+        const expected = gt2ChallengeTransform(this.serverChallenge);
+        const mismatches: string[] = [];
+        for (let i = 0; i < 32; i++) {
+          if (i === 0 || i === 0x0d) {
+            continue;
+          }
+          if (serverChallengeResponse[i] !== expected[i]) {
+            mismatches.push(
+              `[${i}] exp=${fmtHexByte(expected[i])} got=${fmtHexByte(serverChallengeResponse[i])}`,
+            );
+          }
+        }
+        this.logVerbose(
+          `[!] ${this.id} GT2 0x05 Connect Reject: challenge response mismatch (${mismatches.length} byte(s)) challenge=${this.serverChallenge.toString("hex")} expected=${expected.toString("hex")} received=${Buffer.from(serverChallengeResponse).toString("hex")} diffs=${mismatches.join(", ")}`,
+        );
         const rejectPkt = this.buildReliablePacket(GT2_MSG_CONNECT_REJECT, Buffer.alloc(0));
         this.callbacks.send(rejectPkt);
         this.setState("closed");
