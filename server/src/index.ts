@@ -320,6 +320,14 @@ function handleBitstreamGamePayload(peer: Gt2PeerSession, payload: Buffer): void
 
   if (hdr.messageType === MSG_CLIENT_INPUT) {
     const input = decodeClientInput0dFromReader(hdr.headerFlag, hdr.reader);
+    if (cli.verbose) {
+      const thr = input.digitalThrottle
+        ? `${input.digitalThrottle.forward ? "W" : ""}${input.digitalThrottle.back ? "S" : ""}${input.digitalThrottle.left ? "A" : ""}${input.digitalThrottle.right ? "D" : ""}` || "-"
+        : "n/a";
+      console.log(
+        `[0x0d <-] ${peer.id} slot=${slot.index} updateId=${input.updateId} flags=0x${(input.controlFlags ?? 0).toString(16)} yaw=${input.yaw?.toFixed(2) ?? "n/a"} pitch=${input.pitch?.toFixed(2) ?? "n/a"} thr=${thr}`,
+      );
+    }
     world.applyInput(slot.index, input);
     return;
   }
@@ -496,23 +504,14 @@ function handleChannel0GamePayload(peer: Gt2PeerSession, payload: Buffer): void 
     }
 
     // 4. Allocate 9-bit object_index & spawn position.
-    // Per haloceded.exe FUN_004ca2f0 / FUN_004ca4f0, 0x07 is sent ONLY for *other*
-    // players (the joining client already has itself from 0x21).
+    // Send 0x07 to the joining client too so PTR_DAT_00622b18+0x28[netPlayerIndex]
+    // is populated before 0x15 / 0x1d / 0x08 run.
     const spawned = world.spawnPlayer(slot.index, playerName, playerTeam);
-    if (cli.snapshotSteps >= 3) {
-      const add07 = encodePlayerAdd07({
-        machineSlot: spawned.playerIndex,
-        playerDatum: (0xe1000000 + spawned.playerIndex) >>> 0,
-        playerIndex: spawned.playerIndex + 1,
-        playerInfo: 0,
-      });
-      broadcastReliable(add07, (s) => s.peerId !== peer.id);
-    }
     sendPlayerSpawnBundle(
       (pkt) => broadcastReliable(pkt),
       spawned,
       cli.snapshotSteps,
-      false,
+      true,
     );
   }
 }

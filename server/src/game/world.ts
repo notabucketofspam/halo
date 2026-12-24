@@ -9,7 +9,28 @@ import type { DecodedClientInput0d } from "./messages.js";
 export const WALK_SPEED_PER_TICK = 0.075; // world units per 30 Hz tick
 export const TICK_INTERVAL_MS = 33; // ~30 Hz
 
-const DEFAULT_SPAWN_ORIGIN: Vec3 = { x: 65.0, y: -120.0, z: 2.0 };
+/**
+ * Real `player_starting_locations` extracted from `maps/bloodgulch.map`
+ * scenario (`scnr`) tag reflexive at offset `0x354` (72 entries total).
+ */
+const BLOODGULCH_SPAWN_POINTS: readonly Vec3[] = [
+  { x: 98.493, y: -157.639, z: 1.705 }, // slot 0: Red base (facing 1.328)
+  { x: 96.822, y: -156.986, z: 1.705 }, // slot 1: Red base (facing 1.571)
+  { x: 94.422, y: -156.704, z: 1.704 }, // slot 2: Red base (facing 2.094)
+  { x: 91.894, y: -157.781, z: 1.704 }, // slot 3: Red base (facing 2.322)
+  { x: 99.185, y: -146.672, z: 0.139 }, // slot 4: Red base exterior
+  { x: 100.961, y: -146.249, z: 0.292 }, // slot 5: Red base exterior
+  { x: 43.914, y: -80.679, z: 1.704 }, // slot 6: Blue base (facing -1.047)
+  { x: 41.539, y: -82.788, z: 1.705 }, // slot 7: Blue base (facing -1.047)
+  { x: 38.126, y: -82.837, z: 1.704 }, // slot 8: Blue base (facing -1.995)
+  { x: 44.147, y: -77.478, z: 1.705 }, // slot 9: Blue base (facing 0.411)
+  { x: 39.59, y: -89.477, z: 0.085 }, // slot 10: Blue base exterior
+  { x: 38.027, y: -89.639, z: 0.035 }, // slot 11: Blue base exterior
+  { x: 92.336, y: -160.963, z: 1.704 }, // slot 12: Red base
+  { x: 93.965, y: -161.083, z: 1.704 }, // slot 13: Red base
+  { x: 97.29, y: -163.536, z: 1.704 }, // slot 14: Red base
+  { x: 99.343, y: -161.351, z: 1.704 }, // slot 15: Red base
+];
 const MAX_OBJECT_INDEX = 511; // 9-bit (0..510; 511 = OBJECT_INDEX_NONE)
 
 export interface PlayerWorldState {
@@ -55,13 +76,8 @@ export class WorldState {
   }
 
   getSpawnPosition(slotIndex: number): Vec3 {
-    const col = slotIndex % 4;
-    const row = Math.floor(slotIndex / 4);
-    return {
-      x: DEFAULT_SPAWN_ORIGIN.x + col * 3.0,
-      y: DEFAULT_SPAWN_ORIGIN.y + row * 3.0,
-      z: DEFAULT_SPAWN_ORIGIN.z,
-    };
+    const pt = BLOODGULCH_SPAWN_POINTS[slotIndex % BLOODGULCH_SPAWN_POINTS.length];
+    return { x: pt.x, y: pt.y, z: pt.z };
   }
 
   spawnPlayer(playerIndex: number, name: string, team: number): PlayerWorldState {
@@ -118,6 +134,7 @@ export class WorldState {
     if (!p) {
       return;
     }
+    p.updateId = input.updateId & 0x3f;
     if (input.updateTickCount !== undefined) p.updateTickCount = input.updateTickCount;
     if (input.controlFlags !== undefined) p.controlFlags = input.controlFlags;
     if (input.yaw !== undefined && Number.isFinite(input.yaw)) p.yaw = input.yaw;

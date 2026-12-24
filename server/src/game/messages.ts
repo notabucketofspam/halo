@@ -190,7 +190,7 @@ export function encodeUnitCreate1d(u: UnitCreate1d): Buffer {
     w.writeBits(u.objectIndex & 0x1ff, 9);
     w.writeUint16(u.field2 ?? 0);
     w.writeBits(u.playerIndex & 0x1f, 5);
-    w.writeBits((u.parentObjectIndex ?? OBJECT_INDEX_NONE) & 0x1ff, 9);
+    w.writeBits((u.parentObjectIndex ?? NETWORK_OBJECT_INDEX_NONE) & 0x1ff, 9);
     writeNormal8(w, forward);
     writeNormal8(w, aim);
     writeObjectChangeColors(w, u.changeColors ?? DEFAULT_CHANGE_COLORS);
