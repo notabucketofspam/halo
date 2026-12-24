@@ -44,6 +44,16 @@ describe("Channel 0 nibble-shift framing & packet codecs", () => {
     assert.equal(frame.version, 1);
     assert.equal(frame.packetType, CH0_PKT_SERVER_CHALLENGE);
 
+    // Exact wire layout: challenge[8] + pad[1]=0 + fieldA[4 BE] + fieldB[4 BE] + mapName cstr
+    assert.equal(frame.payload[8], 0);
+    assert.equal(frame.payload.readUInt32BE(9), 0x11223344);
+    assert.equal(frame.payload.readUInt32BE(13), 0x55667788);
+    assert.equal(
+      frame.payload.subarray(17, 17 + "bloodgulch".length).toString("ascii"),
+      "bloodgulch",
+    );
+    assert.equal(frame.payload[17 + "bloodgulch".length], 0);
+
     const parsed = parseServerChallenge04(frame.payload);
     assert.ok(parsed);
     assert.deepEqual(parsed.challenge, challenge);

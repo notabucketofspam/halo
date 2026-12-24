@@ -177,25 +177,26 @@ export interface ServerChallengePacket {
 
 export function encodeServerChallenge04(pkt: ServerChallengePacket): Buffer {
   const mapBytes = Buffer.from(pkt.mapName.slice(0, 127), "ascii");
-  const payload = Buffer.alloc(8 + 4 + 4 + mapBytes.length + 1);
+  const payload = Buffer.alloc(8 + 1 + 4 + 4 + mapBytes.length + 1);
   pkt.challenge.copy(payload, 0, 0, Math.min(8, pkt.challenge.length));
-  payload.writeUInt32BE(pkt.fieldA >>> 0, 8);
-  payload.writeUInt32BE(pkt.fieldB >>> 0, 12);
-  mapBytes.copy(payload, 16);
-  payload[16 + mapBytes.length] = 0;
+  payload[8] = 0; // 1-byte NUL/pad on the wire before fieldA
+  payload.writeUInt32BE(pkt.fieldA >>> 0, 9);
+  payload.writeUInt32BE(pkt.fieldB >>> 0, 13);
+  mapBytes.copy(payload, 17);
+  payload[17 + mapBytes.length] = 0;
   return encodeChannel0Frame(CH0_PKT_SERVER_CHALLENGE, payload);
 }
 
 export function parseServerChallenge04(payload: Uint8Array): ServerChallengePacket | null {
-  if (payload.length < 17) {
+  if (payload.length < 18) {
     return null;
   }
   const view = Buffer.from(payload);
   return {
     challenge: Buffer.from(view.subarray(0, 8)),
-    fieldA: view.readUInt32BE(8),
-    fieldB: view.readUInt32BE(12),
-    mapName: readCString(view, 16, 127),
+    fieldA: view.readUInt32BE(9),
+    fieldB: view.readUInt32BE(13),
+    mapName: readCString(view, 17, 127),
   };
 }
 

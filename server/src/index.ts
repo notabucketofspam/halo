@@ -392,6 +392,9 @@ function getOrCreatePeer(peerId: string, address: string, rport: number): Gt2Pee
           pendingChallenges.set(id, challenge);
           const session = peers.get(id);
           if (session) {
+            console.log(
+              `[CH0 ->] 0x04 challenge=${challenge.toString("ascii")} map=${serverInfo.mapname}`,
+            );
             session.sendReliablePayload(
               encodeServerChallenge04({
                 challenge,

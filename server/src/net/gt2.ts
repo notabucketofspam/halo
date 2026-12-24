@@ -268,8 +268,8 @@ export class Gt2PeerSession {
       this.expectedRecvSerial = (serial + 1) & 0x7fff;
 
       const acceptPkt = this.buildReliablePacket(GT2_MSG_CONNECT_ACCEPT, this.dhKeyPair.publicKey);
-      this.setState("connected");
       this.callbacks.send(acceptPkt);
+      this.setState("connected");
       return;
     }
 

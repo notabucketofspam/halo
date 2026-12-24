@@ -162,7 +162,7 @@ In addition to `0x0e` (documented in [§3.1](#31-pre-game-join-request-0x0e-chan
 
 | `packet_type` | Class | Name | Wire Fields (after 1B version, before trailing 1B `packet_type`) |
 | --- | --- | --- | --- |
-| `0x04` (`4`) | `2` | `message_server_new_client_challenge_packet` | `challenge` (`bytes[8]`, null-padded), `pad` (`1` B struct pad, 0 wire bytes), `field_a` (`uint32` BE), `field_b` (`uint32` BE), `map_name` (null-terminated C string, up to 127 B). |
+| `0x04` (`4`) | `2` | `message_server_new_client_challenge_packet` | `challenge` (`bytes[8]`, null-padded), `pad` (`1` B NUL on wire), `field_a` (`uint32` BE), `field_b` (`uint32` BE), `map_name` (null-terminated C string, up to 127 B). |
 | `0x06` (`6`) | `2` | `message_server_machine_rejected_packet` | `reason_code` (`uint32` BE; see [§3.5](#35-kick-ban--rejection-reason-codes-0x000x07)). |
 | `0x0a` (`10`) | `2` | `message_server_begin_game_packet` | `value` (`uint32` BE, `0` on join acceptance confirmation). |
 | `0x1a` (`26`) | `5` | `message_client_loaded_packet` | `value` (`uint32` BE, `0` — signals map loaded & assets precached / ready). |
