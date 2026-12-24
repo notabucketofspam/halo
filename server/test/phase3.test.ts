@@ -5,8 +5,12 @@ import {
   decodeClientInput0d,
   encodeChat0f,
   encodeLocalPlayerPos23,
+  encodeMotd36,
+  encodePlayerAdd07,
+  encodePlayerStats15,
   encodePlayerUnitBind08,
   encodeRemotePlayerState29,
+  encodeSlayerScoreboard10,
   encodeUnitCreate1d,
   MSG_HUD_CHAT,
   MSG_LOCAL_PLAYER_POS,
@@ -229,6 +233,51 @@ describe("Phase 3: Bitstream Messages", () => {
     assert.equal(h29.reader.readBits(6), 12);
     assert.equal(h29.reader.readBits(3), 0);
     assert.equal(h29.reader.readBits(4), 9);
+  });
+
+  it("sets frameLength equal to framed buffer length for 0x07, 0x08, 0x10, 0x15, 0x1d, 0x23, and 0x36", () => {
+    const packets: Array<[string, Buffer, number?]> = [
+      [
+        "0x07",
+        encodePlayerAdd07({
+          machineSlot: 0,
+          playerDatum: 0xe1000000,
+          playerIndex: 1,
+          playerInfo: 0,
+        }),
+        12,
+      ],
+      [
+        "0x08",
+        encodePlayerUnitBind08({
+          playerIndex: 1,
+          bipedObjectIndex: 1,
+        }),
+        22,
+      ],
+      ["0x10", encodeSlayerScoreboard10(), undefined],
+      ["0x15", encodePlayerStats15({ playerIndex: 1 }), undefined],
+      [
+        "0x1d",
+        encodeUnitCreate1d({
+          objectIndex: 1,
+          playerIndex: 1,
+          position: { x: 65, y: -120, z: 2 },
+        }),
+        undefined,
+      ],
+      ["0x23", encodeLocalPlayerPos23(0, 0, { x: 65, y: -120, z: 2 }), undefined],
+      ["0x36", encodeMotd36("Welcome"), undefined],
+    ];
+
+    for (const [label, buf, expectedLen] of packets) {
+      const hdr = parseBitstreamHeader(buf);
+      assert.ok(hdr, `${label}: failed to parse bitstream header`);
+      assert.equal(hdr.frameLength, buf.length, `${label}: frameLength=${hdr.frameLength} !== buf.length=${buf.length}`);
+      if (expectedLen !== undefined) {
+        assert.equal(buf.length, expectedLen, `${label}: unexpected buffer length`);
+      }
+    }
   });
 
   it("round-trips 0x0f chat message", () => {

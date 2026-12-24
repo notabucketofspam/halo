@@ -180,7 +180,7 @@ export function frameBitstreamPacket(messageType: number, headerFlag: 0 | 1, wri
   const msgBuf = msg.toBuffer();
 
   // Outer 12-bit prefix: frame_len (11b) + outer_mode = 1 (bit 11)
-  const frameLen = (msgBuf.length + 2) & 0x07ff;
+  const frameLen = Math.ceil((12 + msg.bitLength) / 8) & 0x07ff;
   const framed = new BitWriter();
   framed.writeBits(frameLen, 11);
   framed.writeBit(1); // outer_mode = 1 (bitstream)
