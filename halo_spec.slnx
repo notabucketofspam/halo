@@ -1,3 +1,7 @@
 <Solution>
   <Project Path="aaaaa.msbuildproj" Type="13b669be-bb05-4ddf-9536-439f39a36129" />
+  <Project Path="server/server.esproj">
+    <Build />
+    <Deploy />
+  </Project>
 </Solution>
