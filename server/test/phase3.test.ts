@@ -312,4 +312,70 @@ describe("Phase 3: Bitstream Messages", () => {
       message: "Hello Halo CE!",
     });
   });
+
+  it("round-trips encodeUnitCreate1d and encodeLocalPlayerPos23 for (98.493, -157.639, 1.705)", () => {
+    const spawn = { x: 98.493, y: -157.639, z: 1.705 };
+    const f32 = (v: number) => Math.fround(v);
+
+    const u1d = encodeUnitCreate1d({
+      objectIndex: 1,
+      playerIndex: 0,
+      position: spawn,
+    });
+    const h1d = parseBitstreamHeader(u1d);
+    assert.ok(h1d);
+    assert.equal(h1d.messageType, MSG_UNIT_CREATE);
+    assert.equal(h1d.headerFlag, 0);
+
+    const r1 = h1d.reader;
+    const definitionIndex = r1.readUint32();
+    const objectIndex = r1.readBits(9);
+    const field2 = r1.readUint16();
+    const playerIndex = r1.readBits(5);
+    const parentObjectIndex = r1.readBits(9);
+    const facing = readNormal8(r1);
+    const aim = readNormal8(r1);
+    const changeColors = readObjectChangeColors(r1);
+    const flag8 = r1.readBoolean();
+    const field9 = r1.readBits(6);
+    const field10 = r1.readUint8();
+    const pos1d = readPoint3d(r1);
+    const vel1d = readTranslationalVelocity(r1);
+    const grenades = readGrenadeCounts(r1);
+    const weaponIndex = r1.readBits(3);
+    const shieldRaw = r1.readBits(6);
+    const flag16 = r1.readBoolean();
+
+    assert.equal(definitionIndex, 0xe2070093);
+    assert.equal(objectIndex, 1);
+    assert.equal(field2, 0);
+    assert.equal(playerIndex, 0);
+    assert.equal(parentObjectIndex, 0);
+    assert.ok(Math.abs(Math.hypot(facing.x, facing.y, facing.z) - 1.0) < 0.05);
+    assert.ok(Math.abs(Math.hypot(aim.x, aim.y, aim.z) - 1.0) < 0.05);
+    assert.equal(changeColors.length, 12);
+    assert.equal(flag8, false);
+    assert.equal(field9, 0);
+    assert.equal(field10, 0);
+    assert.equal(pos1d.x, f32(spawn.x));
+    assert.equal(pos1d.y, f32(spawn.y));
+    assert.equal(pos1d.z, f32(spawn.z));
+    assert.ok(Math.abs(vel1d.x) < 0.01 && Math.abs(vel1d.y) < 0.01 && Math.abs(vel1d.z) < 0.01);
+    assert.deepEqual(grenades, { frag: 2, plasma: 2 });
+    assert.equal(weaponIndex, 7);
+    assert.equal(shieldRaw, 0x15);
+    assert.equal((shieldRaw / 63) * 3.0, 1.0);
+    assert.equal(flag16, false);
+
+    const p23 = encodeLocalPlayerPos23(3, 19, spawn);
+    const h23 = parseBitstreamHeader(p23);
+    assert.ok(h23);
+    assert.equal(h23.messageType, MSG_LOCAL_PLAYER_POS);
+    assert.equal(h23.reader.readBits(5), 3);
+    assert.equal(h23.reader.readBits(6), 19);
+    const pos23 = readPoint3d(h23.reader);
+    assert.equal(pos23.x, f32(spawn.x));
+    assert.equal(pos23.y, f32(spawn.y));
+    assert.equal(pos23.z, f32(spawn.z));
+  });
 });
