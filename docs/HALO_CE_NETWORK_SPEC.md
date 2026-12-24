@@ -228,6 +228,24 @@ Minimal "all info" query (10 bytes): `FE FD 00 01 02 03 04 FF FF FF`.
 | `0x33` | `dedicated` | int | `1` if dedicated server. |
 | `0x34` | `player_flags` | string | Formatted player flags. |
 | `0x35` | `game_flags` | int | Gametype-specific bitmask. |
+
+#### Legacy GameSpy QR1 / `\query` Direct IP Join (`buf[0] == 0x5C`)
+
+Retail `haloce.exe` sends a 6-byte ASCII `\query` datagram (`5C 71 75 65 72 79`) on Direct IP join. In `haloceded.exe`, `FUN_0052ca70` checks `buf[0] == '\\'` (`0x5C`) and dispatches unconditionally to `FUN_0052c930` (the command text after `\` is not parsed; any datagram beginning with `0x5C` produces the same response):
+
+- **Header:** None. Begins directly with `\` (`0x5C`).
+- **Delimiter:** `\` (`0x5C`) between every key and value (`FUN_0052bfb0` copies each string + `\0`, and `FUN_0052c680` overwrites the trailing `\0` with `0x5C`).
+- **Sections (in order):**
+  1. Server keys (`keytype = 0`), in `keylist_callback` (`0x00529ee0–0x00529f74`) order:
+     `hostname`, `hostport`, `gamever`, `maxplayers`, `password`, `mapname`, `dedicated`, `gamemode`, `game_classic`, `numplayers`, `gametype`, `teamplay`, `gamevariant`, `fraglimit`, `player_flags`, `game_flags`.
+  2. Player keys (`keytype = 1`), formatted as `<key><index>` (e.g. `player_0`, `score_0`, `ping_0`, `team_0`). Omitted when `numplayers == 0`.
+  3. Team keys (`keytype = 2`), formatted as `<key><index>`.
+- **Trailer:** `\final\\queryid\1.1` — `FUN_0052c930` appends `"final\\\\queryid\\1.1"` via `FUN_0052bfb0` and then decrements `outbuf->len` by `1` to strip the trailing `\0`. There is **no** trailing null byte on the wire.
+
+Example response (0 players):
+```text
+\hostname\HALO SERVER\hostport\2302\gamever\01.00.10.0621\maxplayers\16\password\0\mapname\bloodgulch\dedicated\1\gamemode\openplaying\game_classic\1\numplayers\0\gametype\Slayer\teamplay\0\gamevariant\Slayer\fraglimit\25\player_flags\0\game_flags\0\final\\queryid\1.1
+```
 | `0x36` | `game_classic` | int | `1` if classic mode enabled. |
 
 Player keys include `0x15` (`player_` name) and `0x19` (`team_` index), plus gametype-specific keys (`score_`, `ping_`, etc.).
