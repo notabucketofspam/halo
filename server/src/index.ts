@@ -47,6 +47,7 @@ import {
   GT2_MSG_CLIENT_CHALLENGE,
   Gt2PeerSession,
 } from "./net/gt2.js";
+import { QR1_MAGIC, handleQr1Packet } from "./net/qr1.js";
 import {
   DEFAULT_SERVER_INFO,
   QR2_MAGIC_0,
@@ -135,7 +136,7 @@ function logVerbose(
   direction: "<-" | "->",
   peerId: string,
   len: number,
-  category: "QR2" | "GT2" | "CH0" | "CH1" | "CH2" | "UNKNOWN",
+  category: "QR1" | "QR2" | "GT2" | "CH0" | "CH1" | "CH2" | "UNKNOWN",
   detail?: string,
 ): void {
   if (!cli.verbose) {
@@ -501,8 +502,24 @@ socket.on("message", (msg, rinfo) => {
   }
 
   // 2. Legacy GameSpy QR1: leading '\' (0x5C)
-  if (msg[0] === 0x5c) {
-    logVerbose("<-", peerId, msg.length, "UNKNOWN", "legacy_qr1");
+  if (msg[0] === QR1_MAGIC) {
+    const queryText = msg.toString("ascii").replace(/\0+$/, "");
+    logVerbose("<-", peerId, msg.length, "QR1", `query=${JSON.stringify(queryText)}`);
+    const connectedPlayers = slots
+      .filter(
+        (s): s is ClientSlot => s !== null && (s.flags & SLOT_FLAG_CONNECTED) !== 0,
+      )
+      .map((s) => ({
+        name: s.player?.name ?? `Player${s.index + 1}`,
+        score: 0,
+        ping: 0,
+        team: s.player?.team ?? 0,
+      }));
+    const reply = handleQr1Packet(msg, serverInfo, connectedPlayers);
+    if (reply) {
+      logVerbose("->", peerId, reply.length, "QR1", `reply=${JSON.stringify(reply.toString("ascii"))}`);
+      socket.send(reply, rinfo.port, rinfo.address);
+    }
     return;
   }
 
