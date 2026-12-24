@@ -86,7 +86,7 @@ export class Gt2PeerSession {
     }
     const pkt = this.buildReliablePacket(GT2_MSG_CONNECT_CLOSE, Buffer.alloc(0));
     this.callbacks.send(pkt);
-    this.setState("closed");
+    this.setState("closed", "local_close");
   }
 
   /**
@@ -103,10 +103,13 @@ export class Gt2PeerSession {
     this.closeTimer.unref?.();
   }
 
-  private setState(next: Gt2State): void {
+  private setState(next: Gt2State, reason?: string): void {
     if (this.state !== next) {
       const prev = this.state;
       this.state = next;
+      if (next === "closed" && reason) {
+        this.logVerbose(`[!] ${this.id} GT2 ${prev} -> closed reason=${reason}`);
+      }
       this.callbacks.onStateChange?.(this.id, prev, next);
     }
   }
@@ -242,7 +245,7 @@ export class Gt2PeerSession {
     }
 
     if (msgType === GT2_CTRL_CLOSE) {
-      this.setState("closed");
+      this.setState("closed", "incoming_0x68_ctrl_close");
       return;
     }
 
@@ -317,7 +320,7 @@ export class Gt2PeerSession {
         );
         const rejectPkt = this.buildReliablePacket(GT2_MSG_CONNECT_REJECT, Buffer.alloc(0));
         this.callbacks.send(rejectPkt);
-        this.setState("closed");
+        this.setState("closed", "challenge_response_mismatch");
         return;
       }
 
@@ -331,7 +334,7 @@ export class Gt2PeerSession {
     }
 
     if (msgType === GT2_MSG_CONNECT_CLOSE) {
-      this.setState("closed");
+      this.setState("closed", "incoming_0x06_connect_close");
       return;
     }
 

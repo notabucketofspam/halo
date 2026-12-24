@@ -40,8 +40,8 @@ export const MSG_MOTD = 0x36;
 
 export const OBJECT_INDEX_NONE = 0x1ff;
 export const PLAYER_INDEX_SERVER = 0xff;
-/** Default cyborg biped tag definition ID placeholder (configurable per map). */
-export const DEFAULT_CYBORG_BIPED_DEF_ID = 0xe1740001;
+/** Real `characters\cyborg_mp\cyborg_mp` biped tag definition ID from `maps/bloodgulch.map` (index 147). */
+export const DEFAULT_CYBORG_BIPED_DEF_ID = 0xe2070093;
 
 // ---------------------------------------------------------------------------
 // Channel 1 Serializers (header_flag = 0 full sync)

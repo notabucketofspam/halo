@@ -65,6 +65,7 @@ interface CliArgs {
   password: string;
   gamever: string;
   verbose: boolean;
+  snapshotSteps: number;
 }
 
 function parseCliArgs(argv: string[]): CliArgs {
@@ -73,6 +74,7 @@ function parseCliArgs(argv: string[]): CliArgs {
   let password = "";
   let gamever = DEFAULT_SERVER_INFO.gamever;
   let verbose = false;
+  let snapshotSteps = 7;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -110,10 +112,21 @@ function parseCliArgs(argv: string[]): CliArgs {
       gamever = arg.slice("--gamever=".length);
     } else if (arg === "--verbose" || arg === "-verbose") {
       verbose = true;
+    } else if (arg === "--snapshot-steps" && i + 1 < argv.length) {
+      const parsed = Number.parseInt(argv[i + 1], 10);
+      if (Number.isInteger(parsed) && parsed >= 0 && parsed <= 7) {
+        snapshotSteps = parsed;
+      }
+      i++;
+    } else if (arg.startsWith("--snapshot-steps=")) {
+      const parsed = Number.parseInt(arg.slice("--snapshot-steps=".length), 10);
+      if (Number.isInteger(parsed) && parsed >= 0 && parsed <= 7) {
+        snapshotSteps = parsed;
+      }
     }
   }
 
-  return { port, checksumOverride, password, gamever, verbose };
+  return { port, checksumOverride, password, gamever, verbose, snapshotSteps };
 }
 
 interface ClientSlot {
@@ -227,34 +240,59 @@ function broadcastReliable(payload: Buffer, filter?: (slot: ClientSlot) => boole
   }
 }
 
+function sendSnapshotPacket(
+  send: (payload: Buffer) => void,
+  msgId: number,
+  payload: Buffer,
+): void {
+  const hex = `0x${msgId.toString(16).padStart(2, "0")}`;
+  console.log(`[SNAP ->] ${hex} len=${payload.length}`);
+  send(payload);
+}
+
 function sendPlayerSpawnBundle(
   send: (payload: Buffer) => void,
   p: PlayerWorldState,
+  maxSteps: number,
 ): void {
-  send(
-    encodePlayerAdd07({
-      machineSlot: p.playerIndex,
-      playerDatum: (0xe1000000 + p.playerIndex) >>> 0,
-      playerIndex: p.playerIndex,
-      playerInfo: 0,
-    }),
-  );
-  send(encodePlayerStats15({ playerIndex: p.playerIndex }));
-  send(
-    encodeUnitCreate1d({
-      objectIndex: p.objectIndex,
-      playerIndex: p.playerIndex,
-      position: p.position,
-      velocity: { x: 0, y: 0, z: 0 },
-      grenades: { frag: 2, plasma: 2 },
-    }),
-  );
-  send(
-    encodePlayerUnitBind08({
-      playerIndex: p.playerIndex,
-      bipedObjectIndex: p.objectIndex,
-    }),
-  );
+  if (maxSteps >= 3) {
+    sendSnapshotPacket(
+      send,
+      0x07,
+      encodePlayerAdd07({
+        machineSlot: p.playerIndex,
+        playerDatum: (0xe1000000 + p.playerIndex) >>> 0,
+        playerIndex: p.playerIndex,
+        playerInfo: 0,
+      }),
+    );
+  }
+  if (maxSteps >= 4) {
+    sendSnapshotPacket(send, 0x15, encodePlayerStats15({ playerIndex: p.playerIndex }));
+  }
+  if (maxSteps >= 5) {
+    sendSnapshotPacket(
+      send,
+      0x1d,
+      encodeUnitCreate1d({
+        objectIndex: p.objectIndex,
+        playerIndex: p.playerIndex,
+        position: p.position,
+        velocity: { x: 0, y: 0, z: 0 },
+        grenades: { frag: 2, plasma: 2 },
+      }),
+    );
+  }
+  if (maxSteps >= 6) {
+    sendSnapshotPacket(
+      send,
+      0x08,
+      encodePlayerUnitBind08({
+        playerIndex: p.playerIndex,
+        bipedObjectIndex: p.objectIndex,
+      }),
+    );
+  }
 }
 
 function handleBitstreamGamePayload(peer: Gt2PeerSession, payload: Buffer): void {
@@ -403,23 +441,45 @@ function handleChannel0GamePayload(peer: Gt2PeerSession, payload: Buffer): void 
     serverState = 1;
     const playerName = slot.player?.name ?? `Player${slot.index + 1}`;
     const playerTeam = slot.player?.team ?? 0;
-    console.log(`[ready] player=${playerName} slot=${slot.index} sending initial world snapshot`);
+    console.log(
+      `[ready] player=${playerName} slot=${slot.index} sending initial world snapshot (steps=${cli.snapshotSteps})`,
+    );
 
     // 1. Send MOTD (0x36)
-    peer.sendReliablePayload(encodeMotd36(MOTD_TEXT));
+    if (cli.snapshotSteps >= 1) {
+      sendSnapshotPacket(
+        (pkt) => peer.sendReliablePayload(pkt),
+        0x36,
+        encodeMotd36(MOTD_TEXT),
+      );
+    }
 
     // 2. Send existing active players (0x07, 0x15, 0x1d, 0x08) to the joining client
     for (const existing of world.getAllPlayers()) {
-      sendPlayerSpawnBundle((pkt) => peer.sendReliablePayload(pkt), existing);
+      sendPlayerSpawnBundle(
+        (pkt) => peer.sendReliablePayload(pkt),
+        existing,
+        cli.snapshotSteps,
+      );
     }
 
     // 3. Send Slayer scoreboard (0x10)
-    const { scoresA, scoresB } = world.getSlayerScores();
-    peer.sendReliablePayload(encodeSlayerScoreboard10(scoresA, scoresB));
+    if (cli.snapshotSteps >= 2) {
+      const { scoresA, scoresB } = world.getSlayerScores();
+      sendSnapshotPacket(
+        (pkt) => peer.sendReliablePayload(pkt),
+        0x10,
+        encodeSlayerScoreboard10(scoresA, scoresB),
+      );
+    }
 
     // 4. Allocate 9-bit object_index & spawn position, broadcast 0x07+0x15+0x1d+0x08
     const spawned = world.spawnPlayer(slot.index, playerName, playerTeam);
-    sendPlayerSpawnBundle((pkt) => broadcastReliable(pkt), spawned);
+    sendPlayerSpawnBundle(
+      (pkt) => broadcastReliable(pkt),
+      spawned,
+      cli.snapshotSteps,
+    );
   }
 }
 
@@ -465,19 +525,16 @@ function getOrCreatePeer(peerId: string, address: string, rport: number): Gt2Pee
           peers.delete(id);
         }
       },
-      onGamePayload(id, payload, reliable) {
+      onGamePayload(id, payload, _reliable) {
         const session = peers.get(id);
-        if (!session) {
+        if (!session || payload.length < 2) {
           return;
         }
-        if (reliable) {
-          // Try bitstream messages (0x0d/0x0f) first if outer_mode === 1; otherwise Channel 0
-          const bs = parseBitstreamHeader(payload);
-          if (bs) {
-            handleBitstreamGamePayload(session, payload);
-          } else {
-            handleChannel0GamePayload(session, payload);
-          }
+        // Route by outer_mode (bit 11 = bit 3 of byte 1), not reliability:
+        // 0 = Channel 0 nibble-shifted frame, 1 = Channel 1/2 bitstream frame.
+        const outerMode = (payload[1] & 0x08) !== 0 ? 1 : 0;
+        if (outerMode === 0) {
+          handleChannel0GamePayload(session, payload);
         } else {
           handleBitstreamGamePayload(session, payload);
         }
@@ -600,9 +657,11 @@ const simTimer = setInterval(() => {
       continue;
     }
 
-    peer.sendUnreliablePayload(
-      encodeLocalPlayerPos23(self.localSeq, self.updateId, self.position),
-    );
+    if (cli.snapshotSteps >= 7) {
+      peer.sendUnreliablePayload(
+        encodeLocalPlayerPos23(self.localSeq, self.updateId, self.position),
+      );
+    }
 
     for (const other of allPlayers) {
       if (other.playerIndex === self.playerIndex) {
