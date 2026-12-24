@@ -10,6 +10,7 @@ export const QR2_PACKET_ECHO_RESPONSE = 0x05;
 
 export interface Qr2ServerInfo {
   hostname: string;
+  gamever: string;
   hostport: number;
   mapname: string;
   gametype: string;
@@ -26,6 +27,7 @@ export interface Qr2ServerInfo {
 
 export const DEFAULT_SERVER_INFO: Qr2ServerInfo = {
   hostname: "HALO SERVER",
+  gamever: "01.00.10.0621",
   hostport: 2302,
   mapname: "bloodgulch",
   gametype: "Slayer",
@@ -42,6 +44,7 @@ export const DEFAULT_SERVER_INFO: Qr2ServerInfo = {
 
 const SERVER_KEY_MAP: ReadonlyArray<readonly [number, keyof Qr2ServerInfo]> = [
   [0x01, "hostname"],
+  [0x02, "gamever"],
   [0x03, "hostport"],
   [0x05, "mapname"],
   [0x06, "gametype"],

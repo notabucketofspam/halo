@@ -34,6 +34,17 @@ export interface Gt2PeerCallbacks {
   send(data: Buffer): void;
   onStateChange?(peerId: string, prev: Gt2State, next: Gt2State): void;
   onGamePayload?(peerId: string, payload: Buffer, reliable: boolean): void;
+  verbose?: boolean;
+  onLog?(line: string): void;
+}
+
+function formatHex48(buf: Uint8Array): string {
+  const slice = buf.subarray(0, 48);
+  return Buffer.from(slice).toString("hex");
+}
+
+function fmtHexByte(n: number): string {
+  return `0x${(n & 0xff).toString(16).padStart(2, "0")}`;
 }
 
 /**
@@ -100,6 +111,17 @@ export class Gt2PeerSession {
     }
   }
 
+  private logVerbose(msg: string): void {
+    if (!this.callbacks.verbose) {
+      return;
+    }
+    if (this.callbacks.onLog) {
+      this.callbacks.onLog(msg);
+    } else {
+      console.log(msg);
+    }
+  }
+
   private buildReliablePacket(msgType: number, payload: Uint8Array): Buffer {
     const serial = this.sendSerial;
     this.sendSerial = (this.sendSerial + 1) & 0x7fff;
@@ -116,6 +138,10 @@ export class Gt2PeerSession {
       this.pendingReliable.set(serial, pkt);
     }
 
+    this.logVerbose(
+      `[->] ${this.id} len=${pkt.length} GT2 msg_type=${fmtHexByte(msgType)} serial=${serial} expected_serial=${this.expectedRecvSerial}`,
+    );
+
     return pkt;
   }
 
@@ -125,6 +151,9 @@ export class Gt2PeerSession {
     pkt[1] = GT2_MAGIC_1;
     pkt[2] = GT2_CTRL_ACK;
     pkt.writeInt16BE(this.expectedRecvSerial, 3);
+    this.logVerbose(
+      `[->] ${this.id} len=${pkt.length} GT2 msg_type=${fmtHexByte(GT2_CTRL_ACK)} expected_serial=${this.expectedRecvSerial}`,
+    );
     this.callbacks.send(pkt);
   }
 
@@ -227,6 +256,10 @@ export class Gt2PeerSession {
     const peerExpected = view.readInt16BE(5);
     const payload = view.subarray(7);
 
+    this.logVerbose(
+      `[<-] ${this.id} len=${buf.length} GT2 msg_type=${fmtHexByte(msgType)} serial=${serial} expected_serial=${peerExpected}`,
+    );
+
     this.dropAckedUpTo(peerExpected);
 
     if (msgType === GT2_MSG_CLIENT_CHALLENGE) {
@@ -289,6 +322,9 @@ export class Gt2PeerSession {
 
       const decrypted = teaDecryptPacket(payload, this.teaKey);
       const body = verifyAndStripCrc32(decrypted);
+      this.logVerbose(
+        `[<-] ${this.id} len=${buf.length} GT2 msg_type=${fmtHexByte(msgType)} serial=${serial} expected_serial=${peerExpected} crc=${body ? "ok" : "FAIL"} payload=${formatHex48(decrypted)}`,
+      );
       if (body) {
         this.callbacks.onGamePayload?.(this.id, body, true);
       }
@@ -304,6 +340,9 @@ export class Gt2PeerSession {
     }
     const decrypted = teaDecryptPacket(buf, this.teaKey);
     const body = verifyAndStripCrc32(decrypted);
+    this.logVerbose(
+      `[<-] ${this.id} len=${buf.length} GT2 msg_type=unreliable crc=${body ? "ok" : "FAIL"} payload=${formatHex48(decrypted)}`,
+    );
     if (body) {
       this.callbacks.onGamePayload?.(this.id, body, false);
     }

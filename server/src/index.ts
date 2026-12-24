@@ -62,12 +62,16 @@ interface CliArgs {
   port: number;
   checksumOverride?: number;
   password: string;
+  gamever: string;
+  verbose: boolean;
 }
 
 function parseCliArgs(argv: string[]): CliArgs {
   let port = 2302;
   let checksumOverride: number | undefined;
   let password = "";
+  let gamever = DEFAULT_SERVER_INFO.gamever;
+  let verbose = false;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -98,10 +102,17 @@ function parseCliArgs(argv: string[]): CliArgs {
       i++;
     } else if (arg.startsWith("--password=")) {
       password = arg.slice("--password=".length);
+    } else if (arg === "--gamever" && i + 1 < argv.length) {
+      gamever = argv[i + 1];
+      i++;
+    } else if (arg.startsWith("--gamever=")) {
+      gamever = arg.slice("--gamever=".length);
+    } else if (arg === "--verbose" || arg === "-verbose") {
+      verbose = true;
     }
   }
 
-  return { port, checksumOverride, password };
+  return { port, checksumOverride, password, gamever, verbose };
 }
 
 interface ClientSlot {
@@ -115,9 +126,24 @@ interface ClientSlot {
 const cli = parseCliArgs(process.argv.slice(2));
 const serverInfo = {
   ...DEFAULT_SERVER_INFO,
+  gamever: cli.gamever,
   hostport: cli.port,
   password: cli.password.length > 0 ? 1 : 0,
 };
+
+function logVerbose(
+  direction: "<-" | "->",
+  peerId: string,
+  len: number,
+  category: "QR2" | "GT2" | "CH0" | "CH1" | "CH2" | "UNKNOWN",
+  detail?: string,
+): void {
+  if (!cli.verbose) {
+    return;
+  }
+  const suffix = detail ? ` ${detail}` : "";
+  console.log(`[${direction}] ${peerId} len=${len} ${category}${suffix}`);
+}
 const mapChecksum = resolveMapChecksum(serverInfo.mapname, cli.checksumOverride);
 
 const MOTD_TEXT = "Welcome to Clean-Room Halo CE TS Server";
@@ -233,8 +259,16 @@ function sendPlayerSpawnBundle(
 function handleBitstreamGamePayload(peer: Gt2PeerSession, payload: Buffer): void {
   const hdr = parseBitstreamHeader(payload);
   if (!hdr) {
+    logVerbose("<-", peer.id, payload.length, "CH1", "parse_error=invalid_bitstream_header");
     return;
   }
+  logVerbose(
+    "<-",
+    peer.id,
+    payload.length,
+    "CH1",
+    `message_type=0x${hdr.messageType.toString(16).padStart(2, "0")} flag=${hdr.headerFlag}`,
+  );
   const slot = findSlotByPeer(peer.id);
   if (!slot || (slot.flags & SLOT_FLAG_READY) === 0) {
     return;
@@ -263,12 +297,21 @@ function handleBitstreamGamePayload(peer: Gt2PeerSession, payload: Buffer): void
 function handleChannel0GamePayload(peer: Gt2PeerSession, payload: Buffer): void {
   const frame = decodeChannel0Frame(payload);
   if (!frame) {
+    logVerbose("<-", peer.id, payload.length, "CH0", "parse_error=invalid_channel0_frame");
     return;
   }
+  logVerbose(
+    "<-",
+    peer.id,
+    payload.length,
+    "CH0",
+    `packet_type=0x${frame.packetType.toString(16).padStart(2, "0")}`,
+  );
 
   if (frame.packetType === CH0_PKT_JOIN_REQUEST) {
     const req = parseJoinGameRequest0e(frame.payload);
     if (!req) {
+      logVerbose("<-", peer.id, payload.length, "CH0", "parse_error=invalid_join_request_0e");
       return;
     }
 
@@ -348,6 +391,7 @@ function handleChannel0GamePayload(peer: Gt2PeerSession, payload: Buffer): void 
   if (frame.packetType === CH0_PKT_CLIENT_LOADED) {
     const loaded = parseClientLoaded1a(frame.payload);
     if (!loaded) {
+      logVerbose("<-", peer.id, payload.length, "CH0", "parse_error=invalid_client_loaded_1a");
       return;
     }
     const slot = findSlotByPeer(peer.id);
@@ -382,7 +426,9 @@ function getOrCreatePeer(peerId: string, address: string, rport: number): Gt2Pee
   let peer = peers.get(peerId);
   if (!peer) {
     peer = new Gt2PeerSession(peerId, {
+      verbose: cli.verbose,
       send(data) {
+        logVerbose("->", peerId, data.length, "GT2");
         socket.send(data, rport, address);
       },
       onStateChange(id, prev, next) {
@@ -450,18 +496,22 @@ socket.on("message", (msg, rinfo) => {
 
   // 1. GameSpy CD-Key Auth (gcd): leading ';' (0x3B)
   if (msg[0] === 0x3b) {
+    logVerbose("<-", peerId, msg.length, "UNKNOWN", "gcd_auth");
     return;
   }
 
   // 2. Legacy GameSpy QR1: leading '\' (0x5C)
   if (msg[0] === 0x5c) {
+    logVerbose("<-", peerId, msg.length, "UNKNOWN", "legacy_qr1");
     return;
   }
 
   // 3. GameSpy QR2: len >= 7 && 0xFE 0xFD
   if (msg.length >= 7 && msg[0] === QR2_MAGIC_0 && msg[1] === QR2_MAGIC_1) {
+    logVerbose("<-", peerId, msg.length, "QR2", `type=0x${msg[2].toString(16).padStart(2, "0")}`);
     const reply = handleQr2Packet(msg, serverInfo);
     if (reply) {
+      logVerbose("->", peerId, reply.length, "QR2", `type=0x${reply[0].toString(16).padStart(2, "0")}`);
       socket.send(reply, rinfo.port, rinfo.address);
     }
     return;
@@ -471,6 +521,7 @@ socket.on("message", (msg, rinfo) => {
   if (msg.length >= 3 && msg[0] === GT2_MAGIC_0 && msg[1] === GT2_MAGIC_1) {
     // Escaped encrypted game payload: 0xFE 0xFE 0xFE 0xFE ...
     if (msg.length >= 4 && msg[2] === GT2_MAGIC_0 && msg[3] === GT2_MAGIC_1) {
+      logVerbose("<-", peerId, msg.length, "GT2", "escaped_encrypted");
       const peer = peers.get(peerId);
       if (peer) {
         peer.handleEncryptedDatagram(msg.subarray(2));
@@ -480,6 +531,7 @@ socket.on("message", (msg, rinfo) => {
 
     // 0x68 ('h') unconnected/ignore
     if (msg[2] === GT2_CTRL_CLOSE && !peers.has(peerId)) {
+      logVerbose("<-", peerId, msg.length, "GT2", "unconnected_close");
       return;
     }
 
@@ -490,6 +542,8 @@ socket.on("message", (msg, rinfo) => {
 
     if (peer) {
       peer.handleControlOrHandshake(msg);
+    } else {
+      logVerbose("<-", peerId, msg.length, "GT2", `unknown_peer msg_type=0x${msg[2].toString(16).padStart(2, "0")}`);
     }
     return;
   }
@@ -498,6 +552,8 @@ socket.on("message", (msg, rinfo) => {
   const peer = peers.get(peerId);
   if (peer) {
     peer.handleEncryptedDatagram(msg);
+  } else {
+    logVerbose("<-", peerId, msg.length, "UNKNOWN");
   }
 });
 
