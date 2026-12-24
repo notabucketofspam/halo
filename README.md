@@ -1,0 +1,3 @@
+- [Halo: Custom Edition network spec](docs/HALO_CE_NETWORK_SPEC.md)
+- Sample Halo CE client
+  - [`halo_client.py`](tools/halo_client.py) with [`halo_net`](tools/halo_net) folder
