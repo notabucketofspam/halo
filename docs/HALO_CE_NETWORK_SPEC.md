@@ -494,7 +494,7 @@ sequenceDiagram
     S->>C: Ch0 0x0a (begin game confirmation, class 2)
     Note over C: Load map & precache assets
     C->>S: Ch0 class 5 ready packet
-    Note over S: Mark client slot ready (bit 2 / 0x04); set server_state = 1
+    Note over S: Mark client slot ready (bit 2 / 0x04)#59; set server_state = 1
     S->>C: Ch1 0x36 (MOTD, up to 255B ASCII)
     S->>C: Ch1 0x1c..0x20 (existing world objects)
     S->>C: Ch1 0x07 + remote updates + 0x15 + 0x08 (existing players)
