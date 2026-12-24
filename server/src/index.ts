@@ -11,6 +11,24 @@ import {
   encodeServerInfo21,
   type RosterPlayer,
 } from "./game/pregame.js";
+import { parseBitstreamHeader } from "./net/bitstream.js";
+import {
+  MSG_CLIENT_INPUT,
+  MSG_HUD_CHAT,
+  decodeChat0fFromReader,
+  decodeClientInput0dFromReader,
+  encodeChat0f,
+  encodeLocalPlayerPos23,
+  encodeMotd36,
+  encodeObjectDelete00,
+  encodePlayerAdd07,
+  encodePlayerStats15,
+  encodePlayerUnitBind08,
+  encodeRemotePlayerState29,
+  encodeSlayerScoreboard10,
+  encodeUnitCreate1d,
+} from "./game/messages.js";
+import { TICK_INTERVAL_MS, WorldState, type PlayerWorldState } from "./game/world.js";
 import {
   CH0_PKT_CLIENT_LOADED,
   CH0_PKT_JOIN_REQUEST,
@@ -102,11 +120,14 @@ const serverInfo = {
 };
 const mapChecksum = resolveMapChecksum(serverInfo.mapname, cli.checksumOverride);
 
+const MOTD_TEXT = "Welcome to Clean-Room Halo CE TS Server";
+
 let serverState = 0; // 0 = loading, 1 = active
 let protocolParamsCounter = 0;
 const slots: (ClientSlot | null)[] = Array.from({ length: MAX_SLOTS }, () => null);
 const peers = new Map<string, Gt2PeerSession>();
 const pendingChallenges = new Map<string, Buffer>();
+const world = new WorldState();
 
 const socket = dgram.createSocket("udp4");
 
@@ -161,6 +182,82 @@ function rejectClient(peer: Gt2PeerSession, reasonCode: number): void {
   console.log(`[REJECT] ${peer.id} reason=0x${reasonCode.toString(16).padStart(2, "0")} (${label})`);
   peer.sendReliablePayload(encodeMachineRejected06(reasonCode));
   peer.scheduleClose(1000);
+}
+
+function getReadySlots(): ClientSlot[] {
+  return slots.filter(
+    (s): s is ClientSlot => s !== null && (s.flags & SLOT_FLAG_READY) !== 0,
+  );
+}
+
+function broadcastReliable(payload: Buffer, filter?: (slot: ClientSlot) => boolean): void {
+  for (const slot of getReadySlots()) {
+    if (filter && !filter(slot)) {
+      continue;
+    }
+    const peer = peers.get(slot.peerId);
+    peer?.sendReliablePayload(payload);
+  }
+}
+
+function sendPlayerSpawnBundle(
+  send: (payload: Buffer) => void,
+  p: PlayerWorldState,
+): void {
+  send(
+    encodePlayerAdd07({
+      machineSlot: p.playerIndex,
+      playerDatum: (0xe1000000 + p.playerIndex) >>> 0,
+      playerIndex: p.playerIndex,
+      playerInfo: 0,
+    }),
+  );
+  send(encodePlayerStats15({ playerIndex: p.playerIndex }));
+  send(
+    encodeUnitCreate1d({
+      objectIndex: p.objectIndex,
+      playerIndex: p.playerIndex,
+      position: p.position,
+      velocity: { x: 0, y: 0, z: 0 },
+      grenades: { frag: 2, plasma: 2 },
+    }),
+  );
+  send(
+    encodePlayerUnitBind08({
+      playerIndex: p.playerIndex,
+      bipedObjectIndex: p.objectIndex,
+    }),
+  );
+}
+
+function handleBitstreamGamePayload(peer: Gt2PeerSession, payload: Buffer): void {
+  const hdr = parseBitstreamHeader(payload);
+  if (!hdr) {
+    return;
+  }
+  const slot = findSlotByPeer(peer.id);
+  if (!slot || (slot.flags & SLOT_FLAG_READY) === 0) {
+    return;
+  }
+
+  if (hdr.messageType === MSG_CLIENT_INPUT) {
+    const input = decodeClientInput0dFromReader(hdr.headerFlag, hdr.reader);
+    world.applyInput(slot.index, input);
+    return;
+  }
+
+  if (hdr.messageType === MSG_HUD_CHAT && hdr.headerFlag === 0) {
+    const chat = decodeChat0fFromReader(hdr.reader);
+    const senderName = slot.player?.name ?? `Player${slot.index + 1}`;
+    const senderTeam = slot.player?.team ?? 0;
+    console.log(`[chat] ${senderName}: ${chat.message}`);
+    const out = encodeChat0f(chat.channel, slot.index, chat.message);
+    if (chat.channel === 1) {
+      broadcastReliable(out, (s) => (s.player?.team ?? 0) === senderTeam);
+    } else {
+      broadcastReliable(out);
+    }
+  }
 }
 
 function handleChannel0GamePayload(peer: Gt2PeerSession, payload: Buffer): void {
@@ -259,8 +356,25 @@ function handleChannel0GamePayload(peer: Gt2PeerSession, payload: Buffer): void 
     }
     slot.flags |= SLOT_FLAG_READY;
     serverState = 1;
-    const playerName = slot.player?.name ?? "unknown";
-    console.log(`[ready] player=${playerName} slot=${slot.index} ready for world snapshot`);
+    const playerName = slot.player?.name ?? `Player${slot.index + 1}`;
+    const playerTeam = slot.player?.team ?? 0;
+    console.log(`[ready] player=${playerName} slot=${slot.index} sending initial world snapshot`);
+
+    // 1. Send MOTD (0x36)
+    peer.sendReliablePayload(encodeMotd36(MOTD_TEXT));
+
+    // 2. Send existing active players (0x07, 0x15, 0x1d, 0x08) to the joining client
+    for (const existing of world.getAllPlayers()) {
+      sendPlayerSpawnBundle((pkt) => peer.sendReliablePayload(pkt), existing);
+    }
+
+    // 3. Send Slayer scoreboard (0x10)
+    const { scoresA, scoresB } = world.getSlayerScores();
+    peer.sendReliablePayload(encodeSlayerScoreboard10(scoresA, scoresB));
+
+    // 4. Allocate 9-bit object_index & spawn position, broadcast 0x07+0x15+0x1d+0x08
+    const spawned = world.spawnPlayer(slot.index, playerName, playerTeam);
+    sendPlayerSpawnBundle((pkt) => broadcastReliable(pkt), spawned);
   }
 }
 
@@ -291,8 +405,12 @@ function getOrCreatePeer(peerId: string, address: string, rport: number): Gt2Pee
           pendingChallenges.delete(id);
           const slot = findSlotByPeer(id);
           if (slot) {
+            const removed = world.removePlayer(slot.index);
             slots[slot.index] = null;
             updateNumPlayers();
+            if (removed) {
+              broadcastReliable(encodeObjectDelete00(removed.objectIndex));
+            }
           }
           peers.delete(id);
         }
@@ -303,7 +421,15 @@ function getOrCreatePeer(peerId: string, address: string, rport: number): Gt2Pee
           return;
         }
         if (reliable) {
-          handleChannel0GamePayload(session, payload);
+          // Try bitstream messages (0x0d/0x0f) first if outer_mode === 1; otherwise Channel 0
+          const bs = parseBitstreamHeader(payload);
+          if (bs) {
+            handleBitstreamGamePayload(session, payload);
+          } else {
+            handleChannel0GamePayload(session, payload);
+          }
+        } else {
+          handleBitstreamGamePayload(session, payload);
         }
       },
     });
@@ -379,8 +505,51 @@ socket.on("error", (err) => {
 socket.on("listening", () => {
   const addr = socket.address();
   console.log(
-    `[SERVER] Halo CE Phase 2 server listening on ${addr.address}:${addr.port} map=${serverInfo.mapname} checksum=0x${mapChecksum.toString(16).toUpperCase().padStart(8, "0")}`,
+    `[SERVER] Halo CE Phase 3 server listening on ${addr.address}:${addr.port} map=${serverInfo.mapname} checksum=0x${mapChecksum.toString(16).toUpperCase().padStart(8, "0")}`,
   );
 });
+
+const simTimer = setInterval(() => {
+  const ready = getReadySlots();
+  if (ready.length === 0) {
+    return;
+  }
+  world.tick();
+  const allPlayers = world.getAllPlayers();
+
+  for (const slot of ready) {
+    const peer = peers.get(slot.peerId);
+    const self = world.getPlayer(slot.index);
+    if (!peer || !self) {
+      continue;
+    }
+
+    peer.sendUnreliablePayload(
+      encodeLocalPlayerPos23(self.localSeq, self.updateId, self.position),
+    );
+
+    for (const other of allPlayers) {
+      if (other.playerIndex === self.playerIndex) {
+        continue;
+      }
+      peer.sendUnreliablePayload(
+        encodeRemotePlayerState29({
+          playerIndex: other.playerIndex,
+          updateId: other.updateId,
+          baselineId: other.baselineId,
+          remoteSeq: other.remoteSeq,
+          updateTickCount: other.updateTickCount,
+          controlFlags: other.controlFlags,
+          aimNormal: world.aimNormal(other),
+          digitalThrottle: other.digitalThrottle,
+          weaponIndex: other.weaponIndex,
+          grenadeIndex: other.grenadeIndex,
+          position: other.position,
+        }),
+      );
+    }
+  }
+}, TICK_INTERVAL_MS);
+simTimer.unref?.();
 
 socket.bind(cli.port);

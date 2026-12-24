@@ -1,0 +1,241 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  decodeChat0f,
+  decodeClientInput0d,
+  encodeChat0f,
+  encodeLocalPlayerPos23,
+  encodePlayerUnitBind08,
+  encodeRemotePlayerState29,
+  encodeUnitCreate1d,
+  MSG_HUD_CHAT,
+  MSG_LOCAL_PLAYER_POS,
+  MSG_PLAYER_UNIT_BIND,
+  MSG_REMOTE_PLAYER_STATE,
+  MSG_UNIT_CREATE,
+  OBJECT_INDEX_NONE,
+} from "../src/game/messages.js";
+import { BitReader, BitWriter, frameBitstreamPacket, parseBitstreamHeader } from "../src/net/bitstream.js";
+import {
+  CONTROL_FLAG_CROUCH,
+  CONTROL_FLAG_JUMP,
+  CONTROL_FLAG_PRIMARY_TRIGGER,
+  CONTROL_FLAG_RELOAD,
+  readControlFlags,
+  readDigitalThrottle,
+  readGrenadeCounts,
+  readLocalityPosition,
+  readNormal8,
+  readObjectChangeColors,
+  readPoint3d,
+  readTranslationalVelocity,
+  writeControlFlags,
+  writeDigitalThrottle,
+  writeGrenadeCounts,
+  writeLocalityPosition,
+  writeNormal8,
+  writeObjectChangeColors,
+  writeTranslationalVelocity,
+} from "../src/net/codecs.js";
+
+describe("Phase 3: Bitstream Field Codecs", () => {
+  it("round-trips fixed_width_normal_8bit (16b)", () => {
+    const src = { x: 0.6, y: 0.8, z: 0.0 };
+    const w = new BitWriter();
+    writeNormal8(w, src);
+    assert.equal(w.bitLength, 16);
+
+    const r = new BitReader(w.toBuffer());
+    const dst = readNormal8(r);
+    assert.ok(Math.abs(dst.x - src.x) < 0.03, `x=${dst.x}`);
+    assert.ok(Math.abs(dst.y - src.y) < 0.03, `y=${dst.y}`);
+    assert.ok(Math.abs(dst.z - src.z) < 0.03, `z=${dst.z}`);
+  });
+
+  it("round-trips translational_velocity (48b)", () => {
+    const src = { x: 12.5, y: -45.25, z: 0.0 };
+    const w = new BitWriter();
+    writeTranslationalVelocity(w, src);
+    assert.equal(w.bitLength, 48);
+
+    const r = new BitReader(w.toBuffer());
+    const dst = readTranslationalVelocity(r);
+    assert.ok(Math.abs(dst.x - src.x) < 0.01);
+    assert.ok(Math.abs(dst.y - src.y) < 0.01);
+    assert.ok(Math.abs(dst.z - src.z) < 0.01);
+  });
+
+  it("round-trips locality_reference_position (75b absolute and 1+30b delta)", () => {
+    const base = { x: 65.0, y: -120.0, z: 2.0 };
+    const wAbs = new BitWriter();
+    writeLocalityPosition(wAbs, base, null);
+    assert.equal(wAbs.bitLength, 75);
+    const decodedAbs = readLocalityPosition(new BitReader(wAbs.toBuffer()), null);
+    assert.ok(Math.abs(decodedAbs.x - base.x) < 0.001);
+    assert.ok(Math.abs(decodedAbs.y - base.y) < 0.001);
+    assert.ok(Math.abs(decodedAbs.z - base.z) < 0.001);
+
+    const near = { x: 67.5, y: -123.25, z: 2.5 };
+    const wDelta = new BitWriter();
+    writeLocalityPosition(wDelta, near, base);
+    assert.equal(wDelta.bitLength, 31);
+    const decodedDelta = readLocalityPosition(new BitReader(wDelta.toBuffer()), base);
+    assert.ok(Math.abs(decodedDelta.x - near.x) < 0.05);
+    assert.ok(Math.abs(decodedDelta.y - near.y) < 0.05);
+    assert.ok(Math.abs(decodedDelta.z - near.z) < 0.05);
+  });
+
+  it("round-trips digital_throttle (4b) and control_flags (10b)", () => {
+    const throttle = { forward: true, back: false, left: true, right: false };
+    const flags =
+      CONTROL_FLAG_CROUCH |
+      CONTROL_FLAG_JUMP |
+      CONTROL_FLAG_RELOAD |
+      CONTROL_FLAG_PRIMARY_TRIGGER;
+
+    const w = new BitWriter();
+    writeDigitalThrottle(w, throttle);
+    assert.equal(w.bitLength, 4);
+    writeControlFlags(w, flags);
+    assert.equal(w.bitLength, 14);
+    writeGrenadeCounts(w, { frag: 2, plasma: 3 });
+    assert.equal(w.bitLength, 20);
+    writeObjectChangeColors(w);
+    assert.equal(w.bitLength, 20 + 384);
+
+    const r = new BitReader(w.toBuffer());
+    assert.deepEqual(readDigitalThrottle(r), throttle);
+    assert.equal(readControlFlags(r), flags);
+    assert.deepEqual(readGrenadeCounts(r), { frag: 2, plasma: 3 });
+    assert.equal(readObjectChangeColors(r).length, 12);
+  });
+});
+
+describe("Phase 3: Bitstream Messages", () => {
+  it("decodes 0x0d client input with header_flag = 0 (full)", () => {
+    const pkt = frameBitstreamPacket(0x0d, 0, (w) => {
+      w.writeBits(17, 6); // H_0D update_id
+      w.writeBits(5, 5); // update_tick_count
+      writeControlFlags(w, CONTROL_FLAG_JUMP | CONTROL_FLAG_PRIMARY_TRIGGER);
+      w.writeFloat32(1.25); // yaw
+      w.writeFloat32(-0.5); // pitch
+      writeDigitalThrottle(w, { forward: true, back: false, left: false, right: true });
+      w.writeBit(1); // fixed_width_1bit
+      w.writeBits(2, 3); // weapon_index
+      w.writeBits(1, 2); // grenade_index
+      w.writeUint16(0x1234); // field8
+    });
+
+    const decoded = decodeClientInput0d(pkt);
+    assert.ok(decoded !== null);
+    assert.equal(decoded.updateId, 17);
+    assert.equal(decoded.updateTickCount, 5);
+    assert.equal(decoded.controlFlags, CONTROL_FLAG_JUMP | CONTROL_FLAG_PRIMARY_TRIGGER);
+    assert.ok(Math.abs((decoded.yaw ?? 0) - 1.25) < 1e-5);
+    assert.ok(Math.abs((decoded.pitch ?? 0) - -0.5) < 1e-5);
+    assert.deepEqual(decoded.digitalThrottle, {
+      forward: true,
+      back: false,
+      left: false,
+      right: true,
+    });
+    assert.equal(decoded.fixed1Bit, 1);
+    assert.equal(decoded.weaponIndex, 2);
+    assert.equal(decoded.grenadeIndex, 1);
+    assert.equal(decoded.field8, 0x1234);
+  });
+
+  it("decodes 0x0d client input with header_flag = 1 (9-bit presence mask)", () => {
+    // Only yaw (bit 2) and digital_throttle (bit 4) present
+    const mask = (1 << 2) | (1 << 4);
+    const pkt = frameBitstreamPacket(0x0d, 1, (w) => {
+      w.writeBits(mask, 9);
+      w.writeBits(42, 6); // H_0D update_id
+      w.writeFloat32(2.5); // yaw
+      writeDigitalThrottle(w, { forward: true, back: false, left: false, right: false });
+    });
+
+    const decoded = decodeClientInput0d(pkt);
+    assert.ok(decoded !== null);
+    assert.equal(decoded.updateId, 42);
+    assert.equal(decoded.updateTickCount, undefined);
+    assert.ok(Math.abs((decoded.yaw ?? 0) - 2.5) < 1e-5);
+    assert.deepEqual(decoded.digitalThrottle, {
+      forward: true,
+      back: false,
+      left: false,
+      right: false,
+    });
+    assert.equal(decoded.weaponIndex, undefined);
+  });
+
+  it("serializes 0x1d, 0x08, 0x23, and 0x29 with valid headers", () => {
+    const u1d = encodeUnitCreate1d({
+      objectIndex: 7,
+      playerIndex: 0,
+      position: { x: 65, y: -120, z: 2 },
+    });
+    const h1d = parseBitstreamHeader(u1d);
+    assert.ok(h1d);
+    assert.equal(h1d.messageType, MSG_UNIT_CREATE);
+    assert.equal(h1d.headerFlag, 0);
+
+    const b08 = encodePlayerUnitBind08({
+      playerIndex: 0,
+      bipedObjectIndex: 7,
+      parentObjectIndex: OBJECT_INDEX_NONE,
+    });
+    const h08 = parseBitstreamHeader(b08);
+    assert.ok(h08);
+    assert.equal(h08.messageType, MSG_PLAYER_UNIT_BIND);
+    assert.equal(h08.reader.readBits(5), 0);
+    assert.equal(h08.reader.readBits(9), 7);
+
+    const p23 = encodeLocalPlayerPos23(3, 19, { x: 65.5, y: -119.25, z: 2.0 });
+    const h23 = parseBitstreamHeader(p23);
+    assert.ok(h23);
+    assert.equal(h23.messageType, MSG_LOCAL_PLAYER_POS);
+    assert.equal(h23.reader.readBits(5), 3);
+    assert.equal(h23.reader.readBits(6), 19);
+    const pos = readPoint3d(h23.reader);
+    assert.ok(Math.abs(pos.x - 65.5) < 1e-4);
+    assert.ok(Math.abs(pos.y - -119.25) < 1e-4);
+    assert.ok(Math.abs(pos.z - 2.0) < 1e-4);
+
+    const r29 = encodeRemotePlayerState29({
+      playerIndex: 1,
+      updateId: 12,
+      baselineId: 0,
+      remoteSeq: 9,
+      updateTickCount: 4,
+      controlFlags: CONTROL_FLAG_CROUCH,
+      aimNormal: { x: 1, y: 0, z: 0 },
+      digitalThrottle: { forward: true, back: false, left: false, right: false },
+      weaponIndex: 0,
+      grenadeIndex: 0,
+      position: { x: 68.0, y: -120.0, z: 2.0 },
+    });
+    const h29 = parseBitstreamHeader(r29);
+    assert.ok(h29);
+    assert.equal(h29.messageType, MSG_REMOTE_PLAYER_STATE);
+    assert.equal(h29.reader.readBits(5), 1);
+    assert.equal(h29.reader.readBits(6), 12);
+    assert.equal(h29.reader.readBits(3), 0);
+    assert.equal(h29.reader.readBits(4), 9);
+  });
+
+  it("round-trips 0x0f chat message", () => {
+    const pkt = encodeChat0f(0, 2, "Hello Halo CE!");
+    const h = parseBitstreamHeader(pkt);
+    assert.ok(h);
+    assert.equal(h.messageType, MSG_HUD_CHAT);
+    assert.equal(h.headerFlag, 0);
+
+    const decoded = decodeChat0f(pkt);
+    assert.deepEqual(decoded, {
+      channel: 0,
+      senderPlayerIndex: 2,
+      message: "Hello Halo CE!",
+    });
+  });
+});
