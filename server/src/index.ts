@@ -31,13 +31,16 @@ import {
 import { TICK_INTERVAL_MS, WorldState, type PlayerWorldState } from "./game/world.js";
 import {
   CH0_PKT_CLIENT_LOADED,
+  CH0_PKT_CLIENT_PING,
   CH0_PKT_JOIN_REQUEST,
   JOIN_MAGIC_CONSTANT,
   decodeChannel0Frame,
   encodeBeginGame0a,
   encodeMachineRejected06,
   encodeServerChallenge04,
+  encodeServerPong03,
   parseClientLoaded1a,
+  parseClientPing01,
   parseJoinGameRequest0e,
 } from "./net/channel0.js";
 import {
@@ -347,6 +350,23 @@ function handleChannel0GamePayload(peer: Gt2PeerSession, payload: Buffer): void 
     "CH0",
     `packet_type=0x${frame.packetType.toString(16).padStart(2, "0")}`,
   );
+
+  if (frame.packetType === CH0_PKT_CLIENT_PING) {
+    const ping = parseClientPing01(frame.payload);
+    if (!ping) {
+      logVerbose("<-", peer.id, payload.length, "CH0", "parse_error=invalid_client_ping_01");
+      return;
+    }
+    const serverTime = Math.floor(performance.now()) >>> 0;
+    const pong = encodeServerPong03(ping.clientTime, serverTime);
+    if (cli.verbose) {
+      console.log(
+        `[CH0 ->] ${peer.id} 0x03 pong clientTime=${ping.clientTime} serverTime=${serverTime} len=${pong.length}`,
+      );
+    }
+    peer.sendUnreliablePayload(pong);
+    return;
+  }
 
   if (frame.packetType === CH0_PKT_JOIN_REQUEST) {
     const req = parseJoinGameRequest0e(frame.payload);

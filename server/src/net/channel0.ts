@@ -7,6 +7,8 @@
 
 export const CH0_FLAGS_NIBBLE = 0x0c; // 0b1100 for reliable pre-game control frames
 
+export const CH0_PKT_CLIENT_PING = 0x01; // class 0
+export const CH0_PKT_SERVER_PONG = 0x03; // class 1
 export const CH0_PKT_SERVER_CHALLENGE = 0x04; // class 2
 export const CH0_PKT_MACHINE_REJECTED = 0x06; // class 2
 export const CH0_PKT_BEGIN_GAME = 0x0a; // class 2
@@ -164,6 +166,22 @@ function readCString(buf: Uint8Array, offset: number, maxLen: number): string {
     end++;
   }
   return Buffer.from(buf.subarray(offset, end)).toString("ascii");
+}
+
+// --- 0x01 / 0x03: Channel 0 keepalive ping/pong (unreliable) ---
+
+export function parseClientPing01(payload: Uint8Array): { clientTime: number } | null {
+  if (payload.length < 4) {
+    return null;
+  }
+  return { clientTime: Buffer.from(payload).readUInt32BE(0) };
+}
+
+export function encodeServerPong03(clientTime: number, serverTime: number): Buffer {
+  const payload = Buffer.allocUnsafe(8);
+  payload.writeUInt32BE(clientTime >>> 0, 0);
+  payload.writeUInt32BE(serverTime >>> 0, 4);
+  return encodeChannel0Frame(CH0_PKT_SERVER_PONG, payload);
 }
 
 // --- 0x04: message_server_new_client_challenge_packet (class 2) ---
