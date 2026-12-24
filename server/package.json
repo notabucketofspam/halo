@@ -1,17 +1,22 @@
 {
-  "name": "server",
-  "version": "1.0.0",
-  "description": "",
-  "main": "dist/app.js",
-  "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
-    "build": "tsc --build",
-    "clean": "tsc --build --clean"
-  },
-  "keywords": [],
+  "name": "halo-ce-dedicated-server",
+  "version": "0.1.0",
+  "private": true,
+  "main": "dist/index.js",
   "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "tsx src/index.ts",
+    "start": "node --experimental-strip-types src/index.ts",
+    "build": "tsc",
+    "test": "node --import tsx --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
   "devDependencies": {
     "@types/node": "^26.6.12",
+    "tsx": "^4.23.16",
     "typescript": "^7.1.2"
   }
 }
