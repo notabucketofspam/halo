@@ -200,8 +200,8 @@ export function encodeUnitCreate1d(u: UnitCreate1d): Buffer {
     writePoint3d(w, u.position);
     writeTranslationalVelocity(w, velocity);
     writeGrenadeCounts(w, grenades);
-    w.writeBits((u.weaponIndex ?? 0) & 0x7, 3);
-    w.writeBits((u.field15 ?? 0) & 0x3f, 6);
+    w.writeBits((u.weaponIndex ?? 0x7) & 0x7, 3);
+    w.writeBits((u.field15 ?? 0x15) & 0x3f, 6);
     w.writeBoolean(u.flag16 ?? false);
   });
 }

@@ -38,6 +38,7 @@ import {
   writeLocalityPosition,
   writeNormal8,
   writeObjectChangeColors,
+  writePoint3d,
   writeTranslationalVelocity,
 } from "../src/net/codecs.js";
 
@@ -111,6 +112,23 @@ describe("Phase 3: Bitstream Field Codecs", () => {
     assert.equal(readControlFlags(r), flags);
     assert.deepEqual(readGrenadeCounts(r), { frag: 2, plasma: 3 });
     assert.equal(readObjectChangeColors(r).length, 12);
+  });
+
+  it("round-trips point3d IEEE-754 float32 at unaligned bit offsets (matches FUN_004d2ff0)", () => {
+    const src = { x: 98.493, y: -157.639, z: 1.705 };
+    for (const padBits of [0, 1, 3, 5, 7]) {
+      const w = new BitWriter();
+      if (padBits > 0) w.writeBits(0x55, padBits);
+      writePoint3d(w, src);
+      assert.equal(w.bitLength, padBits + 96);
+
+      const r = new BitReader(w.toBuffer());
+      if (padBits > 0) r.readBits(padBits);
+      const dst = readPoint3d(r);
+      assert.ok(Math.abs(dst.x - src.x) < 1e-4, `pad=${padBits} x=${dst.x}`);
+      assert.ok(Math.abs(dst.y - src.y) < 1e-4, `pad=${padBits} y=${dst.y}`);
+      assert.ok(Math.abs(dst.z - src.z) < 1e-4, `pad=${padBits} z=${dst.z}`);
+    }
   });
 });
 
