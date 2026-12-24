@@ -11,13 +11,44 @@ function toSignedByte(b: number): number {
 }
 
 /**
- * Generates a printable ASCII GT2 challenge (0x21..0x7D).
+ * Verifies the GT2 challenge parity invariant (`FUN_00539650` in `haloceded.exe`).
+ * If a received challenge fails this check, Halo CE's `FUN_00539750` fills all 32
+ * response bytes with random printable ASCII instead of running the transform.
+ */
+export function isValidGt2Challenge(challenge: Uint8Array): boolean {
+  if (challenge.length < 32) {
+    return false;
+  }
+  const b0 = challenge[0];
+  let state = 0;
+  for (let i = 1; i < 32; i++) {
+    state ^= ((challenge[i - 1] ^ b0 ^ i) & 1) ^ (challenge[i - 1] < b0 ? 1 : 0) ^ (b0 < 0x4f ? 1 : 0);
+    if ((challenge[i] & 1) !== state) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Generates a printable ASCII GT2 challenge (0x21..0x7D) that satisfies the
+ * parity invariant checked by Halo CE before running `gt2ChallengeTransform`.
  */
 export function generateGt2Challenge(length = 32): Buffer {
   const out = Buffer.allocUnsafe(length);
   const rnd = randomBytes(length);
   for (let i = 0; i < length; i++) {
     out[i] = (rnd[i] % 0x5d) + 0x21;
+  }
+  if (length > 1) {
+    const b0 = out[0];
+    let state = 0;
+    for (let i = 1; i < length; i++) {
+      state ^= ((out[i - 1] ^ b0 ^ i) & 1) ^ (out[i - 1] < b0 ? 1 : 0) ^ (b0 < 0x4f ? 1 : 0);
+      if ((out[i] & 1) !== state) {
+        out[i] = out[i] === 0x7d ? out[i] - 1 : out[i] + 1;
+      }
+    }
   }
   return out;
 }

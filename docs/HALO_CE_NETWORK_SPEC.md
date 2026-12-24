@@ -47,6 +47,21 @@ The game server listens on a single UDP socket (default port `2302`, configurabl
    | `0x05` | Connect Reject | C: `1 -> closed` | Application-defined `reject_reason` bytes. |
    | `0x06` | Connect Close | Both: closed | Empty (`0` bytes). |
 
+   **Challenge Parity Check (`gt2_is_valid_challenge`):** Before running `gt2_challenge_transform`, Halo CE validates a 32-byte parity chain over the incoming challenge (`FUN_00539650`). If any byte fails, the transform returns 32 bytes of random printable ASCII `(rand() % 0x5D) + '!'` instead of the computed response:
+
+   ```python
+   def gt2_is_valid_challenge(buf: bytes) -> bool:
+       if len(buf) < 32:
+           return False
+       b0 = buf[0]
+       state = 0
+       for i in range(1, 32):
+           state ^= ((buf[i - 1] ^ b0 ^ i) & 1) ^ (1 if buf[i - 1] < b0 else 0) ^ (1 if b0 < 0x4F else 0)
+           if (buf[i] & 1) != state:
+               return False
+       return True
+   ```
+
    **Challenge Transform (`gt2_challenge_transform`):** Uses hardcoded 32-byte ASCII key `"3b8dd8995f7c40a9a5c5b7dd5b481341"`. Validator skips indices `0` and `0x0D` (`13`), which senders fill with random printable ASCII `(rand() % 0x5D) + '!'`:
 
    ```python

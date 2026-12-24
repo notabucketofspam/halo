@@ -5,6 +5,7 @@ import {
   generateDhKeyPair,
   generateGt2Challenge,
   gt2ChallengeTransform,
+  isValidGt2Challenge,
   validateGt2ChallengeResponse,
 } from "../src/crypto/gt2_auth.js";
 import { teaDecryptPacket, teaEncryptPacket, type TeaKey } from "../src/crypto/tea.js";
@@ -77,6 +78,29 @@ describe("GT2 auth & Diffie-Hellman", () => {
 
     assert.equal(validateGt2ChallengeResponse(clientChallenge, serverClientResp), true);
     assert.equal(validateGt2ChallengeResponse(serverChallenge, clientServerResp), true);
+    assert.equal(isValidGt2Challenge(clientChallenge), true);
+    assert.equal(isValidGt2Challenge(serverChallenge), true);
+  });
+
+  it("rejects invalid-parity server challenge from halo_joinfail.pcap and generates valid ones", () => {
+    const failClientChallenge = Buffer.from(
+      "4e56456541214c3756386a4e5f6e7934346f792a5e3c6034365b575053723f51",
+      "hex",
+    );
+    const failServerChallenge = Buffer.from(
+      "2c777875623c4823425c214b243e7d3c42545865216a322b767459744c6c2c70",
+      "hex",
+    );
+    assert.equal(isValidGt2Challenge(failClientChallenge), true);
+    assert.equal(isValidGt2Challenge(failServerChallenge), false);
+
+    for (let i = 0; i < 64; i++) {
+      const ch = generateGt2Challenge(32);
+      assert.equal(isValidGt2Challenge(ch), true);
+      for (const b of ch) {
+        assert.ok(b >= 0x21 && b <= 0x7d, `byte out of range: 0x${b.toString(16)}`);
+      }
+    }
   });
 
   it("agrees on the same TEA key between two DH peers", () => {
