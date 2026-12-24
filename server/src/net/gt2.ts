@@ -55,10 +55,41 @@ export class Gt2PeerSession {
   private sendSerial = 0;
   private expectedRecvSerial = 0;
   private pendingReliable = new Map<number, Buffer>();
+  private closeTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(id: string, callbacks: Gt2PeerCallbacks) {
     this.id = id;
     this.callbacks = callbacks;
+  }
+
+  /**
+   * Immediately sends a GT2 Connect Close (0x06) and transitions to closed.
+   */
+  close(): void {
+    if (this.closeTimer) {
+      clearTimeout(this.closeTimer);
+      this.closeTimer = null;
+    }
+    if (this.state === "closed") {
+      return;
+    }
+    const pkt = this.buildReliablePacket(GT2_MSG_CONNECT_CLOSE, Buffer.alloc(0));
+    this.callbacks.send(pkt);
+    this.setState("closed");
+  }
+
+  /**
+   * Schedules a delayed GT2 close (e.g., 1000 ms after sending Channel 0 `0x06` rejection).
+   */
+  scheduleClose(delayMs = 1000): void {
+    if (this.closeTimer) {
+      return;
+    }
+    this.closeTimer = setTimeout(() => {
+      this.closeTimer = null;
+      this.close();
+    }, delayMs);
+    this.closeTimer.unref?.();
   }
 
   private setState(next: Gt2State): void {
