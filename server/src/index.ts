@@ -259,6 +259,7 @@ function sendPlayerSpawnBundle(
   maxSteps: number,
   includePlayerAdd07 = true,
 ): void {
+  const netPlayerIndex = p.playerIndex + 1;
   if (includePlayerAdd07 && maxSteps >= 3) {
     sendSnapshotPacket(
       send,
@@ -266,13 +267,13 @@ function sendPlayerSpawnBundle(
       encodePlayerAdd07({
         machineSlot: p.playerIndex,
         playerDatum: (0xe1000000 + p.playerIndex) >>> 0,
-        playerIndex: p.playerIndex,
+        playerIndex: netPlayerIndex,
         playerInfo: 0,
       }),
     );
   }
   if (maxSteps >= 4) {
-    sendSnapshotPacket(send, 0x15, encodePlayerStats15({ playerIndex: p.playerIndex }));
+    sendSnapshotPacket(send, 0x15, encodePlayerStats15({ playerIndex: netPlayerIndex }));
   }
   if (maxSteps >= 5) {
     sendSnapshotPacket(
@@ -280,7 +281,7 @@ function sendPlayerSpawnBundle(
       0x1d,
       encodeUnitCreate1d({
         objectIndex: p.objectIndex,
-        playerIndex: p.playerIndex,
+        playerIndex: netPlayerIndex,
         position: p.position,
         velocity: { x: 0, y: 0, z: 0 },
         grenades: { frag: 2, plasma: 2 },
@@ -292,7 +293,7 @@ function sendPlayerSpawnBundle(
       send,
       0x08,
       encodePlayerUnitBind08({
-        playerIndex: p.playerIndex,
+        playerIndex: netPlayerIndex,
         bipedObjectIndex: p.objectIndex,
       }),
     );
@@ -502,7 +503,7 @@ function handleChannel0GamePayload(peer: Gt2PeerSession, payload: Buffer): void 
       const add07 = encodePlayerAdd07({
         machineSlot: spawned.playerIndex,
         playerDatum: (0xe1000000 + spawned.playerIndex) >>> 0,
-        playerIndex: spawned.playerIndex,
+        playerIndex: spawned.playerIndex + 1,
         playerInfo: 0,
       });
       broadcastReliable(add07, (s) => s.peerId !== peer.id);
