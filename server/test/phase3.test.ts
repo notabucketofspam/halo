@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { describe, it } from "node:test";
 import {
   decodeChat0f,
@@ -1376,5 +1377,51 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
         `airborne tick ${i}: clipped into wall at x=${ap.position.x}`,
       );
     }
+  });
+
+  it("loads Blood Gulch scenery coll BSPs for wall blocking and walkable rock tops", (t) => {
+    const mapPath = "F:\\haloce\\game\\maps\\bloodgulch.map";
+    if (!fs.existsSync(mapPath)) {
+      t.skip(`map file not found: ${mapPath}`);
+      return;
+    }
+
+    const sampler = SbspFloorSampler.fromMapFile(mapPath);
+    assert.ok(sampler.stats.sbspFloorTris > 0);
+    assert.ok(sampler.stats.sbspWallTris > 0);
+    assert.equal(sampler.stats.sceneryPlacements, 19);
+    assert.ok(sampler.stats.sceneryFloorTris > 0);
+    assert.ok(sampler.stats.sceneryWallTris > 0);
+
+    // Walk toward boulder_large_grey placement[3] at (94.55, -97.67, 3.75) from +X.
+    // Must be blocked by scenery wall collision well outside its center.
+    let x = 96.5;
+    const y = -97.67;
+    const z = 3.75;
+    let blocked = false;
+    for (let step = 0; step < 25; step++) {
+      const res = sampler.resolveWallCollision({ x, y, z }, { x: x - 0.1, y, z });
+      if (res.hit) {
+        blocked = true;
+        x = res.x;
+        assert.ok(res.normals.length > 0 && res.normals[0].nx > 0.5, `unexpected normal: ${JSON.stringify(res.normals)}`);
+        break;
+      }
+      x = res.x;
+    }
+    assert.equal(blocked, true, "expected player walking into Blood Gulch boulder_large_grey to be blocked");
+    assert.ok(x > 95.3 && x < 95.9, `expected player stopped at rock surface ~95.57, got x=${x}`);
+
+    // Walkable top of boulder_large_grey placement[3] must be supported above its origin z=3.75.
+    const topLarge = sampler.sampleFloor(94.55, -97.67, 6.0, 1.0);
+    assert.ok(topLarge !== null, "expected floor sample on top of boulder_large_grey");
+    assert.equal(topLarge.walkable, true);
+    assert.ok(topLarge.z > 4.6 && topLarge.z < 5.2, `unexpected rock top z=${topLarge.z}`);
+
+    // Walkable top of boulder placement[0] at (37.93, -88.69, 0.09) must be supported above z=0.09.
+    const topBoulder = sampler.sampleFloor(37.93, -88.69, 2.0, 1.0);
+    assert.ok(topBoulder !== null, "expected floor sample on top of boulder[0]");
+    assert.equal(topBoulder.walkable, true);
+    assert.ok(topBoulder.z > 0.5 && topBoulder.z < 1.0, `unexpected boulder top z=${topBoulder.z}`);
   });
 });
