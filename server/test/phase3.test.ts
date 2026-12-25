@@ -1925,4 +1925,53 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     assert.equal(s3.activePlaneCount, 3);
     assert.deepEqual({ vx: s3.vx, vy: s3.vy, vz: s3.vz }, { vx: 0, vy: 0, vz: 0 });
   });
+
+  it("uses closest-point normal on ceiling edge/vertex contacts and face normal on interior hits (FUN_004ed6d0)", () => {
+    const ceilZ = 1.0;
+    // Flat ceiling triangle (face normal 0, 0, -1) covering x in [0, 2], y in [-1, 1].
+    const ceilings: CeilingTri[] = [
+      makeCeilingTri(0, -1, ceilZ, 2, 0, ceilZ, 0, 1, ceilZ, 0, 0, -1)!,
+    ];
+    const sampler = new SbspFloorSampler([], [], undefined, ceilings);
+
+    // 1. Edge contact: upper sphere center at (-0.1, 0, 0.85) is within radius 0.2 of edge x=0, z=1.0.
+    // Closest point is (0, 0, 1.0), so normal must be normalize(-0.1, 0, -0.15), NOT (0, 0, -1).
+    const headOffset = STANDING_HEIGHT - DEFAULT_BIPED_RADIUS;
+    const edgeRes = sampler.resolvePillCollision(
+      { x: -0.1, y: 0, z: 0.8 - headOffset },
+      { x: 0, y: 0, z: 0.05 },
+      DEFAULT_BIPED_RADIUS,
+      STANDING_HEIGHT,
+    );
+    assert.equal(edgeRes.hitCeiling, true, "expected ceiling edge hit");
+    assert.equal(edgeRes.normals.length, 1);
+    const invLen = 1 / Math.hypot(-0.1, -0.15);
+    assert.ok(
+      Math.abs(edgeRes.normals[0].nx - -0.1 * invLen) < 1e-5,
+      `expected edge normal nx=${-0.1 * invLen}, got ${edgeRes.normals[0].nx}`,
+    );
+    assert.ok(
+      Math.abs(edgeRes.normals[0].ny) < 1e-5,
+      `expected edge normal ny=0, got ${edgeRes.normals[0].ny}`,
+    );
+    assert.ok(
+      Math.abs(edgeRes.normals[0].nz - -0.15 * invLen) < 1e-5,
+      `expected edge normal nz=${-0.15 * invLen}, got ${edgeRes.normals[0].nz}`,
+    );
+    assert.ok(edgeRes.x < -0.1, `expected -X depenetration away from edge, got x=${edgeRes.x}`);
+
+    // 2. Interior contact: upper sphere center at (0.5, 0, 0.85) hits interior face.
+    // Normal must stay exact triangle face normal (0, 0, -1) with zero X/Y deflection.
+    const intRes = sampler.resolvePillCollision(
+      { x: 0.5, y: 0, z: 0.8 - headOffset },
+      { x: 0, y: 0, z: 0.05 },
+      DEFAULT_BIPED_RADIUS,
+      STANDING_HEIGHT,
+    );
+    assert.equal(intRes.hitCeiling, true, "expected ceiling interior hit");
+    assert.equal(intRes.normals.length, 1);
+    assert.deepEqual(intRes.normals[0], { nx: 0, ny: 0, nz: -1 });
+    assert.equal(intRes.x, 0.5);
+    assert.equal(intRes.y, 0);
+  });
 });

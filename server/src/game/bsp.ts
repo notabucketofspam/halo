@@ -679,8 +679,13 @@ interface Transform3 {
 }
 
 /**
- * Builds a 3x3 rotation matrix + translation matching Halo CE's scenery
- * placement Euler convention: `R = Rz(yaw) * Ry(-pitch) * Rx(-roll)`.
+ * Builds a 3x3 rotation matrix + translation matching `haloceded.exe`
+ * `FUN_004b7d90(yaw, pitch, roll)` + `FUN_004b8160` (`real_matrix4x3` transform):
+ * `R = Rx(roll) * Ry(-pitch) * Rz(yaw)`.
+ *
+ * Verified directly against `haloceded.exe` `FUN_004df0b0` (reading `scnr+0x210`
+ * placement `+0x14` yaw, `+0x18` pitch, `+0x1c` roll) and `FUN_004ba060`
+ * (extracting `forward = m[1..3]` and `up = m[7..9]`).
  */
 function buildSceneryTransform(
   tx: number,
@@ -698,13 +703,13 @@ function buildSceneryTransform(
   const sr = Math.sin(roll);
   return {
     m00: cy * cp,
-    m01: cy * sp * sr - sy * cr,
-    m02: -cy * sp * cr - sy * sr,
-    m10: sy * cp,
-    m11: sy * sp * sr + cy * cr,
-    m12: -sy * sp * cr + cy * sr,
-    m20: sp,
-    m21: -cp * sr,
+    m01: -sy * cp,
+    m02: -sp,
+    m10: sy * cr - cy * sp * sr,
+    m11: cy * cr + sy * sp * sr,
+    m12: -cp * sr,
+    m20: sy * sr + cy * sp * cr,
+    m21: cy * sr - sy * sp * cr,
     m22: cp * cr,
     tx,
     ty,
