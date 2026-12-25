@@ -11,12 +11,13 @@ This directory contains the consolidated physics specification and numbered diag
 - [01_haloce_collision_and_scenery_mapping.md](01_haloce_collision_and_scenery_mapping.md) — `haloce.exe` ↔ `haloceded.exe` collision & scenery dispatch mapping (exact 1:1 parity).
 - [02_analytical_swept_toi_and_solver.md](02_analytical_swept_toi_and_solver.md) — Analytical swept TOI (`FUN_004ee4f0`), iterative 3D slide solver (`FUN_004f00f0`), and ledge/bevel fallback & grounded selection (`FUN_00510ff0` `0x005117b0..0x005120a8`).
 - [03_step_up_stairs_and_slope_contact.md](03_step_up_stairs_and_slope_contact.md) — Emergent lower-hemisphere step-up (`r = 0.2`, max walkable riser `0.0586` wu), complete `bipd` tag audit (`bloodgulch.map` index `147`), and delta vs. `DEFAULT_STEP_UP_HEIGHT` / `DEFAULT_MAX_STEP_UP`.
+- [04_surface_materials_and_friction.md](04_surface_materials_and_friction.md) — Verified no `sbsp`/`coll` material index or `matg+0x194` friction scaling in `FUN_0050eff0`/`FUN_00510ff0`, `bloodgulch.map`/`sidewinder.map` `matg` audit, and steep non-walkable slope sliding (`nz < cos 45°`).
 
 ## Planned Numbered Diagnostic Docs
 
 Future RE sessions and pcap/WinDbg traces should be added using the following sequence:
 
-- `04_*.md` — Jump timer, eligibility & takeoff impulse traces
+- `05_*.md` — Jump timer, eligibility & takeoff impulse traces
 - `05_*.md` — `sbsp` / `scen` / `coll` swept pill collision & slide response traces
 - `06_*.md` — `0x23` reconciliation & client prediction parity traces
 - `07_*.md` — Edge cases & remaining parity gap investigations
