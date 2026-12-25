@@ -69,11 +69,20 @@ describe("Phase 3: Bitstream Field Codecs", () => {
     assert.equal(rFwd.readBits(20), 0x7ffff);
   });
 
-  it("round-trips translational_velocity (48b)", () => {
+  it("round-trips translational_velocity (1b zero preset and 1+48b non-zero)", () => {
+    const wZero = new BitWriter();
+    writeTranslationalVelocity(wZero, { x: 0, y: 0, z: 0 });
+    assert.equal(wZero.bitLength, 1);
+    assert.deepEqual(readTranslationalVelocity(new BitReader(wZero.toBuffer())), {
+      x: 0,
+      y: 0,
+      z: 0,
+    });
+
     const src = { x: 12.5, y: -45.25, z: 0.0 };
     const w = new BitWriter();
     writeTranslationalVelocity(w, src);
-    assert.equal(w.bitLength, 48);
+    assert.equal(w.bitLength, 49);
 
     const r = new BitReader(w.toBuffer());
     const dst = readTranslationalVelocity(r);

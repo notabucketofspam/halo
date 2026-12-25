@@ -101,9 +101,16 @@ export function readNormal8(r: BitReader): Vec3 {
 }
 
 /**
- * Encodes `translational_velocity` (48 bits: 3 × 16-bit quantized [-100.0, +100.0]).
+ * Encodes `translational_velocity` (matches `FUN_004d8330` with `param_2 == 0`):
+ * - 1-bit preset flag = `1` when `(0, 0, 0)` (1 bit total).
+ * - 1-bit preset flag = `0` followed by 3 × 16-bit quantized `[-100.0, +100.0]` (49 bits total).
  */
 export function writeTranslationalVelocity(w: BitWriter, v: Vec3): void {
+  if (v.x === 0 && v.y === 0 && v.z === 0) {
+    w.writeBit(1);
+    return;
+  }
+  w.writeBit(0);
   const writeAxis = (val: number) => {
     const c = clamp(val, -100.0, 100.0);
     const q = clamp(Math.round(((c + 100.0) / 200.0) * 65535), 0, 65535);
@@ -115,9 +122,12 @@ export function writeTranslationalVelocity(w: BitWriter, v: Vec3): void {
 }
 
 /**
- * Decodes `translational_velocity` (48 bits).
+ * Decodes `translational_velocity` (1 bit for preset `(0, 0, 0)`, or 1 + 48 = 49 bits).
  */
 export function readTranslationalVelocity(r: BitReader): Vec3 {
+  if (r.readBit() === 1) {
+    return { x: 0, y: 0, z: 0 };
+  }
   const readAxis = () => (r.readUint16() / 65535.0) * 200.0 - 100.0;
   return { x: readAxis(), y: readAxis(), z: readAxis() };
 }
