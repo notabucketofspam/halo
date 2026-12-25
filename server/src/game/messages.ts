@@ -144,7 +144,15 @@ export interface PlayerStats15 {
   realVal?: number; // float32
 }
 
-/** `0x15` (Player Stats, `H_PSTAT` 5b `player_index`): `[14 × u16, u32, bool, float32]`. */
+/**
+ * `0x15` (Player Stats, `H_PSTAT` 5b `player_index`): `[14 × u16, u32, bool, float32]`.
+ *
+ * In `haloce.exe` `FUN_00469840`, `field14` is written to `player + 0x88` (`0xffffffff` = NONE)
+ * and `realVal` is written to `player + 0x6c` (the player speed multiplier float). Sending
+ * `realVal = 0.0f` overwrites the `1.0f` initialized by `FUN_00476340`/`FUN_00476500`/`FUN_0045cdd0`
+ * and causes `FUN_00560490` to zero horizontal client-side velocity. Matches `haloceded.exe`
+ * frame 10 in `captures/halo_normal_join.pcap` (`field[14] = 0xffffffff`, `field[16] = 0x3f800000`).
+ */
 export function encodePlayerStats15(s: PlayerStats15): Buffer {
   return frameBitstreamPacket(MSG_PLAYER_STATS, 0, (w) => {
     // H_PSTAT header table
@@ -153,9 +161,9 @@ export function encodePlayerStats15(s: PlayerStats15): Buffer {
     for (let i = 0; i < 14; i++) {
       w.writeUint16(s.stats14 && i < s.stats14.length ? s.stats14[i] : 0);
     }
-    w.writeUint32(s.field14 ?? 0);
+    w.writeUint32(s.field14 ?? 0xffffffff);
     w.writeBoolean(s.flag ?? false);
-    w.writeFloat32(s.realVal ?? 0);
+    w.writeFloat32(s.realVal ?? 1.0);
   });
 }
 

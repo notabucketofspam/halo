@@ -328,6 +328,37 @@ describe("Phase 3: Bitstream Messages", () => {
     }
   });
 
+  it("encodes 0x15 player stats with default speed multiplier 1.0f and field14 0xffffffff", () => {
+    const buf = encodePlayerStats15({ playerIndex: 1 });
+    const hdr = parseBitstreamHeader(buf);
+    assert.ok(hdr);
+    assert.equal(hdr.messageType, 0x15);
+    assert.equal(hdr.headerFlag, 0);
+    assert.equal(hdr.reader.readBits(5), 1);
+    for (let i = 0; i < 14; i++) {
+      assert.equal(hdr.reader.readUint16(), 0);
+    }
+    assert.equal(hdr.reader.readUint32(), 0xffffffff);
+    assert.equal(hdr.reader.readBoolean(), false);
+    assert.equal(hdr.reader.readFloat32(), 1.0);
+
+    const custom = encodePlayerStats15({
+      playerIndex: 2,
+      field14: 0x12345678,
+      flag: true,
+      realVal: 1.25,
+    });
+    const ch = parseBitstreamHeader(custom);
+    assert.ok(ch);
+    assert.equal(ch.reader.readBits(5), 2);
+    for (let i = 0; i < 14; i++) {
+      assert.equal(ch.reader.readUint16(), 0);
+    }
+    assert.equal(ch.reader.readUint32(), 0x12345678);
+    assert.equal(ch.reader.readBoolean(), true);
+    assert.equal(ch.reader.readFloat32(), 1.25);
+  });
+
   it("round-trips 0x0f chat message", () => {
     const pkt = encodeChat0f(0, 2, "Hello Halo CE!");
     const h = parseBitstreamHeader(pkt);
