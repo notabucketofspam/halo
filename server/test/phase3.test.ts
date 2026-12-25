@@ -1974,4 +1974,82 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     assert.equal(intRes.x, 0.5);
     assert.equal(intRes.y, 0);
   });
+
+  it("clips grounded movement against a sloped non-walkable rock wall (nz = 0.25) with vz === 0", () => {
+    const flatFloor = [
+      {
+        minX: -10, maxX: 10, minY: -10, maxY: 10, nx: 0, ny: 0, nz: 1,
+        ax: -10, ay: -10, az: 0, bx: 10, by: -10, bz: 0, cx: 10, cy: 10, cz: 0,
+      },
+      {
+        minX: -10, maxX: 10, minY: -10, maxY: 10, nx: 0, ny: 0, nz: 1,
+        ax: -10, ay: -10, az: 0, bx: 10, by: 10, bz: 0, cx: -10, cy: 10, cz: 0,
+      },
+    ];
+
+    // Sloped non-walkable rock face with nz = 0.25, angled diagonally so walking +X
+    // slides along the horizontal crease cross((0, 0, 1), (rnx, rny, 0.25)).
+    const rnz = 0.25;
+    const horizLen = Math.sqrt(1 - rnz * rnz);
+    const rnx = -0.6 * horizLen;
+    const rny = -0.8 * horizLen;
+
+    // Plane passing through (0, 0, 0): rnx * x + rny * y + rnz * z = 0
+    // Parametrize along horizontal tangent t = (-rny, rnx, 0) / horizLen and slope up u.
+    const tx = -rny / horizLen;
+    const ty = rnx / horizLen;
+    // Slope vector perpendicular to both n and t: s = cross(n, t)
+    const sx = rny * 0 - rnz * ty;
+    const sy = rnz * tx - rnx * 0;
+    const sz = rnx * ty - rny * tx;
+
+    const pt = (u: number, v: number): [number, number, number] => [
+      tx * u + sx * v,
+      ty * u + sy * v,
+      sz * v,
+    ];
+    const p0 = pt(-5, -2);
+    const p1 = pt(5, -2);
+    const p2 = pt(5, 5);
+    const p3 = pt(-5, 5);
+
+    const rockWalls: WallTri[] = [
+      makeWallTri(p0[0], p0[1], p0[2], p1[0], p1[1], p1[2], p2[0], p2[1], p2[2], rnx, rny, rnz, "scen:rock")!,
+      makeWallTri(p0[0], p0[1], p0[2], p2[0], p2[1], p2[2], p3[0], p3[1], p3[2], rnx, rny, rnz, "scen:rock")!,
+    ];
+
+    const world = new WorldState(new SbspFloorSampler(flatFloor, rockWalls));
+    const p = world.spawnPlayer(0, "Chief", 0);
+    // Start just outside the rock plane so walking in +X hits it on the first tick.
+    p.position = { x: -0.15, y: 0, z: 0 };
+    p.floorZ = 0;
+    p.groundNx = 0;
+    p.groundNy = 0;
+    p.groundNz = 1;
+    p.airborne = false;
+    p.vx = 0.06;
+    p.vy = 0;
+    p.vz = 0;
+
+    world.applyInput(0, {
+      updateId: 1,
+      yaw: 0,
+      controlFlags: 0,
+      digitalThrottle: { forward: true, back: false, left: false, right: false },
+    });
+
+    const expectedStartX = p.position.x;
+    for (let i = 0; i < 10; i++) {
+      world.tick();
+      assert.equal(p.airborne, false, `tick ${i + 1}: player must stay grounded`);
+      assert.equal(p.vz, 0, `tick ${i + 1}: expected vz === 0 (no phantom upward velocity), got ${p.vz}`);
+      assert.equal(p.position.z, 0, `tick ${i + 1}: expected z === 0`);
+    }
+
+    // Verify clean horizontal slide along the tangent (-0.8, 0.6, 0) (rnx*vx + rny*vy == 0)
+    const dotRock = p.vx * rnx + p.vy * rny + p.vz * rnz;
+    assert.ok(Math.abs(dotRock) < 1e-5, `expected velocity tangent to rock plane, dot=${dotRock}`);
+    assert.ok(p.position.x < expectedStartX || p.position.y < -0.05, `expected horizontal slide along rock crease, got (${p.position.x}, ${p.position.y})`);
+    assert.ok(Math.hypot(p.vx, p.vy) > 0.04, `expected sustained horizontal slide speed without maxAccel starvation, got (${p.vx}, ${p.vy})`);
+  });
 });

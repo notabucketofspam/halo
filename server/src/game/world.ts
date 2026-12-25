@@ -5,8 +5,10 @@
 
 import { CONTROL_FLAG_CROUCH, CONTROL_FLAG_JUMP, type DigitalThrottle, type Vec3 } from "../net/codecs.js";
 import {
+  clipVelocityAgainstPlanes,
   DEFAULT_BIPED_RADIUS,
   DEFAULT_STEP_UP_HEIGHT,
+  type CeilingNormal,
   type FloorSample,
   type PillHit,
   type SbspFloorSampler,
@@ -427,6 +429,7 @@ export class WorldState {
     };
 
     let lastHits: PillHit[] = [];
+    let pillNormals: CeilingNormal[] = [];
     let lastFloorSample: FloorSample | null = null;
 
     if (this.floorSampler) {
@@ -438,6 +441,7 @@ export class WorldState {
         DEFAULT_STEP_UP_HEIGHT,
       );
       lastHits = pillRes.hits;
+      pillNormals = pillRes.normals;
       const nextX = Math.fround(pillRes.x);
       const nextY = Math.fround(pillRes.y);
       const nextZ = Math.fround(pillRes.z);
@@ -465,6 +469,7 @@ export class WorldState {
         p.vx = 0;
         p.vy = 0;
         p.vz = 0;
+        pillNormals = [];
         const currentSample = this.floorSampler.sampleFloor(
           prevPos.x,
           prevPos.y,
@@ -546,6 +551,22 @@ export class WorldState {
       p.position.z = prevPos.z;
     } else {
       p.position.z = Math.fround(p.floorZ);
+    }
+
+    // Grounded 2-plane crease clip (FUN_004f00f0): when staying grounded after
+    // hitting a sloped wall/rock (nz > 0), include the inverted active ground
+    // plane normal so velocity slides along cross(n_ground, n_hit) instead of
+    // keeping phantom upward vz that starves the 3D maxAccel clamp.
+    if (onGroundBefore && !p.airborne && pillNormals.length > 0 && p.groundNz > 0.0001) {
+      const negGround: CeilingNormal = {
+        nx: -p.groundNx,
+        ny: -p.groundNy,
+        nz: -p.groundNz,
+      };
+      const groundedClip = clipVelocityAgainstPlanes(sweepDisp, [...pillNormals, negGround]);
+      p.vx = Math.fround(groundedClip.vx) || 0;
+      p.vy = Math.fround(groundedClip.vy) || 0;
+      p.vz = Math.fround(groundedClip.vz - local614) || 0;
     }
 
     // Step 4: Uncrouch headroom check (outputFlags & 4 in FUN_00510ff0).
