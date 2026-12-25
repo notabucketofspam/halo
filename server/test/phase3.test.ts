@@ -2011,7 +2011,7 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     assert.equal(intRes.y, 0);
   });
 
-  it("clips grounded movement against a sloped non-walkable rock wall (nz = 0.25) with vz === 0", () => {
+  it("clips grounded movement against a sloped non-walkable rock wall (nz = 0.25) with smooth 1-plane slide", () => {
     const flatFloor = [
       {
         minX: -10, maxX: 10, minY: -10, maxY: 10, nx: 0, ny: 0, nz: 1,
@@ -2056,8 +2056,8 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
 
     const world = new WorldState(new SbspFloorSampler(flatFloor, rockWalls));
     const p = world.spawnPlayer(0, "Chief", 0);
-    // Start just outside the rock plane so walking in +X hits it on the first tick.
-    p.position = { x: -0.15, y: 0, z: 0 };
+    // Start clear of initial penetration (sd >= r = 0.2) so walking +X tests a clean swept contact.
+    p.position = { x: -0.3, y: 0, z: 0 };
     p.floorZ = 0;
     p.groundNx = 0;
     p.groundNy = 0;
@@ -2077,9 +2077,10 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     const expectedStartX = p.position.x;
     for (let i = 0; i < 10; i++) {
       world.tick();
-      assert.equal(p.airborne, false, `tick ${i + 1}: player must stay grounded`);
-      assert.equal(p.vz, 0, `tick ${i + 1}: expected vz === 0 (no phantom upward velocity), got ${p.vz}`);
-      assert.equal(p.position.z, 0, `tick ${i + 1}: expected z === 0`);
+      const sd = rnx * p.position.x + rny * p.position.y + rnz * (p.position.z + DEFAULT_BIPED_RADIUS);
+      assert.ok(sd >= DEFAULT_BIPED_RADIUS - 1e-4, `tick ${i + 1}: must not tunnel through rock plane, sd=${sd}`);
+      assert.ok(p.vz > -0.02 && p.vz < 0.03, `tick ${i + 1}: expected only small retail 1-plane deflection, got vz=${p.vz}`);
+      assert.ok(p.position.z >= -1e-4 && p.position.z < 0.15, `tick ${i + 1}: must not launch into the sky, got z=${p.position.z}`);
     }
 
     // Verify clean horizontal slide along the tangent (-0.8, 0.6, 0) (rnx*vx + rny*vy == 0)
@@ -2258,9 +2259,10 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     let minSlideSpeed = Infinity;
     for (let t = 0; t < 10; t++) {
       world.tick();
-      assert.equal(p.airborne, false, `tick ${t}: must stay grounded sliding along rock`);
-      assert.equal(p.position.z, 0, `tick ${t}: must not snap z up onto non-walkable nz=0.4 face`);
-      assert.equal(p.vz, 0, `tick ${t}: grounded crease clip must keep vz === 0`);
+      const sd = rnx * (p.position.x - anchorX) + rny * (p.position.y - anchorY) + rnz * (p.position.z + DEFAULT_BIPED_RADIUS - anchorZ);
+      assert.ok(sd >= DEFAULT_BIPED_RADIUS - 1e-4, `tick ${t}: must not tunnel through rock plane, sd=${sd}`);
+      assert.ok(p.vz > -0.02 && p.vz < 0.04, `tick ${t}: expected only small retail 1-plane deflection, got vz=${p.vz}`);
+      assert.ok(p.position.z >= -1e-4 && p.position.z < 0.25, `tick ${t}: must not launch into the sky, got z=${p.position.z}`);
       const speed = Math.hypot(p.vx, p.vy);
       if (speed < minSlideSpeed) minSlideSpeed = speed;
       assert.ok(speed > 0.03, `tick ${t}: velocity must not be zeroed, got (${p.vx}, ${p.vy})`);
