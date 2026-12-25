@@ -33,6 +33,13 @@ This document records the bit-level wire schemas for the two dominant live serve
 | `5` | `+0x1c` | `0x005a90c0` | `fixed_width_weapon_index` | `0x004d7cc0` | `NULL` | **`3`** bits (`-1`→`0b111`, `0..3`→`0b000..0b011`) |
 | `6` | `+0x1e` | `0x005a9128` | `fixed_width_grenade_index` | `0x004d7d70` | `NULL` | **`2`** bits (`-1`→`0b11`, `0..1`→`0b00..0b01`) |
 
+### Client Movement Gate (`haloce.exe`)
+- `FUN_00476c30()` (normal-tick local player movement → `FUN_00566eb0()`) is gated behind `FUN_00475c90()`.
+- `FUN_00475c90()` returns `0` while `DAT_00692ea0` is less than the requested tick index (it starts at `-1`).
+- Only the `0x26` handler (`FUN_004dd160`) calls `FUN_00476070()` to insert the update into the ring buffer and advance `DAT_00692ea0` to `update_id`.
+- Sending `element_count = 0` is sufficient for a single local player's movement: `FUN_004dd160` zero-pads any missing slots from `element_count` up to `*(short *)(param_1 + 0xcf4)` before calling `FUN_00476070()`.
+- During normal gameplay, `0x26` is sent unreliable at 30 Hz (33.3 ms cadence), after an initial reliable `0x26` (`f=19`, `hf=0`, `len=13`).
+
 ### Capture Sample Headers (`docs/sample_packets.tsv`)
 - Frame 19 (`REL`, 13 B = 104 bits, `hf=0`): `raw = 0dc804010800fcff1f63c8006c`
 - Frame 23 (`UNR`, 11 B = 88 bits, `hf=1`): `raw = 0bd8048210feff1f63c80c`

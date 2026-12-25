@@ -25,6 +25,7 @@ import {
   encodePlayerAdd07,
   encodePlayerStats15,
   encodePlayerUnitBind08,
+  encodeRemotePlayerActionUpdate26,
   encodeRemotePlayerState29,
   encodeSlayerScoreboard10,
   encodeUnitCreate1d,
@@ -168,6 +169,7 @@ const MOTD_TEXT = "Welcome to Clean-Room Halo CE TS Server";
 
 let serverState = 0; // 0 = loading, 1 = active
 let protocolParamsCounter = 0;
+let actionUpdate26Seq = 0;
 const slots: (ClientSlot | null)[] = Array.from({ length: MAX_SLOTS }, () => null);
 const peers = new Map<string, Gt2PeerSession>();
 const pendingChallenges = new Map<string, Buffer>();
@@ -539,6 +541,10 @@ function handleChannel0GamePayload(peer: Gt2PeerSession, payload: Buffer): void 
       cli.snapshotSteps,
       true,
     );
+    // Send initial reliable 0x26 baseline so FUN_004dd160 / FUN_00476070 advances DAT_00692ea0.
+    if (cli.snapshotSteps >= 7) {
+      peer.sendReliablePayload(encodeRemotePlayerActionUpdate26(0, 0, 0));
+    }
   }
 }
 
@@ -715,6 +721,13 @@ const simTimer = setInterval(() => {
       continue;
     }
 
+    // Emit 30 Hz unreliable 0x26 to keep DAT_00692ea0 advancing in haloce.exe.
+    if (cli.snapshotSteps >= 7) {
+      peer.sendUnreliablePayload(
+        encodeRemotePlayerActionUpdate26(actionUpdate26Seq, 0, 0),
+      );
+    }
+
     for (const other of allPlayers) {
       if (other.playerIndex === self.playerIndex) {
         continue;
@@ -736,6 +749,7 @@ const simTimer = setInterval(() => {
       );
     }
   }
+  actionUpdate26Seq = (actionUpdate26Seq + 1) & 0x3f;
 }, TICK_INTERVAL_MS);
 simTimer.unref?.();
 

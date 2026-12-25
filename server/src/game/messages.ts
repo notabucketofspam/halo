@@ -35,6 +35,7 @@ export const MSG_SLAYER_SCOREBOARD = 0x10;
 export const MSG_PLAYER_STATS = 0x15;
 export const MSG_UNIT_CREATE = 0x1d;
 export const MSG_LOCAL_PLAYER_POS = 0x23;
+export const MSG_REMOTE_PLAYER_ACTION_UPDATE = 0x26;
 export const MSG_REMOTE_PLAYER_STATE = 0x29;
 export const MSG_MOTD = 0x36;
 
@@ -216,6 +217,26 @@ export function encodeMotd36(text: string): Buffer {
 // ---------------------------------------------------------------------------
 // Channel 2 State Serializers
 // ---------------------------------------------------------------------------
+
+/**
+ * `0x26` (Remote Player Action Update, descriptor `0x005aabe8`).
+ * Header: `update_id` (6b), `baseline_id` (3b), `element_count` (4b, max 16).
+ *
+ * Sending `element_count = 0` is sufficient for a single local player's movement:
+ * `haloce.exe` `FUN_004dd160` zero-pads missing player slots up to `*(short *)(param_1 + 0xcf4)`
+ * and calls `FUN_00476070()` to advance `DAT_00692ea0`, which unblocks `FUN_00475c90()`.
+ */
+export function encodeRemotePlayerActionUpdate26(
+  updateId: number,
+  baselineId = 0,
+  elementCount = 0,
+): Buffer {
+  return frameBitstreamPacket(MSG_REMOTE_PLAYER_ACTION_UPDATE, 0, (w) => {
+    w.writeBits(updateId & 0x3f, 6);
+    w.writeBits(baselineId & 0x7, 3);
+    w.writeBits(elementCount & 0xf, 4);
+  });
+}
 
 /** `0x23` (Local Player Position): `[local_seq (5b), update_id (6b), point3d (96b)]`. */
 export function encodeLocalPlayerPos23(
