@@ -477,12 +477,17 @@ export class WorldState {
           capsuleHeight,
         );
         if (ceilRes.hit) {
+          p.position.x = ceilRes.x;
+          p.position.y = ceilRes.y;
           p.position.z = ceilRes.z;
-          const vn = p.vx * ceilRes.nx + p.vy * ceilRes.ny + p.vz * ceilRes.nz;
-          if (vn < 0) {
-            p.vz = Math.min(0, p.vz - vn * ceilRes.nz);
-          } else {
-            p.vz = Math.min(0, p.vz);
+          // Full 3D velocity slide along each contact plane (haloce.exe FUN_0050a0c0).
+          for (const n of ceilRes.normals) {
+            const vn = p.vx * n.nx + p.vy * n.ny + p.vz * n.nz;
+            if (vn < 0) {
+              p.vx -= vn * n.nx;
+              p.vy -= vn * n.ny;
+              p.vz -= vn * n.nz;
+            }
           }
         }
       }

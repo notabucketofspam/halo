@@ -1510,11 +1510,73 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
         hitCeiling = true;
         assert.ok(p.vz <= 0, `expected vz <= 0 on ceiling hit, got ${p.vz}`);
       }
+      assert.equal(p.position.x, 0, `tick ${i}: flat ceiling must not deflect x`);
+      assert.equal(p.position.y, 0, `tick ${i}: flat ceiling must not deflect y`);
+      assert.equal(p.vx, 0, `tick ${i}: flat ceiling must not impart vx`);
+      assert.equal(p.vy, 0, `tick ${i}: flat ceiling must not impart vy`);
     }
     assert.equal(hitCeiling, true, "expected player jump to collide with low ceiling");
   });
 
-  it("stops upward jump against a Blood Gulch tree branch underside", (t) => {
+  it("deflects player horizontally along a 45-degree sloped ceiling (standing and crouched)", () => {
+    const flatFloor = [
+      {
+        minX: -5, maxX: 5, minY: -5, maxY: 5, nx: 0, ny: 0, nz: 1,
+        ax: -5, ay: -5, az: 0, bx: 5, by: -5, bz: 0, cx: 5, cy: 5, cz: 0,
+      },
+      {
+        minX: -5, maxX: 5, minY: -5, maxY: 5, nx: 0, ny: 0, nz: 1,
+        ax: -5, ay: -5, az: 0, bx: 5, by: 5, bz: 0, cx: -5, cy: 5, cz: 0,
+      },
+    ];
+    // 45° sloped ceiling plane passing through (0, 0, 1.0) with outward normal (-sqrt(1/2), 0, -sqrt(1/2)):
+    // As x increases, ceiling z decreases (z = 1.0 - x). Jumping into it pushes player in -X.
+    const invSqrt2 = Math.SQRT1_2;
+    const planeZ = (x: number) => 1.0 - x;
+    const slopedCeilings: CeilingTri[] = [
+      makeCeilingTri(-3, -5, planeZ(-3), 3, 5, planeZ(3), 3, -5, planeZ(3), -invSqrt2, 0, -invSqrt2)!,
+      makeCeilingTri(-3, -5, planeZ(-3), -3, 5, planeZ(-3), 3, 5, planeZ(3), -invSqrt2, 0, -invSqrt2)!,
+    ];
+
+    for (const [label, crouched, height] of [
+      ["standing", false, STANDING_HEIGHT],
+      ["crouched", true, CROUCH_HEIGHT],
+    ] as const) {
+      const world = new WorldState(new SbspFloorSampler(flatFloor, [], undefined, slopedCeilings));
+      const p = world.spawnPlayer(0, "Chief", 0);
+      // Place top hemisphere just below the sloped plane at x = 0 so the very first tick hits it.
+      const sphereCenterZ = planeZ(0) - DEFAULT_BIPED_RADIUS - 0.01;
+      const startZ = sphereCenterZ - (height - DEFAULT_BIPED_RADIUS);
+      p.position = { x: 0, y: 0, z: startZ };
+      p.floorZ = 0;
+      p.airborne = true;
+      p.crouchScale = crouched ? 1 : 0;
+      p.controlFlags = crouched ? CONTROL_FLAG_CROUCH : 0;
+      p.vx = 0;
+      p.vy = 0;
+      p.vz = JUMP_VELOCITY_PER_TICK;
+
+      const expectedPreVz = JUMP_VELOCITY_PER_TICK - GRAVITY_PER_TICK_SQ;
+      const expectedVn = expectedPreVz * -invSqrt2; // dot((0, 0, vz), (-1/sqrt2, 0, -1/sqrt2))
+      const expectedVx = 0 - expectedVn * -invSqrt2;
+      const expectedVz = expectedPreVz - expectedVn * -invSqrt2;
+
+      world.tick();
+
+      assert.ok(p.position.x < -1e-4, `${label}: expected -X push from sloped ceiling, got x=${p.position.x}`);
+      assert.equal(p.position.y, 0, `${label}: unexpected Y push`);
+      assert.ok(
+        Math.abs(p.vx - expectedVx) < 1e-6,
+        `${label}: vx=${p.vx} expected=${expectedVx}`,
+      );
+      assert.ok(
+        Math.abs(p.vz - expectedVz) < 1e-6,
+        `${label}: vz=${p.vz} expected=${expectedVz}`,
+      );
+    }
+  });
+
+  it("deflects upward jump against a Blood Gulch tree branch underside", (t) => {
     const mapPath = "F:\\haloce\\game\\maps\\bloodgulch.map";
     if (!fs.existsSync(mapPath)) {
       t.skip(`map file not found: ${mapPath}`);
@@ -1530,13 +1592,18 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     const y = -96.76;
     const startZ = 1.0;
     const sweep = sampler.resolveCeilingCollision(
-      { x, y, z: startZ },
-      { x, y, z: startZ + 1.5 },
+      { x, y, z: 1.25 },
+      { x, y, z: 1.3 },
       DEFAULT_BIPED_RADIUS,
       STANDING_HEIGHT,
     );
     assert.equal(sweep.hit, true, "expected tree branch underside ceiling hit");
     assert.ok(sweep.nz <= -0.5);
+    assert.ok(
+      Math.hypot(sweep.x - x, sweep.y - y) > 1e-4,
+      `expected 3D depenetration to push horizontally away from sloped branch, got (${sweep.x}, ${sweep.y})`,
+    );
+    assert.ok(sweep.normals.length > 0);
 
     const world = new WorldState(sampler);
     const p = world.spawnPlayer(0, "Chief", 0);
@@ -1544,18 +1611,17 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     p.floorZ = 0;
     p.airborne = true;
     p.vz = JUMP_VELOCITY_PER_TICK;
-    let hitBranch = false;
+    let deflectedHorizontally = false;
     for (let i = 0; i < 30; i++) {
       world.tick();
-      assert.ok(
-        p.position.z <= sweep.ceilingZ - STANDING_HEIGHT + 1e-6,
-        `tick ${i}: penetrated tree branch at z=${p.position.z} (limit=${sweep.ceilingZ - STANDING_HEIGHT})`,
-      );
-      if (Math.abs(p.position.z - (sweep.ceilingZ - STANDING_HEIGHT)) < 1e-4) {
-        hitBranch = true;
-        assert.ok(p.vz <= 0, `expected vz <= 0 on branch underside hit, got ${p.vz}`);
+      if (Math.hypot(p.position.x - x, p.position.y - y) > 1e-4) {
+        deflectedHorizontally = true;
       }
     }
-    assert.equal(hitBranch, true, "expected player jump to stop against Blood Gulch tree branch");
+    assert.equal(
+      deflectedHorizontally,
+      true,
+      "expected player jump into sloped Blood Gulch tree branch to push horizontally",
+    );
   });
 });

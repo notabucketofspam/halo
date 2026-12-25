@@ -87,13 +87,22 @@ export interface CeilingTri {
   cz: number;
 }
 
+export interface CeilingNormal {
+  nx: number;
+  ny: number;
+  nz: number;
+}
+
 export interface CeilingCollisionResult {
+  x: number;
+  y: number;
   z: number;
   hit: boolean;
   ceilingZ: number;
   nx: number;
   ny: number;
   nz: number;
+  normals: CeilingNormal[];
 }
 
 export function makeCeilingTri(
@@ -402,6 +411,99 @@ export const DEFAULT_CEILING_MAX_NORMAL_Z = -0.5; // undersides & ceilings (incl
 const DEFAULT_MAX_STEP_UP = 0.65; // Halo CE biped step-up height margin
 const WALL_GRID_CELL_SIZE = 4.0;
 const WALL_SLIDE_MAX_ITERATIONS = 3;
+const CEILING_SLIDE_MAX_ITERATIONS = 3;
+
+/**
+ * Exact closest point on triangle `(t.a, t.b, t.c)` to 3D point `(px, py, pz)`
+ * using Ericson's Voronoi region test (Real-Time Collision Detection §5.1.5).
+ */
+function closestPointOnTriangle3D(
+  px: number,
+  py: number,
+  pz: number,
+  t: CeilingTri,
+): { qx: number; qy: number; qz: number; distSq: number } {
+  const abx = t.bx - t.ax;
+  const aby = t.by - t.ay;
+  const abz = t.bz - t.az;
+  const acx = t.cx - t.ax;
+  const acy = t.cy - t.ay;
+  const acz = t.cz - t.az;
+  const apx = px - t.ax;
+  const apy = py - t.ay;
+  const apz = pz - t.az;
+
+  const d1 = abx * apx + aby * apy + abz * apz;
+  const d2 = acx * apx + acy * apy + acz * apz;
+  if (d1 <= 0 && d2 <= 0) {
+    return { qx: t.ax, qy: t.ay, qz: t.az, distSq: apx * apx + apy * apy + apz * apz };
+  }
+
+  const bpx = px - t.bx;
+  const bpy = py - t.by;
+  const bpz = pz - t.bz;
+  const d3 = abx * bpx + aby * bpy + abz * bpz;
+  const d4 = acx * bpx + acy * bpy + acz * bpz;
+  if (d3 >= 0 && d4 <= d3) {
+    return { qx: t.bx, qy: t.by, qz: t.bz, distSq: bpx * bpx + bpy * bpy + bpz * bpz };
+  }
+
+  const vc = d1 * d4 - d3 * d2;
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+    const v = d1 / (d1 - d3);
+    const qx = t.ax + v * abx;
+    const qy = t.ay + v * aby;
+    const qz = t.az + v * abz;
+    const dx = px - qx;
+    const dy = py - qy;
+    const dz = pz - qz;
+    return { qx, qy, qz, distSq: dx * dx + dy * dy + dz * dz };
+  }
+
+  const cpx = px - t.cx;
+  const cpy = py - t.cy;
+  const cpz = pz - t.cz;
+  const d5 = abx * cpx + aby * cpy + abz * cpz;
+  const d6 = acx * cpx + acy * cpy + acz * cpz;
+  if (d6 >= 0 && d5 <= d6) {
+    return { qx: t.cx, qy: t.cy, qz: t.cz, distSq: cpx * cpx + cpy * cpy + cpz * cpz };
+  }
+
+  const vb = d5 * d2 - d1 * d6;
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) {
+    const w = d2 / (d2 - d6);
+    const qx = t.ax + w * acx;
+    const qy = t.ay + w * acy;
+    const qz = t.az + w * acz;
+    const dx = px - qx;
+    const dy = py - qy;
+    const dz = pz - qz;
+    return { qx, qy, qz, distSq: dx * dx + dy * dy + dz * dz };
+  }
+
+  const va = d3 * d6 - d5 * d4;
+  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
+    const w = (d4 - d3) / (d4 - d3 + (d5 - d6));
+    const qx = t.bx + w * (t.cx - t.bx);
+    const qy = t.by + w * (t.cy - t.by);
+    const qz = t.bz + w * (t.cz - t.bz);
+    const dx = px - qx;
+    const dy = py - qy;
+    const dz = pz - qz;
+    return { qx, qy, qz, distSq: dx * dx + dy * dy + dz * dz };
+  }
+
+  const denom = 1.0 / (va + vb + vc);
+  const v = vb * denom;
+  const w = vc * denom;
+  const qx = t.ax + abx * v + acx * w;
+  const qy = t.ay + aby * v + acy * w;
+  const qz = t.az + abz * v + acz * w;
+  const dx = px - qx;
+  const dy = py - qy;
+  const dz = pz - qz;
+  return { qx, qy, qz, distSq: dx * dx + dy * dy + dz * dz };
+}
 
 interface Transform3 {
   // 3x3 rotation matrix rows (applied as M * v + t)
@@ -983,9 +1085,13 @@ export class SbspFloorSampler {
   }
 
   /**
-   * Resolves upward ceiling/underside collisions by sweeping the player's top
-   * head plane from `prevPos.z + height` to `nextPos.z + height` over the
-   * `radius` footprint against indexed ceiling/underside triangles (`nz <= -0.5`).
+   * Resolves upward ceiling/underside collisions using the biped pill's top
+   * hemisphere (`center = (x, y, z + height - radius)`, `radius = 0.2`)
+   * against indexed ceiling/underside triangles (`nz < 0`).
+   *
+   * Performs up to 3 deepest-penetration iterations, pushing `(x, y, z)` out
+   * along each contact triangle's full 3D normal `(nx, ny, nz)` (matching
+   * `haloce.exe` `FUN_00562490` / `FUN_0050a8c0` / `FUN_0050a0c0`).
    */
   resolveCeilingCollision(
     prevPos: { x: number; y: number; z: number },
@@ -993,112 +1099,154 @@ export class SbspFloorSampler {
     radius = DEFAULT_BIPED_RADIUS,
     height = DEFAULT_STANDING_HEIGHT,
   ): CeilingCollisionResult {
-    const prevHeadZ = prevPos.z + height;
-    const nextHeadZ = nextPos.z + height;
-    if (this.ceilingTriangles.length === 0 || nextHeadZ <= prevHeadZ) {
-      return { z: nextPos.z, hit: false, ceilingZ: Infinity, nx: 0, ny: 0, nz: -1 };
+    let curX = nextPos.x;
+    let curY = nextPos.y;
+    let curZ = nextPos.z;
+    const normals: CeilingNormal[] = [];
+
+    if (this.ceilingTriangles.length === 0 || nextPos.z <= prevPos.z || radius <= 0) {
+      return {
+        x: curX,
+        y: curY,
+        z: curZ,
+        hit: false,
+        ceilingZ: Infinity,
+        nx: 0,
+        ny: 0,
+        nz: -1,
+        normals,
+      };
     }
 
-    const sweepMinZ = prevHeadZ - 0.05;
-    const sweepMaxZ = nextHeadZ + 1e-4;
-    const stamp = ++this.ceilQueryStamp;
-    if (stamp >= 0x7fffffff) {
-      this.ceilSeenStamps.fill(0);
-      this.ceilQueryStamp = 1;
-    }
+    const headOffset = Math.max(0, height - radius);
+    const prevSx = prevPos.x;
+    const prevSy = prevPos.y;
+    const prevSz = prevPos.z + headOffset;
+    const radiusSq = radius * radius;
 
-    const minCx = Math.floor((nextPos.x - radius) / WALL_GRID_CELL_SIZE);
-    const maxCx = Math.floor((nextPos.x + radius) / WALL_GRID_CELL_SIZE);
-    const minCy = Math.floor((nextPos.y - radius) / WALL_GRID_CELL_SIZE);
-    const maxCy = Math.floor((nextPos.y + radius) / WALL_GRID_CELL_SIZE);
+    let hitAny = false;
+    let primaryCeilingZ = Infinity;
+    let primaryNx = 0;
+    let primaryNy = 0;
+    let primaryNz = -1;
 
-    const offsets: Array<[number, number]> = [[0, 0]];
-    if (radius > 0) {
-      for (let i = 0; i < 8; i++) {
-        const angle = (i * Math.PI) / 4;
-        offsets.push([Math.cos(angle) * radius, Math.sin(angle) * radius]);
+    for (let iter = 0; iter < CEILING_SLIDE_MAX_ITERATIONS; iter++) {
+      const sx = curX;
+      const sy = curY;
+      const sz = curZ + headOffset;
+
+      const stamp = ++this.ceilQueryStamp;
+      if (stamp >= 0x7fffffff) {
+        this.ceilSeenStamps.fill(0);
+        this.ceilQueryStamp = 1;
       }
-    }
 
-    let bestCeilingZ = Infinity;
-    let bestNx = 0;
-    let bestNy = 0;
-    let bestNz = -1;
+      const minCx = Math.floor((sx - radius) / WALL_GRID_CELL_SIZE);
+      const maxCx = Math.floor((sx + radius) / WALL_GRID_CELL_SIZE);
+      const minCy = Math.floor((sy - radius) / WALL_GRID_CELL_SIZE);
+      const maxCy = Math.floor((sy + radius) / WALL_GRID_CELL_SIZE);
 
-    for (let cx = minCx; cx <= maxCx; cx++) {
-      for (let cy = minCy; cy <= maxCy; cy++) {
-        const bucket = this.ceilingGrid.get(packCellKey(cx, cy));
-        if (!bucket) {
-          continue;
-        }
-        for (let b = 0; b < bucket.length; b++) {
-          const idx = bucket[b];
-          if (this.ceilSeenStamps[idx] === this.ceilQueryStamp) {
+      let bestPen = 0;
+      let bestNx = 0;
+      let bestNy = 0;
+      let bestNz = -1;
+      let bestQz = Infinity;
+
+      for (let cx = minCx; cx <= maxCx; cx++) {
+        for (let cy = minCy; cy <= maxCy; cy++) {
+          const bucket = this.ceilingGrid.get(packCellKey(cx, cy));
+          if (!bucket) {
             continue;
           }
-          this.ceilSeenStamps[idx] = this.ceilQueryStamp;
-
-          const t = this.ceilingTriangles[idx];
-          if (
-            nextPos.x + radius < t.minX ||
-            nextPos.x - radius > t.maxX ||
-            nextPos.y + radius < t.minY ||
-            nextPos.y - radius > t.maxY ||
-            sweepMaxZ < t.minZ ||
-            sweepMinZ > t.maxZ
-          ) {
-            continue;
-          }
-
-          const v0x = t.cx - t.ax;
-          const v0y = t.cy - t.ay;
-          const v1x = t.bx - t.ax;
-          const v1y = t.by - t.ay;
-          const dot00 = v0x * v0x + v0y * v0y;
-          const dot01 = v0x * v1x + v0y * v1y;
-          const dot11 = v1x * v1x + v1y * v1y;
-          const inv = dot00 * dot11 - dot01 * dot01;
-          if (Math.abs(inv) < 1e-12) {
-            continue;
-          }
-
-          for (let s = 0; s < offsets.length; s++) {
-            const sx = nextPos.x + offsets[s][0];
-            const sy = nextPos.y + offsets[s][1];
-            if (sx < t.minX || sx > t.maxX || sy < t.minY || sy > t.maxY) {
+          for (let b = 0; b < bucket.length; b++) {
+            const idx = bucket[b];
+            if (this.ceilSeenStamps[idx] === this.ceilQueryStamp) {
               continue;
             }
-            const v2x = sx - t.ax;
-            const v2y = sy - t.ay;
-            const dot02 = v0x * v2x + v0y * v2y;
-            const dot12 = v1x * v2x + v1y * v2y;
-            const u = (dot11 * dot02 - dot01 * dot12) / inv;
-            const v = (dot00 * dot12 - dot01 * dot02) / inv;
-            if (u >= -1e-5 && v >= -1e-5 && u + v <= 1 + 1e-5) {
-              const w = 1 - u - v;
-              const cz = w * t.az + v * t.bz + u * t.cz;
-              if (cz >= sweepMinZ && cz <= sweepMaxZ && cz < bestCeilingZ) {
-                bestCeilingZ = cz;
-                bestNx = t.nx;
-                bestNy = t.ny;
-                bestNz = t.nz;
-              }
+            this.ceilSeenStamps[idx] = this.ceilQueryStamp;
+
+            const t = this.ceilingTriangles[idx];
+            if (
+              sx + radius < t.minX ||
+              sx - radius > t.maxX ||
+              sy + radius < t.minY ||
+              sy - radius > t.maxY ||
+              sz + radius < t.minZ ||
+              sz - radius > t.maxZ
+            ) {
+              continue;
+            }
+
+            const closest = closestPointOnTriangle3D(sx, sy, sz, t);
+            const prevSigned =
+              (prevSx - t.ax) * t.nx + (prevSy - t.ay) * t.ny + (prevSz - t.az) * t.nz;
+            const curSigned = (sx - t.ax) * t.nx + (sy - t.ay) * t.ny + (sz - t.az) * t.nz;
+
+            if (closest.distSq >= radiusSq) {
+              continue;
+            }
+
+            const dist = Math.sqrt(closest.distSq);
+            let pen: number;
+            if (prevSigned >= -1e-4 && curSigned < 0) {
+              // Crossed from underside (front) of the ceiling plane to the back side.
+              pen = radius - curSigned;
+            } else {
+              pen = radius - dist;
+            }
+
+            if (pen > bestPen) {
+              bestPen = pen;
+              bestNx = t.nx;
+              bestNy = t.ny;
+              bestNz = t.nz;
+              bestQz = closest.qz;
             }
           }
         }
       }
+
+      if (bestPen <= 1e-6) {
+        break;
+      }
+
+      if (!hitAny) {
+        primaryCeilingZ = bestQz;
+        primaryNx = bestNx;
+        primaryNy = bestNy;
+        primaryNz = bestNz;
+      }
+      hitAny = true;
+      curX += bestNx * bestPen;
+      curY += bestNy * bestPen;
+      curZ += bestNz * bestPen;
+      normals.push({ nx: bestNx, ny: bestNy, nz: bestNz });
     }
 
-    if (bestCeilingZ === Infinity) {
-      return { z: nextPos.z, hit: false, ceilingZ: Infinity, nx: 0, ny: 0, nz: -1 };
+    if (!hitAny) {
+      return {
+        x: curX,
+        y: curY,
+        z: curZ,
+        hit: false,
+        ceilingZ: Infinity,
+        nx: 0,
+        ny: 0,
+        nz: -1,
+        normals,
+      };
     }
+
     return {
-      z: Math.min(nextPos.z, bestCeilingZ - height),
+      x: curX,
+      y: curY,
+      z: curZ,
       hit: true,
-      ceilingZ: bestCeilingZ,
-      nx: bestNx,
-      ny: bestNy,
-      nz: bestNz,
+      ceilingZ: primaryCeilingZ,
+      nx: primaryNx,
+      ny: primaryNy,
+      nz: primaryNz,
+      normals,
     };
   }
 
