@@ -2485,4 +2485,67 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
       `expected z back on top of boulder (~${startZ}), got ${p.position.z}`,
     );
   });
+
+  it("lands grounded on walkable resolvePillCollision contact on scen:boulder_crouch[7] instead of surfing airborne", (t) => {
+    const mapPath = "F:\\haloce\\game\\maps\\bloodgulch.map";
+    if (!fs.existsSync(mapPath)) {
+      t.skip(`map file not found: ${mapPath}`);
+      return;
+    }
+
+    const sampler = SbspFloorSampler.fromMapFile(mapPath);
+    const world = new WorldState(sampler);
+    const p = world.spawnPlayer(0, "Chief", 0);
+
+    const startX = 85.947;
+    const startY = -149.741;
+    const startZ = 0.368;
+    const rockFloor = sampler.sampleFloor(startX, startY, startZ);
+    assert.ok(rockFloor !== null, "expected floor sample near scen:boulder_crouch[7]");
+
+    p.position = { x: Math.fround(startX), y: Math.fround(startY), z: Math.fround(startZ) };
+    p.floorZ = rockFloor.z;
+    p.groundNx = rockFloor.nx;
+    p.groundNy = rockFloor.ny;
+    p.groundNz = rockFloor.nz;
+    p.vx = 0;
+    p.vy = 0;
+    p.vz = 0;
+    p.airborne = false;
+    p.jumpTimer = 10;
+    p.digitalThrottle = { forward: false, back: false, left: false, right: false };
+
+    // Takeoff straight up
+    world.applyInput(0, { updateId: 1, controlFlags: CONTROL_FLAG_JUMP });
+    world.tick();
+    assert.equal(p.airborne, true);
+    assert.equal(p.vz, JUMP_VELOCITY_PER_TICK);
+
+    // Release jump and simulate until landing
+    world.applyInput(0, { updateId: 2, controlFlags: 0 });
+    let landedTick = -1;
+    for (let tick = 1; tick <= 60; tick++) {
+      world.tick();
+      if (!p.airborne) {
+        landedTick = tick;
+        break;
+      }
+    }
+
+    assert.ok(landedTick > 0, "expected player to land on scen:boulder_crouch[7]");
+    assert.ok(
+      landedTick >= 35 && landedTick <= 41,
+      `expected landing on contact tick (~38), got tick=${landedTick}`,
+    );
+    assert.equal(p.airborne, false);
+    assert.equal(p.vz, 0);
+    assert.ok(
+      p.groundNz >= Math.fround(0.70710677),
+      `expected walkable ground normal (nz >= cos 45 deg), got ${p.groundNz}`,
+    );
+    assert.ok(
+      Math.hypot(p.position.x - startX, p.position.y - startY) < 0.05,
+      `expected player to land on the rock instead of surfing off, got (${p.position.x}, ${p.position.y})`,
+    );
+  });
 });

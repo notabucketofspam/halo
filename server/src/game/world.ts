@@ -567,7 +567,29 @@ export class WorldState {
         dropBelowPrevZ <= Math.max(0.02, Math.abs(p.vz) + 0.01, slopeStepDown + 0.01));
 
     if (p.airborne) {
-      if (p.position.z <= p.floorZ || (clampedToWalkableFloor && p.position.z <= Math.fround(p.floorZ) + 1e-6)) {
+      let walkableHit: PillHit | null = null;
+      for (const hit of lastHits) {
+        if (hit.nz >= MAX_WALKABLE_NORMAL_Z) {
+          if (!walkableHit || hit.nz > walkableHit.nz) {
+            walkableHit = hit;
+          }
+        }
+      }
+      if (walkableHit) {
+        p.airborne = false;
+        p.groundNx = Math.fround(walkableHit.nx);
+        p.groundNy = Math.fround(walkableHit.ny);
+        p.groundNz = Math.fround(walkableHit.nz);
+        const vn = p.vx * p.groundNx + p.vy * p.groundNy + p.vz * p.groundNz;
+        if (vn < 0) {
+          p.vx = Math.fround(p.vx - Math.fround(vn * p.groundNx));
+          p.vy = Math.fround(p.vy - Math.fround(vn * p.groundNy));
+        }
+        p.vz = 0;
+      } else if (
+        p.position.z <= p.floorZ ||
+        (clampedToWalkableFloor && p.position.z <= Math.fround(p.floorZ) + 1e-6)
+      ) {
         p.position.z = Math.fround(p.floorZ);
         p.vz = 0;
         p.airborne = false;
