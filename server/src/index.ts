@@ -691,6 +691,14 @@ const simTimer = setInterval(() => {
     }
 
     if (cli.snapshotSteps >= 7) {
+      if (cli.verbose) {
+        const thr =
+          `${self.digitalThrottle.forward ? "W" : ""}${self.digitalThrottle.back ? "S" : ""}${self.digitalThrottle.left ? "A" : ""}${self.digitalThrottle.right ? "D" : ""}` ||
+          "-";
+        console.log(
+          `[0x23 ->] ${peer.id} slot=${slot.index} localSeq=${self.localSeq} updateId=${self.updateId} pos=(${self.position.x.toFixed(3)},${self.position.y.toFixed(3)},${self.position.z.toFixed(3)}) thr=${thr}`,
+        );
+      }
       peer.sendUnreliablePayload(
         encodeLocalPlayerPos23(self.localSeq, self.updateId, self.position),
       );

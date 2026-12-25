@@ -12,12 +12,18 @@ import {
   encodeRemotePlayerState29,
   encodeSlayerScoreboard10,
   encodeUnitCreate1d,
+  MSG_CLIENT_INPUT,
   MSG_HUD_CHAT,
   MSG_LOCAL_PLAYER_POS,
   MSG_PLAYER_UNIT_BIND,
   MSG_REMOTE_PLAYER_STATE,
   MSG_UNIT_CREATE,
 } from "../src/game/messages.js";
+import {
+  CROUCH_SPEED_MULT,
+  WALK_SPEED_PER_TICK,
+  WorldState,
+} from "../src/game/world.js";
 import { BitReader, BitWriter, frameBitstreamPacket, parseBitstreamHeader } from "../src/net/bitstream.js";
 import {
   CONTROL_FLAG_CROUCH,
@@ -402,5 +408,161 @@ describe("Phase 3: Bitstream Messages", () => {
     assert.equal(pos23.x, f32(spawn.x));
     assert.equal(pos23.y, f32(spawn.y));
     assert.equal(pos23.z, f32(spawn.z));
+  });
+});
+
+describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
+  it("latches digitalThrottle across header_flag=1 delta packets and emits updated 0x23", () => {
+    const world = new WorldState();
+    const p = world.spawnPlayer(0, "Chief", 0);
+    const startX = p.position.x;
+    const startY = p.position.y;
+    const startZ = p.position.z;
+    const yaw = Math.PI / 3; // 60 degrees
+
+    // Full header_flag=0 packet pressing W (forward) with updateId=10
+    const full0d = frameBitstreamPacket(MSG_CLIENT_INPUT, 0, (w) => {
+      w.writeBits(10, 6); // update_id
+      w.writeBits(1, 5); // update_tick_count
+      writeControlFlags(w, 0);
+      w.writeFloat32(yaw);
+      w.writeFloat32(0); // pitch
+      writeDigitalThrottle(w, { forward: true, back: false, left: false, right: false });
+      w.writeBit(0);
+      w.writeBits(0, 3);
+      w.writeBits(0, 2);
+      w.writeUint16(0);
+    });
+
+    const decodedFull = decodeClientInput0d(full0d);
+    assert.ok(decodedFull);
+    world.applyInput(0, decodedFull);
+    world.tick();
+
+    // Two header_flag=1 delta packets omitting digitalThrottle (mask = 0x004: yaw only)
+    for (let i = 1; i <= 2; i++) {
+      const updateId = 10 + i;
+      const delta0d = frameBitstreamPacket(MSG_CLIENT_INPUT, 1, (w) => {
+        w.writeBits(1 << 2, 9); // mask: yaw only
+        w.writeBits(updateId, 6);
+        w.writeFloat32(yaw);
+      });
+      const decodedDelta = decodeClientInput0d(delta0d);
+      assert.ok(decodedDelta);
+      assert.equal(decodedDelta.digitalThrottle, undefined);
+      world.applyInput(0, decodedDelta);
+      world.tick();
+    }
+
+    const expectedDist = 3 * WALK_SPEED_PER_TICK;
+    assert.ok(
+      Math.abs(p.position.x - (startX + Math.cos(yaw) * expectedDist)) < 1e-4,
+      `x mismatch: ${p.position.x}`,
+    );
+    assert.ok(
+      Math.abs(p.position.y - (startY + Math.sin(yaw) * expectedDist)) < 1e-4,
+      `y mismatch: ${p.position.y}`,
+    );
+    assert.equal(p.position.z, startZ);
+    assert.equal(p.localSeq, 3);
+    assert.equal(p.updateId, 12);
+
+    // Verify 0x23 packet emits updated coordinates, localSeq, and echoed updateId
+    const pkt23 = encodeLocalPlayerPos23(p.localSeq, p.updateId, p.position);
+    const h23 = parseBitstreamHeader(pkt23);
+    assert.ok(h23);
+    assert.equal(h23.messageType, MSG_LOCAL_PLAYER_POS);
+    assert.equal(h23.reader.readBits(5), 3);
+    assert.equal(h23.reader.readBits(6), 12);
+    const pos23 = readPoint3d(h23.reader);
+    assert.equal(pos23.x, Math.fround(p.position.x));
+    assert.equal(pos23.y, Math.fround(p.position.y));
+    assert.equal(pos23.z, Math.fround(p.position.z));
+  });
+
+  it("handles jump and crouch without freezing position", () => {
+    const world = new WorldState();
+    const p = world.spawnPlayer(0, "Chief", 0);
+    const startX = p.position.x;
+    const floorZ = p.floorZ;
+
+    // Crouch + forward
+    world.applyInput(0, {
+      updateId: 1,
+      yaw: 0,
+      controlFlags: CONTROL_FLAG_CROUCH,
+      digitalThrottle: { forward: true, back: false, left: false, right: false },
+    });
+    world.tick();
+    assert.ok(
+      Math.abs(p.position.x - (startX + WALK_SPEED_PER_TICK * CROUCH_SPEED_MULT)) < 1e-5,
+    );
+
+    // Jump
+    world.applyInput(0, {
+      updateId: 2,
+      controlFlags: CONTROL_FLAG_JUMP,
+      digitalThrottle: { forward: false, back: false, left: false, right: false },
+    });
+    world.tick();
+    assert.ok(p.position.z > floorZ, `expected jump to raise z above ${floorZ}, got ${p.position.z}`);
+
+    // Settle back to floor
+    for (let i = 0; i < 40; i++) {
+      world.tick();
+    }
+    assert.equal(p.position.z, floorZ);
+    assert.equal(p.vz, 0);
+  });
+
+  it("handles updateId=63 thr=W, updateId=0 thr=n/a, updateId=1 thr=n/a, updateId=2 thr=-", () => {
+    const world = new WorldState();
+    const p = world.spawnPlayer(0, "Chief", 0);
+    const startX = p.position.x;
+    const startY = p.position.y;
+    const yaw = 0;
+
+    // 1. updateId=63, thr=W
+    world.applyInput(0, {
+      updateId: 63,
+      yaw,
+      digitalThrottle: { forward: true, back: false, left: false, right: false },
+    });
+    world.tick();
+
+    // 2. updateId=0, thr=n/a (latched)
+    world.applyInput(0, { updateId: 0 });
+    world.tick();
+
+    // 3. updateId=1, thr=n/a (latched)
+    world.applyInput(0, { updateId: 1 });
+    world.tick();
+
+    // 4. updateId=2, thr=- (released)
+    world.applyInput(0, {
+      updateId: 2,
+      digitalThrottle: { forward: false, back: false, left: false, right: false },
+    });
+    world.tick();
+
+    const expectedX = startX + 3 * WALK_SPEED_PER_TICK;
+    assert.ok(
+      Math.abs(p.position.x - expectedX) < 1e-5,
+      `expected x=${expectedX}, got ${p.position.x}`,
+    );
+    assert.equal(p.position.y, startY);
+    assert.equal(p.localSeq, 4);
+    assert.equal(p.updateId, 2);
+
+    const pkt23 = encodeLocalPlayerPos23(p.localSeq, p.updateId, p.position);
+    const h23 = parseBitstreamHeader(pkt23);
+    assert.ok(h23);
+    assert.equal(h23.messageType, MSG_LOCAL_PLAYER_POS);
+    assert.equal(h23.reader.readBits(5), 4);
+    assert.equal(h23.reader.readBits(6), 2);
+    const pos23 = readPoint3d(h23.reader);
+    assert.equal(pos23.x, Math.fround(p.position.x));
+    assert.equal(pos23.y, Math.fround(p.position.y));
+    assert.equal(pos23.z, Math.fround(p.position.z));
   });
 });
