@@ -28,7 +28,10 @@ export const AIR_ACCEL_PER_TICK = AIRBORNE_ACCEL_PER_SEC / 30; // 0.035 / 30
 
 // `characters\cyborg_mp\cyborg_mp` biped tag (`maps/bloodgulch.map`, index 147):
 export const CROUCH_TRANSITION_PER_TICK = Math.fround(1 / 6); // bipd+0x4cc = 0x3e2aaaab (0.16666667f)
+export const STANDING_HEIGHT = Math.fround(0.7); // bipd+0x424 = 0x3f333333 (0.7f)
+export const CROUCH_HEIGHT = Math.fround(0.5); // bipd+0x428 = 0x3f000000 (0.5f)
 export const JUMP_VELOCITY_PER_TICK = 0.07; // bipd+0x3b4 (FUN_005621b0)
+export const JUMP_COOLDOWN_TICKS = 5; // FUN_00562150 requires jumpTimer > 5 (6-tick cooldown)
 export const GRAVITY_PER_TICK_SQ = 0.0035651792; // haloce.exe DAT_00637be4 (0x3b69a5c8)
 export const TICK_INTERVAL_MS = 33; // ~30 Hz
 export const LOCAL_POS_UPDATE_INTERVAL_TICKS = 15; // 500 ms = 2 Hz (verified in halo_move.pcap)
@@ -68,6 +71,8 @@ export interface PlayerWorldState {
   vy: number;
   vz: number;
   crouchScale: number; // puVar4[0x143]: 0 = standing, 1 = crouched
+  airborne: boolean;
+  jumpTimer: number; // ticks since last jump takeoff; must be > 5 to jump
   wasJumpPressed: boolean;
   yaw: number;
   pitch: number;
@@ -135,6 +140,8 @@ export class WorldState {
       vy: 0,
       vz: 0,
       crouchScale: 0,
+      airborne: false,
+      jumpTimer: JUMP_COOLDOWN_TICKS + 1,
       wasJumpPressed: false,
       yaw: 0,
       pitch: 0,
@@ -209,7 +216,7 @@ export class WorldState {
     // Snapshot tick N - 1 position before integrating tick N.
     p.prevPosition = { x: p.position.x, y: p.position.y, z: p.position.z };
 
-    const onGroundBefore = p.position.z <= p.floorZ && p.vz <= 0;
+    const onGroundBefore = !p.airborne;
     const crouching = (p.controlFlags & CONTROL_FLAG_CROUCH) !== 0;
 
     // Normalize 4-bit digital_throttle onto the unit circle (matches haloceded FUN_004d7b60).
@@ -259,6 +266,7 @@ export class WorldState {
     }
 
     // Ramp crouch transition factor puVar4[0x143] by bipd+0x4cc (1/6) per tick (FUN_00560490).
+    const prevCrouchScale = p.crouchScale;
     if (crouching) {
       if (1.0 - p.crouchScale <= CROUCH_TRANSITION_PER_TICK) {
         p.crouchScale = 1.0;
@@ -270,6 +278,7 @@ export class WorldState {
     } else {
       p.crouchScale -= CROUCH_TRANSITION_PER_TICK;
     }
+    const deltaCrouchScale = p.crouchScale - prevCrouchScale;
 
     const nextX = p.position.x + p.vx;
     const nextY = p.position.y + p.vy;
@@ -300,25 +309,36 @@ export class WorldState {
       p.position.y = nextY;
     }
 
-    const jumpPressed = (p.controlFlags & CONTROL_FLAG_JUMP) !== 0;
-    const onGround = p.position.z <= p.floorZ && p.vz <= 0;
-    if (!onGround) {
+    // Vertical integration and floor-clamp run FIRST (FUN_00562490).
+    if (p.airborne || p.position.z > p.floorZ) {
+      p.airborne = true;
       // Airborne branch of FUN_00562490: subtract gravity from vz, then integrate z.
       p.vz -= GRAVITY_PER_TICK_SQ;
       p.position.z += p.vz;
+      // Airborne crouch-jump height offset (local_614 in FUN_00560490).
+      if (Math.abs(deltaCrouchScale) > 0.01) {
+        p.position.z += (STANDING_HEIGHT - CROUCH_HEIGHT) * deltaCrouchScale;
+      }
       if (p.position.z <= p.floorZ) {
         p.position.z = p.floorZ;
         p.vz = 0;
+        p.airborne = false;
       }
     } else {
       p.position.z = p.floorZ;
-      if (jumpPressed && !p.wasJumpPressed) {
-        // FUN_005621b0: set upward velocity to cyborg_mp bipd+0x3b4 (0.07 u/tick).
-        if (p.vz < JUMP_VELOCITY_PER_TICK) {
-          p.vz = JUMP_VELOCITY_PER_TICK;
-        }
-        p.position.z += p.vz;
+    }
+
+    // Jump initiation runs AFTER integration (FUN_00560490 -> FUN_00562150 -> FUN_005621b0).
+    p.jumpTimer += 1;
+    const jumpPressed = (p.controlFlags & CONTROL_FLAG_JUMP) !== 0;
+    if (!p.airborne && jumpPressed && !p.wasJumpPressed && p.jumpTimer > JUMP_COOLDOWN_TICKS) {
+      // FUN_005621b0: set upward velocity to cyborg_mp bipd+0x3b4 (0.07 u/tick) and mark
+      // airborne WITHOUT modifying z or subtracting gravity on takeoff tick T.
+      if (p.vz < JUMP_VELOCITY_PER_TICK) {
+        p.vz = JUMP_VELOCITY_PER_TICK;
       }
+      p.airborne = true;
+      p.jumpTimer = 0;
     }
     p.wasJumpPressed = jumpPressed;
 

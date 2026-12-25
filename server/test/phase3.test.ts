@@ -23,7 +23,9 @@ import {
 } from "../src/game/messages.js";
 import {
   AIR_ACCEL_PER_TICK,
+  CROUCH_HEIGHT,
   CROUCH_SPEED_MULT,
+  CROUCH_TRANSITION_PER_TICK,
   GRAVITY_PER_TICK_SQ,
   JUMP_VELOCITY_PER_TICK,
   RUN_BACKWARD_SPEED,
@@ -33,6 +35,7 @@ import {
   SNEAK_BACKWARD_SPEED,
   SNEAK_FORWARD_SPEED,
   SNEAK_SIDEWAYS_SPEED,
+  STANDING_HEIGHT,
   WALK_SPEED_PER_TICK,
   WorldState,
 } from "../src/game/world.js";
@@ -565,12 +568,18 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     );
     assert.ok(Math.abs(p.crouchScale - 1 / 6) < 1e-6);
 
-    // Jump
+    // Jump takeoff tick T: sets vz = 0.07 and marks airborne WITHOUT modifying z
     world.applyInput(0, {
       updateId: 2,
       controlFlags: CONTROL_FLAG_JUMP,
       digitalThrottle: { forward: false, back: false, left: false, right: false },
     });
+    world.tick();
+    assert.equal(p.position.z, floorZ);
+    assert.equal(p.vz, JUMP_VELOCITY_PER_TICK);
+    assert.equal(p.airborne, true);
+
+    // Tick T + 1: first tick to subtract gravity and integrate z
     world.tick();
     assert.ok(p.position.z > floorZ, `expected jump to raise z above ${floorZ}, got ${p.position.z}`);
 
@@ -580,6 +589,7 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     }
     assert.equal(p.position.z, floorZ);
     assert.equal(p.vz, 0);
+    assert.equal(p.airborne, false);
   });
 
   it("matches haloce.exe diagonal speed (FUN_004d7b60 + FUN_00560490)", () => {
@@ -683,7 +693,7 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     const p = world.spawnPlayer(0, "Chief", 0);
     const floorZ = p.floorZ;
 
-    // Trigger jump while stationary
+    // Trigger jump while stationary (takeoff tick T)
     world.applyInput(0, {
       updateId: 1,
       yaw: 0,
@@ -692,21 +702,26 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     });
     world.tick();
     assert.equal(p.vz, JUMP_VELOCITY_PER_TICK);
-    assert.ok(Math.abs(p.position.z - (floorZ + JUMP_VELOCITY_PER_TICK)) < 1e-6);
+    assert.equal(p.position.z, floorZ);
+    assert.equal(p.airborne, true);
+    assert.equal(p.jumpTimer, 0);
 
-    // Release jump and press forward while airborne: horizontal accel must be AIR_ACCEL_PER_TICK
+    // Tick T + 1: release jump and press forward while airborne.
+    // Horizontal accel must be AIR_ACCEL_PER_TICK, and vertical step applies gravity then integrates z.
     world.applyInput(0, {
       updateId: 2,
       yaw: 0,
       controlFlags: 0,
       digitalThrottle: { forward: true, back: false, left: false, right: false },
     });
+    world.tick();
+    const expectedFirstVz = JUMP_VELOCITY_PER_TICK - GRAVITY_PER_TICK_SQ;
+    assert.ok(Math.abs(p.vx - AIR_ACCEL_PER_TICK) < 1e-6, `air vx=${p.vx} expected=${AIR_ACCEL_PER_TICK}`);
+    assert.equal(p.vz, expectedFirstVz);
+    assert.equal(p.position.z, floorZ + expectedFirstVz);
+
     let maxHeight = p.position.z - floorZ;
     let landingTick = -1;
-    world.tick();
-    assert.ok(Math.abs(p.vx - AIR_ACCEL_PER_TICK) < 1e-6, `air vx=${p.vx} expected=${AIR_ACCEL_PER_TICK}`);
-    assert.ok(Math.abs(p.vz - (JUMP_VELOCITY_PER_TICK - GRAVITY_PER_TICK_SQ)) < 1e-6);
-
     for (let tick = 3; tick <= 60; tick++) {
       world.tick();
       const h = p.position.z - floorZ;
@@ -717,9 +732,69 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
       }
     }
 
-    // Discrete semi-implicit Euler apex: sum_{k=0}^{19} (v0 - k*g) = 0.722616
-    assert.ok(maxHeight > 0.70 && maxHeight < 0.75, `unexpected jump apex height ${maxHeight}`);
+    // Discrete semi-implicit Euler apex starting at vz = v0 - g on tick T+1:
+    // sum_{k=1}^{19} (v0 - k*g) = 0.652616
+    assert.ok(maxHeight > 0.63 && maxHeight < 0.68, `unexpected jump apex height ${maxHeight}`);
     assert.ok(landingTick >= 38 && landingTick <= 41, `unexpected landing tick ${landingTick}`);
+  });
+
+  it("enforces the 6-tick jump cooldown (jumpTimer > 5)", () => {
+    const world = new WorldState();
+    const p = world.spawnPlayer(0, "Chief", 0);
+
+    // First jump succeeds immediately (jumpTimer initialized > 5)
+    world.applyInput(0, { updateId: 1, controlFlags: CONTROL_FLAG_JUMP });
+    world.tick();
+    assert.equal(p.airborne, true);
+    assert.equal(p.vz, JUMP_VELOCITY_PER_TICK);
+    assert.equal(p.jumpTimer, 0);
+
+    // Simulate landing early on ticks 1..5 after takeoff; rising-edge jump must be blocked
+    for (let t = 1; t <= 5; t++) {
+      p.position.z = p.floorZ;
+      p.vz = 0;
+      p.airborne = false;
+      world.applyInput(0, { updateId: t * 2, controlFlags: 0 });
+      p.wasJumpPressed = false;
+      world.applyInput(0, { updateId: t * 2 + 1, controlFlags: CONTROL_FLAG_JUMP });
+      world.tick();
+      assert.equal(p.jumpTimer, t);
+      assert.equal(p.airborne, false, `jump should be blocked on cooldown tick ${t}`);
+      assert.equal(p.vz, 0);
+    }
+
+    // Tick 6 (jumpTimer becomes 6 > 5): jump is allowed again
+    world.applyInput(0, { updateId: 20, controlFlags: CONTROL_FLAG_JUMP });
+    p.wasJumpPressed = false;
+    world.tick();
+    assert.equal(p.airborne, true);
+    assert.equal(p.vz, JUMP_VELOCITY_PER_TICK);
+    assert.equal(p.jumpTimer, 0);
+  });
+
+  it("applies airborne crouch-jump height offset (bipd+0x424 - bipd+0x428)", () => {
+    const world = new WorldState();
+    const p = world.spawnPlayer(0, "Chief", 0);
+    const floorZ = p.floorZ;
+
+    // Takeoff tick T with jump + crouch
+    world.applyInput(0, {
+      updateId: 1,
+      controlFlags: CONTROL_FLAG_JUMP | CONTROL_FLAG_CROUCH,
+      digitalThrottle: { forward: false, back: false, left: false, right: false },
+    });
+    world.tick();
+    assert.equal(p.position.z, floorZ);
+    assert.equal(p.airborne, true);
+    assert.equal(p.crouchScale, CROUCH_TRANSITION_PER_TICK);
+
+    // Tick T + 1: still crouching while airborne -> z adds (0.7 - 0.5) * deltaCrouchScale
+    const prevCrouch = p.crouchScale;
+    world.tick();
+    const deltaCrouch = p.crouchScale - prevCrouch;
+    const expectedOffset = (STANDING_HEIGHT - CROUCH_HEIGHT) * deltaCrouch;
+    const expectedZ = floorZ + (JUMP_VELOCITY_PER_TICK - GRAVITY_PER_TICK_SQ) + expectedOffset;
+    assert.ok(Math.abs(p.position.z - expectedZ) < 1e-6, `z=${p.position.z} expected=${expectedZ}`);
   });
 
   it("handles updateId=63 thr=W, updateId=0 thr=n/a, updateId=1 thr=n/a, updateId=2 thr=-", () => {
