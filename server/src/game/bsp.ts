@@ -1203,6 +1203,91 @@ export class SbspFloorSampler {
   }
 
   /**
+   * Exact 2D closest-point-to-triangle ledge support check matching
+   * `haloceded.exe` `FUN_00510ff0` (`0x005117b0..0x00511df0`): returns the
+   * highest walkable floor triangle (`nz >= minWalkableNormalZ`) whose 2D XY
+   * closest-point distance from `(x, y)` is `<= radius` and whose height at
+   * that closest point lies within `[refZ - 0.05, refZ + maxStepUp]`.
+   *
+   * Unlike the 8-point `sampleFloorFootprint` ring, detachment distance is
+   * exact (`radius`) at every angle, not just 45-degree multiples.
+   */
+  sampleWalkableFloorSupport(
+    x: number,
+    y: number,
+    refZ: number,
+    radius = DEFAULT_BIPED_RADIUS,
+    maxStepUp = DEFAULT_MAX_STEP_UP,
+    minWalkableNormalZ = DEFAULT_MAX_WALKABLE_NORMAL_Z,
+  ): FloorSample | null {
+    const minZ = refZ - 0.05;
+    const maxZ = refZ + maxStepUp;
+    const radiusSq = radius * radius;
+    const triPts = this.polyScratch;
+
+    let bestZ = -Infinity;
+    let bestTri: FloorTri | null = null;
+    let bestNormal: { nx: number; ny: number; nz: number } | null = null;
+
+    for (let i = 0; i < this.triangles.length; i++) {
+      const t = this.triangles[i];
+      if (t.nz < minWalkableNormalZ) {
+        continue;
+      }
+      if (
+        x + radius < t.minX ||
+        x - radius > t.maxX ||
+        y + radius < t.minY ||
+        y - radius > t.maxY
+      ) {
+        continue;
+      }
+
+      triPts[0].x = t.ax;
+      triPts[0].y = t.ay;
+      triPts[0].z = t.az;
+      triPts[1].x = t.bx;
+      triPts[1].y = t.by;
+      triPts[1].z = t.bz;
+      triPts[2].x = t.cx;
+      triPts[2].y = t.cy;
+      triPts[2].z = t.cz;
+
+      const cp = closestPointOnPolyXY(triPts, 3, x, y);
+      if (cp.distSq > radiusSq) {
+        continue;
+      }
+
+      const n = computeUpwardUnitNormal(t);
+      if (n.nz < 1e-4) {
+        continue;
+      }
+      const rawZ = t.az - ((cp.qx - t.ax) * n.nx + (cp.qy - t.ay) * n.ny) / n.nz;
+      const triMinZ = Math.min(t.az, t.bz, t.cz);
+      const triMaxZ = Math.max(t.az, t.bz, t.cz);
+      const z = Math.max(triMinZ, Math.min(triMaxZ, rawZ));
+
+      if (z >= minZ && z <= maxZ && z > bestZ) {
+        bestZ = z;
+        bestTri = t;
+        bestNormal = n;
+      }
+    }
+
+    if (!bestTri || !bestNormal) {
+      return null;
+    }
+    return {
+      z: bestZ,
+      nx: bestNormal.nx,
+      ny: bestNormal.ny,
+      nz: bestNormal.nz,
+      walkable: true,
+      source: bestTri.source,
+    };
+  }
+
+  /**
    * Resolves horizontal wall/steep-face collisions for a vertical cylinder
    * spanning `[nextPos.z + stepUpHeight, nextPos.z + height]` with the given
    * `radius` (default `cyborg_mp.bipd+0x42c` = `0.2`).

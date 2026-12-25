@@ -195,7 +195,7 @@ Matches `WorldState.stepPlayer` in [world.ts](../server/src/game/world.ts) and v
        - `dirZ >= +sin 45°` → `0.65`
      - `targetV = dir * (hypot(localFwd, localStrafe) * slopeScale)`.
      - Clamp 3D velocity delta `targetV - v` to magnitude `maxAccel`.
-   - **Airborne:** Clamp 2D horizontal velocity delta `(horizVx - vx, horizVy - vy)` to `AIR_ACCEL_PER_TICK` (`0.035 * TICK_DT`), then apply `vz -= GRAVITY_PER_TICK_SQ` (`_DAT_005ad5bc` = `0.0035651792f`) **before** the collision sweep.
+   - **Airborne:** Clamp 2D horizontal velocity delta `(horizVx - vx, horizVy - vy)` to `AIR_ACCEL_PER_TICK` (`0.035 * TICK_DT`), then apply `vz -= GRAVITY_PER_TICK_SQ` (`_DAT_005ad5bc` = `0.0035651792f`) **before** the collision sweep. There is **no** airborne terminal velocity, vertical air drag, or fall-speed clamp in `FUN_00510ff0`.
 5. **Crouch Transition Ramp & `local_614` Offset (`FUN_0050eff0`):**
    - Step `crouchScale` linearly toward `1.0` (if `CONTROL_FLAG_CROUCH` held) or `0.0` (released) by `1/6` (`0x3e2aaaab`) per tick, snapping cleanly at the bounds (`6` ticks full transition).
    - Compute `deltaCrouch = crouchScale - startCrouchScale`.
@@ -205,10 +205,10 @@ Matches `WorldState.stepPlayer` in [world.ts](../server/src/game/world.ts) and v
    - All `nz < 0` downward-facing/ceiling/underside triangles (including sloped undersides with `-0.5 < nz < 0`) are resolved in 3D against the full pill (lower sphere `z + r`, cylinder, upper sphere `z + pillHeight - r`) without gating on `z > prevZ`.
    - Clip `sweepDisp` against the active plane set matching `FUN_004f00f0` (1-plane slide `v - (v·n)n`, 2-plane crease projection along `cross(n0, n1)`, 3-plane stop `(0, 0, 0)`).
    - Subtract `local614` back out of persistent vertical velocity: `vz = outVel.z - local614`.
-   - Sample floor at `(nextX, nextY, prevPos.z)` with `minWalkableNormalZ = cos 45°`. Reject horizontal move and zero `(vx, vy, vz)` if non-walkable and `sample.z > prevPos.z + 0.05`. If grounded and the center drops (`!sample || prevPos.z - sample.z > 0.05`), check `sampleFloorFootprint` (`radius = 0.2`, `epsilon = 0`).
-   - **Floor clamping / ledge step-off:**
+   - Sample floor at `(nextX, nextY, prevPos.z)` with `minWalkableNormalZ = cos 45°`. Non-walkable triangles (`nz < cos 45°`) with `sample.z > prevPos.z + 0.05` are ignored for floor snapping (no velocity zeroing or position revert); `resolvePillCollision` + grounded crease clipping handle tangential sliding along rock faces. If grounded and the center drops (`!sample || prevPos.z - sample.z > 0.05`), check `sampleWalkableFloorSupport` (exact 2D closest-point distance from `(nextX, nextY)` to any walkable floor triangle at ledge height `<= DEFAULT_BIPED_RADIUS` = `0.2`, replacing the 8-point ring so detachment is exact at every angle, matching `FUN_00510ff0` `0x005117b0..0x00511df0`).
+   - **Floor clamping / ledge step-off (`FUN_00510ff0` `0x00511681`):**
      - **Airborne:** if `z <= floorZ`, clamp `z = floorZ`, `vz = 0`, `airborne = false`.
-     - **Ledge step-off (`LAB_00563504`):** when grounded and `dropBelowPrevZ > 0` without `staysGroundedOnSlope`, preserve `(vx, vy)`, set `airborne = true`, `vz = 0`, keep `z = prevPos.z`, and defer gravity until the next tick.
+     - **Ledge step-off:** when grounded and `dropBelowPrevZ > 0` without `staysGroundedOnSlope`, the `0.0078125f` (`1/128`, `DAT_0056b088`) ground-stick bias along the prior ground normal carries directly into `outVel` (`v -= 0.0078125 * n_ground`) and `outPos.z = prevPos.z + vz` (on a flat roof, `vz = -0.0078125f`, `z = prevPos.z - 0.0078125f`), `airborne = true`, and gravity (`-_DAT_005ad5bc`) is deferred until the next tick.
      - **Grounded:** clamp `z = floorZ`.
 7. **Uncrouch Headroom Check (`outputFlags & 4` in `FUN_00510ff0`):**
    - When `crouchScale !== 0` and crouch is released, call `hasStandingHeadroom(position, 0.2, STANDING_HEIGHT)` against all `nz < 0` ceiling/underside triangles.
@@ -300,11 +300,12 @@ Biped collision volume: radius `r = 0.2` (`bipd+0x42c`), height `h = 0.7 * (1 - 
 - ✅ **Unified 3D Pill & Underside Resolution:** All `nz < 0` triangles (including `-0.5 < nz < 0` sloped undersides) are indexed in `ceilingGrid` and resolved in full 3D without `z > prevZ` gating using the lower sphere, cylinder, and upper sphere with 1-plane slide, 2-plane crease projection, and 3-plane stop (`FUN_004f00f0`).
 - ✅ **Uncrouch Headroom Gate & Ground-Normal Jump:** Standing-height clearance check blocks uncrouching and skips jump timer/takeoff (`outputFlags & 4`); jump takeoff applies `(jumpVel - dot(v, n)) * n` along the ground normal (`FUN_00510d10`).
 - ✅ **Float32 Precision & JSDoc Drift:** `TICK_DT = Math.fround(1 / 30)` (`0.033333335f`), per-tick constants, and `vx/vy/vz`/`position`/`crouchScale` updates wrapped in `Math.fround()`. Fixed stale `0.25` radius JSDoc comment in `bsp.ts`.
+- ✅ **Steep-Slope Velocity Sliding:** Removed the legacy velocity zeroing/revert when `sampleFloor` hits a non-walkable triangle (`nz < cos 45°`) above `prevPos.z + 0.05`. `sampleFloor` only suppresses snapping `z` up onto non-walkable faces while `resolvePillCollision` + grounded crease clipping handle smooth 3D tangential sliding.
+- ✅ **Exact Ledge Step-Off & Fall Trajectory (`FUN_00510ff0` `0x00511681..0x00511df0`):** Replaced the 8-point `sampleFloorFootprint` ring ledge check with `sampleWalkableFloorSupport` (exact 2D closest-point-to-triangle distance `<= 0.2` at any angle). On the step-off tick, the `0.0078125f` (`1/128`, `DAT_0056b088`) ground-stick bias along `n_ground` now carries into `outVel` and `outPos.z`, with gravity deferred until the next tick. Verified no airborne terminal velocity / air drag clamp exists in `FUN_00510ff0`.
 
 ### Remaining Open Work
 
 - **Continuous Swept TOI (Anti-Tunneling):** `resolvePillCollision` currently performs iterative discrete depenetration at `prevPos + sweepDisp` with front/back plane-crossing checks rather than exact swept time-of-impact (`t ∈ [0, 1]`) ray/capsule casting matching `FUN_004ee4f0` at extreme velocities.
-- **Steep-Slope Velocity Response:** When a floor sample ahead is non-walkable and `sample.z > prevPos.z + 0.05`, `world.ts` currently zeroes `(vx, vy, vz)` outright rather than projecting/sliding velocity tangentially along the slope.
 - **Floor Spatial Indexing:** `sampleFloor` linearly scans all floor triangles; unlike walls and ceilings, floors are not yet placed in a 2D XY spatial grid.
 - **Empirical Step-Up Constants:** `DEFAULT_STEP_UP_HEIGHT` (`0.25`) and `DEFAULT_MAX_STEP_UP` (`0.65`) are empirical server values; exact `bipd` step-up tag offsets and stair-smoothing rules have not been confirmed from `haloce.exe`.
 - **Static World Geometry Only:** No dynamic/moving objects, `bipd`-vs-`bipd` collision/pushing, elevators/devices/machinery, teleporters, water/physics volumes, or BSP/portal PVS acceleration.

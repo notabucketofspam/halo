@@ -5,7 +5,7 @@ import {
   SbspFloorSampler,
   tryLoadMapFloorSampler,
 } from "../src/game/bsp.js";
-import { WorldState } from "../src/game/world.js";
+import { GROUND_STICK_BIAS, WorldState } from "../src/game/world.js";
 
 describe("Blood Gulch sbsp floor height sampler", () => {
   const sampler = tryLoadMapFloorSampler("bloodgulch");
@@ -50,7 +50,11 @@ describe("Blood Gulch sbsp floor height sampler", () => {
       `expected floorZ to update to ~0.206, got ${p.floorZ.toFixed(4)}`,
     );
     assert.equal(p.airborne, true, "expected player to become airborne on first tick off ledge");
-    assert.equal(p.vz, 0, "expected vz=0 on first tick off ledge (gravity deferred one tick)");
+    assert.equal(
+      p.vz,
+      Math.fround(-p.groundNz * GROUND_STICK_BIAS),
+      "expected 1/128 ground-stick bias along ground normal on first tick off ledge (FUN_00510ff0)",
+    );
     world.tick();
     assert.ok(p.vz < 0, "expected negative vertical velocity on second tick off ledge");
     assert.ok(p.position.z < 1.705, "expected player to descend toward canyon floor");
@@ -68,7 +72,7 @@ describe("Blood Gulch sbsp floor height sampler", () => {
     assert.equal(foot.walkable, true);
   });
 
-  it("blocks horizontal movement into steep non-walkable slopes", () => {
+  it("does not snap z up or zero velocity on steep non-walkable floor samples", () => {
     const steepSampler = new SbspFloorSampler([
       // Flat floor at z=0
       {
@@ -89,6 +93,7 @@ describe("Blood Gulch sbsp floor height sampler", () => {
     p.digitalThrottle = { forward: true, back: false, left: false, right: false };
 
     world.tick();
-    assert.equal(p.position.x, 0.045, "expected steep slope to block horizontal movement");
+    assert.equal(p.position.z, 0, "expected steep slope floor sample not to snap z upward");
+    assert.ok(p.vx > 0, `expected velocity not to be zeroed by steep floor sample, got vx=${p.vx}`);
   });
 });

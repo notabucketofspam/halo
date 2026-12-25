@@ -49,6 +49,7 @@ export const SLOPE_UP_SCALE = Math.fround(0.65); // bipd+0x370 = 0x3f266666 (uph
 export const JUMP_VELOCITY_PER_TICK = Math.fround(0.07); // bipd+0x3b4 (FUN_00510d10 / FUN_005621b0)
 export const JUMP_COOLDOWN_TICKS = 5; // FUN_00510cb0 / FUN_00562150 requires jumpTimer > 5 (6-tick cooldown)
 export const GRAVITY_PER_TICK_SQ = Math.fround(0.0035651792); // haloceded.exe _DAT_005ad5bc / haloce.exe DAT_00637be4 (0x3b69a5c8)
+export const GROUND_STICK_BIAS = Math.fround(0.0078125); // haloceded.exe DAT_0056b088 (1/128)
 export const TICK_INTERVAL_MS = 33; // ~30 Hz
 export const LOCAL_POS_UPDATE_INTERVAL_TICKS = 15; // 500 ms = 2 Hz (verified in halo_move.pcap)
 
@@ -454,6 +455,12 @@ export class WorldState {
         p.vz = Math.fround(sweepDisp.z - local614);
       }
 
+      p.position.x = nextX;
+      p.position.y = nextY;
+      if (p.airborne) {
+        p.position.z = nextZ;
+      }
+
       let sample = this.floorSampler.sampleFloor(
         nextX,
         nextY,
@@ -461,60 +468,37 @@ export class WorldState {
         undefined,
         MAX_WALKABLE_NORMAL_Z,
       );
+      // Do not snap z up onto a non-walkable triangle (nz < cos 45 deg);
+      // resolvePillCollision + grounded crease clipping handle tangential sliding.
       if (sample && !sample.walkable && sample.z > prevPos.z + 0.05) {
-        // Steep slope / wall: block horizontal movement into it.
-        p.position.x = prevPos.x;
-        p.position.y = prevPos.y;
-        p.position.z = prevPos.z;
-        p.vx = 0;
-        p.vy = 0;
-        p.vz = 0;
-        pillNormals = [];
-        const currentSample = this.floorSampler.sampleFloor(
-          prevPos.x,
-          prevPos.y,
+        sample = null;
+      }
+      // When grounded and the center drops away (walking off a ledge), keep the player
+      // supported while the exact 2D closest-point distance to a walkable floor triangle
+      // at the ledge height is <= DEFAULT_BIPED_RADIUS (0.2), matching haloceded.exe
+      // FUN_00510ff0 edge support at any angle.
+      if (onGroundBefore && (!sample || prevPos.z - sample.z > 0.05)) {
+        const supportSample = this.floorSampler.sampleWalkableFloorSupport(
+          nextX,
+          nextY,
           prevPos.z,
+          DEFAULT_BIPED_RADIUS,
           undefined,
           MAX_WALKABLE_NORMAL_Z,
         );
-        if (currentSample) {
-          p.floorZ = currentSample.z;
-          if (currentSample.walkable) {
-            p.groundNx = currentSample.nx;
-            p.groundNy = currentSample.ny;
-            p.groundNz = currentSample.nz;
-          }
+        if (supportSample) {
+          sample = supportSample;
         }
-        lastFloorSample = currentSample ?? sample;
-      } else {
-        p.position.x = nextX;
-        p.position.y = nextY;
-        if (p.airborne) {
-          p.position.z = nextZ;
-        }
-        // When grounded and the center drops away (walking off a ledge), keep the player
-        // supported while any point of the cyborg_mp collision cylinder (bipd+0x42c = 0.2)
-        // still overlaps a walkable surface at the ledge height.
-        if (onGroundBefore && (!sample || prevPos.z - sample.z > 0.05)) {
-          const footSample = this.floorSampler.sampleFloorFootprint(nextX, nextY, prevPos.z, {
-            radius: DEFAULT_BIPED_RADIUS,
-            epsilon: 0,
-            minWalkableNormalZ: MAX_WALKABLE_NORMAL_Z,
-          });
-          if (footSample && footSample.walkable && footSample.z >= prevPos.z - 0.05) {
-            sample = footSample;
-          }
-        }
-        if (sample) {
-          p.floorZ = sample.z;
-          if (sample.walkable) {
-            p.groundNx = sample.nx;
-            p.groundNy = sample.ny;
-            p.groundNz = sample.nz;
-          }
-        }
-        lastFloorSample = sample;
       }
+      if (sample) {
+        p.floorZ = sample.z;
+        if (sample.walkable) {
+          p.groundNx = sample.nx;
+          p.groundNy = sample.ny;
+          p.groundNz = sample.nz;
+        }
+      }
+      lastFloorSample = sample;
     } else {
       p.position.x = Math.fround(prevPos.x + sweepDisp.x);
       p.position.y = Math.fround(prevPos.y + sweepDisp.y);
@@ -544,11 +528,15 @@ export class WorldState {
         p.airborne = false;
       }
     } else if (dropBelowPrevZ > 0 && !staysGroundedOnSlope) {
-      // First tick walking off a ledge (FUN_00562490 LAB_00563504): preserve horizontal
-      // velocity, mark airborne, zero vz, and defer gravity until the NEXT tick.
+      // First tick walking off a ledge (haloceded.exe FUN_00510ff0 0x00511681):
+      // The 0.0078125f (1/128, DAT_0056b088) ground-stick bias along the prior
+      // ground normal carries directly into outVel and outPos when no floor
+      // contact is hit. Gravity (_DAT_005ad5bc) is deferred until the next tick.
       p.airborne = true;
-      p.vz = 0;
-      p.position.z = prevPos.z;
+      p.vx = Math.fround(p.vx - Math.fround(p.groundNx * GROUND_STICK_BIAS));
+      p.vy = Math.fround(p.vy - Math.fround(p.groundNy * GROUND_STICK_BIAS));
+      p.vz = Math.fround(p.vz - Math.fround(p.groundNz * GROUND_STICK_BIAS));
+      p.position.z = Math.fround(prevPos.z + p.vz);
     } else {
       p.position.z = Math.fround(p.floorZ);
     }

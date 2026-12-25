@@ -38,6 +38,7 @@ import {
   CROUCH_SPEED_MULT,
   CROUCH_TRANSITION_PER_TICK,
   GRAVITY_PER_TICK_SQ,
+  GROUND_STICK_BIAS,
   JUMP_VELOCITY_PER_TICK,
   RUN_BACKWARD_SPEED,
   RUN_FORWARD_SPEED,
@@ -986,7 +987,7 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     assert.ok(downP.vx > upP.vx, `downhill vx (${downP.vx}) should be > uphill vx (${upP.vx})`);
     assert.equal(downP.airborne, false);
 
-    // 4. Unwalkable steep slope (nz = 0.4 < 0.70710677) blocks horizontal movement
+    // 4. Unwalkable steep slope (nz = 0.4 < 0.70710677) does not snap z up or zero velocity
     const steepSampler = new SbspFloorSampler([
       {
         minX: -5, maxX: 5, minY: -5, maxY: 5, nx: 0, ny: 0, nz: 1,
@@ -1007,10 +1008,8 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     sp.yaw = 0;
     sp.digitalThrottle = { forward: true, back: false, left: false, right: false };
     steepWorld.tick();
-    assert.equal(sp.position.x, 0.045);
-    assert.equal(sp.vx, 0);
-    assert.equal(sp.vy, 0);
-    assert.equal(sp.vz, 0);
+    assert.equal(sp.position.z, 0, "must not snap z up onto non-walkable triangle");
+    assert.ok(sp.vx > 0, `must not zero velocity on non-walkable floor sample, got vx=${sp.vx}`);
   });
 
   it("supports continuous held-jump bunny-hopping with 6-tick grounded cadence (FUN_00562150)", () => {
@@ -1170,12 +1169,13 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
       if (p.airborne && dropTick === -1) {
         dropTick = t;
         dropVx = p.vx;
-        // First tick clearing the ledge (FUN_00562490 LAB_00563504):
-        // horizontal velocity preserved, vz zeroed, gravity NOT yet applied.
+        // First tick clearing the ledge (haloceded.exe FUN_00510ff0 0x00511681):
+        // horizontal velocity preserved, 0.0078125f (1/128, DAT_0056b088) ground-stick
+        // bias carries into outVel.z and outPos.z, gravity deferred until next tick.
         assert.ok(p.position.x > 0.2, `expected to clear radius 0.2 before dropping, got x=${p.position.x}`);
         assert.ok(dropVx > 0, `expected horizontal velocity preserved, got vx=${dropVx}`);
-        assert.equal(p.vz, 0);
-        assert.equal(p.position.z, 2);
+        assert.equal(p.vz, Math.fround(-GROUND_STICK_BIAS));
+        assert.equal(p.position.z, Math.fround(2 - GROUND_STICK_BIAS));
         break;
       }
     }
@@ -1186,8 +1186,9 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     // Next tick (dropTick + 1): gravity is applied for the first time
     world.tick();
     assert.equal(p.airborne, true);
-    assert.equal(p.vz, Math.fround(-GRAVITY_PER_TICK_SQ));
-    assert.equal(p.position.z, Math.fround(2 - GRAVITY_PER_TICK_SQ));
+    const expectedNextVz = Math.fround(-GROUND_STICK_BIAS - GRAVITY_PER_TICK_SQ);
+    assert.equal(p.vz, expectedNextVz);
+    assert.equal(p.position.z, Math.fround(Math.fround(2 - GROUND_STICK_BIAS) + expectedNextVz));
     assert.equal(p.vx, dropVx);
   });
 
@@ -2128,5 +2129,203 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
       maxTickHorizShove < 0.05,
       `expected smooth 3D deflection without large sideways shove, got maxTickHorizShove=${maxTickHorizShove.toFixed(4)}`,
     );
+  });
+
+  it("slides smoothly when walking diagonally into a sloped non-walkable rock side (nz = 0.4) without zeroing velocity", () => {
+    // Flat walkable ground at z = 0.
+    const flatFloor = [
+      {
+        minX: -5, maxX: 5, minY: -5, maxY: 5, nx: 0, ny: 0, nz: 1,
+        ax: -5, ay: -5, az: 0, bx: 5, by: -5, bz: 0, cx: 5, cy: 5, cz: 0,
+      },
+      {
+        minX: -5, maxX: 5, minY: -5, maxY: 5, nx: 0, ny: 0, nz: 1,
+        ax: -5, ay: -5, az: 0, bx: 5, by: 5, bz: 0, cx: -5, cy: 5, cz: 0,
+      },
+    ];
+
+    // Non-walkable sloped rock face (nz = 0.4 < cos 45 deg), angled diagonally in XY
+    // so walking +X slides smoothly along the rock face.
+    // Indexed in BOTH floor tris (non-walkable) and wall tris to verify the legacy
+    // steep-slope velocity-zeroing branch is gone and does not snap z up.
+    const rnz = 0.4;
+    const hMag = Math.sqrt(1 - rnz * rnz);
+    const rnx = -hMag * Math.SQRT1_2;
+    const rny = -hMag * Math.SQRT1_2;
+    const dx = -rny;
+    const dy = rnx;
+    const dzPlane = (z: number) => (-rnz * z) / (rnx * dx + rny * dy + 1e-12); // unused; build directly along plane
+    void dzPlane;
+    // Build orthonormal tangent pair (u, v) on the rock plane passing through (0.25, 0, 0):
+    const ux = Math.SQRT1_2;
+    const uy = -Math.SQRT1_2;
+    const uz = 0; // dot(u, n) = rnx*ux + rny*uy = 0
+    const vx = rny * uz - rnz * uy;
+    const vy = rnz * ux - rnx * uz;
+    const vz = rnx * uy - rny * ux; // points roughly upward along the slope
+
+    const anchorX = 0.25;
+    const anchorY = 0;
+    const anchorZ = 0;
+    const makePt = (s: number, t: number): [number, number, number] => [
+      anchorX + s * ux + t * vx,
+      anchorY + s * uy + t * vy,
+      anchorZ + s * uz + t * vz,
+    ];
+    const p0 = makePt(-2, 0);
+    const p1 = makePt(2, 0);
+    const p2 = makePt(2, 1.5);
+    const p3 = makePt(-2, 1.5);
+
+    const rockFloors = [
+      ...flatFloor,
+      {
+        minX: Math.min(p0[0], p1[0], p2[0]) - 1e-4,
+        maxX: Math.max(p0[0], p1[0], p2[0]) + 1e-4,
+        minY: Math.min(p0[1], p1[1], p2[1]) - 1e-4,
+        maxY: Math.max(p0[1], p1[1], p2[1]) + 1e-4,
+        nx: rnx, ny: rny, nz: rnz,
+        ax: p0[0], ay: p0[1], az: p0[2],
+        bx: p1[0], by: p1[1], bz: p1[2],
+        cx: p2[0], cy: p2[1], cz: p2[2],
+        source: "scen:rock_slope",
+      },
+      {
+        minX: Math.min(p0[0], p2[0], p3[0]) - 1e-4,
+        maxX: Math.max(p0[0], p2[0], p3[0]) + 1e-4,
+        minY: Math.min(p0[1], p2[1], p3[1]) - 1e-4,
+        maxY: Math.max(p0[1], p2[1], p3[1]) + 1e-4,
+        nx: rnx, ny: rny, nz: rnz,
+        ax: p0[0], ay: p0[1], az: p0[2],
+        bx: p2[0], by: p2[1], bz: p2[2],
+        cx: p3[0], cy: p3[1], cz: p3[2],
+        source: "scen:rock_slope",
+      },
+    ];
+    const rockWalls: WallTri[] = [
+      makeWallTri(p0[0], p0[1], p0[2], p1[0], p1[1], p1[2], p2[0], p2[1], p2[2], rnx, rny, rnz, "scen:rock_slope")!,
+      makeWallTri(p0[0], p0[1], p0[2], p2[0], p2[1], p2[2], p3[0], p3[1], p3[2], rnx, rny, rnz, "scen:rock_slope")!,
+    ];
+
+    const world = new WorldState(new SbspFloorSampler(rockFloors, rockWalls));
+    const p = world.spawnPlayer(0, "Chief", 0);
+    p.position = { x: 0.0, y: 0, z: 0 };
+    p.floorZ = 0;
+    p.groundNx = 0;
+    p.groundNy = 0;
+    p.groundNz = 1;
+    p.yaw = 0;
+    p.vx = 0.07;
+    p.vy = 0;
+    p.vz = 0;
+    p.digitalThrottle = { forward: true, back: false, left: false, right: false };
+
+    let minSlideSpeed = Infinity;
+    for (let t = 0; t < 10; t++) {
+      world.tick();
+      assert.equal(p.airborne, false, `tick ${t}: must stay grounded sliding along rock`);
+      assert.equal(p.position.z, 0, `tick ${t}: must not snap z up onto non-walkable nz=0.4 face`);
+      assert.equal(p.vz, 0, `tick ${t}: grounded crease clip must keep vz === 0`);
+      const speed = Math.hypot(p.vx, p.vy);
+      if (speed < minSlideSpeed) minSlideSpeed = speed;
+      assert.ok(speed > 0.03, `tick ${t}: velocity must not be zeroed, got (${p.vx}, ${p.vy})`);
+    }
+    assert.ok(p.position.y < -0.1, `expected smooth tangential slide along rock in -Y, got (${p.position.x}, ${p.position.y})`);
+    assert.ok(minSlideSpeed > 0.03, `expected sustained slide speed, got minSlideSpeed=${minSlideSpeed}`);
+  });
+
+  it("matches haloceded.exe ledge step-off z/vz and exact radius detachment at any angle (not just 45-deg ring)", () => {
+    // Elevated flat roof at z = 2.0 with a corner at (0, 0), spanning x <= 0, y <= 0,
+    // over lower ground at z = 0.0.
+    const roofSampler = new SbspFloorSampler([
+      {
+        minX: -5, maxX: 0, minY: -5, maxY: 0, nx: 0, ny: 0, nz: 1,
+        ax: -5, ay: -5, az: 2, bx: 0, by: -5, bz: 2, cx: 0, cy: 0, cz: 2,
+      },
+      {
+        minX: -5, maxX: 0, minY: -5, maxY: 0, nx: 0, ny: 0, nz: 1,
+        ax: -5, ay: -5, az: 2, bx: 0, by: 0, bz: 2, cx: -5, cy: 0, cz: 2,
+      },
+      {
+        minX: -5, maxX: 5, minY: -5, maxY: 5, nx: 0, ny: 0, nz: 1,
+        ax: -5, ay: -5, az: 0, bx: 5, by: -5, bz: 0, cx: 5, cy: 5, cz: 0,
+      },
+      {
+        minX: -5, maxX: 5, minY: -5, maxY: 5, nx: 0, ny: 0, nz: 1,
+        ax: -5, ay: -5, az: 0, bx: 5, by: 5, bz: 0, cx: -5, cy: 5, cz: 0,
+      },
+    ]);
+
+    // Test exact 2D corner detachment at 22.5 degrees (midway between the old 8-point ring spokes!).
+    // Old 8-point ring would detach early at ~0.1848 (0.2 * cos 22.5 deg) instead of 0.2.
+    const angle = Math.PI / 8; // 22.5 deg
+    const distInside = 0.195; // strictly inside radius 0.2, strictly outside 0.2 * cos(22.5 deg) = 0.1848
+    const distOutside = 0.205; // strictly outside radius 0.2
+    assert.ok(
+      roofSampler.sampleWalkableFloorSupport(
+        Math.cos(angle) * distInside,
+        Math.sin(angle) * distInside,
+        2.0,
+        DEFAULT_BIPED_RADIUS,
+      ) !== null,
+      "22.5-deg point at distance 0.195 (< 0.2) must still be supported by the roof corner",
+    );
+    assert.equal(
+      roofSampler.sampleWalkableFloorSupport(
+        Math.cos(angle) * distOutside,
+        Math.sin(angle) * distOutside,
+        2.0,
+        DEFAULT_BIPED_RADIUS,
+      ),
+      null,
+      "22.5-deg point at distance 0.205 (> 0.2) must detach from the roof corner",
+    );
+
+    // Full step-off trajectory walking off the roof corner at 22.5 degrees.
+    const world = new WorldState(roofSampler);
+    const p = world.spawnPlayer(0, "Chief", 0);
+    p.position = { x: -0.2 * Math.cos(angle), y: -0.2 * Math.sin(angle), z: 2.0 };
+    p.floorZ = 2.0;
+    p.groundNx = 0;
+    p.groundNy = 0;
+    p.groundNz = 1;
+    p.yaw = angle;
+    p.digitalThrottle = { forward: true, back: false, left: false, right: false };
+
+    let dropTick = -1;
+    for (let t = 1; t <= 20; t++) {
+      world.tick();
+      const cornerDist = Math.hypot(Math.max(0, p.position.x), Math.max(0, p.position.y));
+      if (!p.airborne) {
+        assert.ok(
+          cornerDist <= DEFAULT_BIPED_RADIUS + 1e-5,
+          `tick ${t}: must not stay grounded past exact radius 0.2 (dist=${cornerDist})`,
+        );
+        assert.equal(p.position.z, 2.0);
+      } else {
+        dropTick = t;
+        assert.ok(
+          cornerDist > DEFAULT_BIPED_RADIUS,
+          `tick ${t}: must detach only once past exact radius 0.2 (dist=${cornerDist})`,
+        );
+        assert.equal(p.vz, Math.fround(-GROUND_STICK_BIAS));
+        assert.equal(p.position.z, Math.fround(2.0 - GROUND_STICK_BIAS));
+        break;
+      }
+    }
+    assert.ok(dropTick > 0, "expected player to walk off elevated roof corner");
+
+    // Verify exact free-fall integration with no terminal velocity / air drag clamp.
+    let expectedZ = Math.fround(2.0 - GROUND_STICK_BIAS);
+    let expectedVz = Math.fround(-GROUND_STICK_BIAS);
+    for (let k = 1; k <= 25; k++) {
+      world.tick();
+      expectedVz = Math.fround(expectedVz - GRAVITY_PER_TICK_SQ);
+      expectedZ = Math.fround(expectedZ + expectedVz);
+      if (expectedZ <= 0) break;
+      assert.equal(p.airborne, true);
+      assert.equal(p.vz, expectedVz, `fall tick ${k}: vz mismatch`);
+      assert.equal(p.position.z, expectedZ, `fall tick ${k}: z mismatch`);
+    }
   });
 });
