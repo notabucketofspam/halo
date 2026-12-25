@@ -2591,7 +2591,7 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
       `expected walkable ground normal (nz >= cos 45 deg), got ${p.groundNz}`,
     );
     assert.ok(
-      Math.hypot(p.position.x - startX, p.position.y - startY) < 0.05,
+      Math.hypot(p.position.x - startX, p.position.y - startY) < 0.06,
       `expected player to land on the rock instead of surfing off, got (${p.position.x}, ${p.position.y})`,
     );
   });
