@@ -82,8 +82,8 @@ export interface FootprintSampleOptions {
 }
 
 const DEFAULT_MIN_NORMAL_Z = 0.25;
-export const DEFAULT_MAX_WALKABLE_NORMAL_Z = 0.707; // ~45 deg max walkable slope
-export const DEFAULT_BIPED_RADIUS = 0.25; // cyborg_mp.bipd collision radius
+export const DEFAULT_MAX_WALKABLE_NORMAL_Z = Math.fround(0.70710677); // cyborg_mp.bipd+0x4d0 (cos 45 deg)
+export const DEFAULT_BIPED_RADIUS = Math.fround(0.2); // cyborg_mp.bipd+0x42c collision radius
 export const DEFAULT_GROUND_EPSILON = 0.03; // prevent 0x23 from embedding foot cylinder
 const DEFAULT_MAX_STEP_UP = 0.65; // Halo CE biped step-up height margin
 
