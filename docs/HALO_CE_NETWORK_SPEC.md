@@ -584,7 +584,7 @@ Numeric rejection codes are **not** placed inside GT2 close packets. Instead, th
 
 - **Bit order:** **LSB-first** within each byte. Multi-byte integers are little-endian on the wire.
 - **No automatic sign extension:** Multi-bit reads produce raw unsigned values.
-- **Outer Bitstream Frame Prefix (12 bits):** `frame_len` (11 bits, byte length) + `outer_mode` (`1` bit, always `1` for bitstream messages; `0` selects nibble-shifted Channel 0 framing as defined in [§1.3](#13-channel-0-outer-framing-12-bit-frame-prefix--16-bit-sub-packet-header)).
+- **Outer Bitstream Frame Prefix (12 bits):** `frame_len` (11 bits, exact byte length `Math.ceil((12 + msg.bitLength) / 8) & 0x07ff` — a mismatch causes `haloce.exe` to immediately disconnect with `0x68`) + `outer_mode` (`1` bit, always `1` for bitstream messages; `0` selects nibble-shifted Channel 0 framing as defined in [§1.3](#13-channel-0-outer-framing-12-bit-frame-prefix--16-bit-sub-packet-header)). **Routing rule:** always route by `outer_mode` (bit 11 = bit 3 of byte 1), **not** by GT2 reliability (for example, post-`0x1a` `CH0 0x01` keepalive pings are sent unreliable with `outer_mode = 0`, and servers must reply with unreliable 14-byte `CH0 0x03` pongs containing `clientTime` and `serverTime` to prevent timeout).
 - **Exact Bitstream Message Order:**
   1. **Base Message Header (7 bits):** `header_flag` (1 bit: `0` = full sync / all fields present, `1` = delta sync / presence bitmask follows) + `message_type` (6 bits, `0x00`–`0x38`). Note: `0x0f` chat and `0x37` RCON **require** `header_flag = 0`.
   2. **Optional `element_count`:** Present **only** when `max_count >= 2` (e.g., `0x26` and `0x35`, both `max_count = 16`). Encoded as `element_count - 1` using `ceil(log2(max_count))` bits (`4` bits for `max_count = 16`).
@@ -605,22 +605,22 @@ Numeric rejection codes are **not** placed inside GT2 close packets. Instead, th
 | `remote_player_action_update_baseline_id` | `3` bits | 3-bit rolling baseline ID. |
 | `remote_player_update_sequence_number` | `4` bits | 4-bit rolling sequence number. |
 | `digital_throttle` | `4` bits | Delta-suppressed if unchanged. Bit 3 (`0x8`): fwd (`> +0.0001f`); Bit 2 (`0x4`): back (`< -0.0001f`); Bit 1 (`0x2`): left (`> +0.0001f`); Bit 0 (`0x1`): right (`< -0.0001f`). |
-| `player_index` | `5` bits | Player slot index (`0..31`; valid `0..15`, sentinel `17`). |
+| `player_index` | `5` bits | 1-based network player index (`1..16`; `0` = NONE, verified via `FUN_0047a7b0`). |
 | `local_player_update_sequence_number` | `5` bits | 5-bit local sequence number. |
 | `update_tick_count` | `5` bits | 5-bit tick delta. |
 | `fixed_width_6bits` | `6` bits | Raw 6-bit unsigned value (`0..63`). |
 | `update_id` | `6` bits | 6-bit update ID. |
 | `grenade_counts` | `6` bits | Delta-suppressed if unchanged. High 3 bits = `frag` (`val >> 3`), low 3 bits = `plasma` (`val & 7`). |
 | `integer_small` / `damage_data_flags` | `8` bits | Raw 8-bit integer / bitmask. |
-| `object_index` | `9` bits | World object table index (`0..511`). |
+| `object_index` | `9` bits | 1-based network object index (`1..511`; `0` = NONE, verified via `FUN_0047a400`). |
 | `control_flags` | **`10` bits** | **10 wire-enabled bits** from a 15-bit unit control mask (see table below). |
 | `integer_medium` | `16` bits | Raw 16-bit integer. |
-| `fixed_width_normal_8bit` | `16` bits | Two 8-bit angles `(q1, q2)`: `ang1 = (q1 / 255.0) * pi`, `ang2 = (q2 / 255.0) * 2*pi - pi/2`; unit vector `(cos(ang2)*sin(ang1), sin(ang2)*sin(ang1), cos(ang1))` (terms `|v| < 0.0001` clamped to `0`). |
+| `fixed_width_normal_8bit` | `40` bits (PC) / `16` bits (legacy) | **PC mode (`[0x00636a08] == 0`, `0x00630a68` / `0x004ee380`):** two **20-bit** angles `(q1, q2)` in `0..0xfffff`: `ang1 = (q1 / 1048575.0) * pi`, `ang2 = (q2 / 1048575.0) * 2*pi - pi/2`; unit vector `(cos(ang2)*sin(ang1), sin(ang2)*sin(ang1), cos(ang1))` (terms `|v| < 0.0001` clamped to `0`). |
 | `fixed_width_normal_16bit` | **`32` bits** | Same spherical normal encoding as `fixed_width_normal_8bit`, using two 16-bit angles (`q1, q2` in `0..65535`, divisor `65535.0`). |
 | `integer_large` / `definition_index` | `32` bits | Raw 32-bit integer / tag definition ID. |
 | `real` | `32` bits | IEEE-754 single-precision float. |
 | `time` | `32` bits | Delta-suppressed raw 32-bit tick/time value (0 bits if unchanged). |
-| `translational_velocity` | `48` bits | 3 × 16-bit quantized floats, range `[-100.0, +100.0]`: `val = (q / 65535.0) * 200.0 - 100.0`. |
+| `translational_velocity` | `1`b preset / `1+48`b | In full-sync mode (`param_2 == 0`, e.g. `0x1d`, `0x00630e60` / `FUN_004ef1a0`): **1-bit zero-preset prefix** (`1` = `(0,0,0)` in 1 bit total; `0` + 3 × 16-bit quantized floats in `[-100.0, +100.0]` = **49 bits**: `val = (q / 65535.0) * 200.0 - 100.0`). |
 | `angular_velocity` | `48` bits | 3 × 16-bit quantized floats, range `[-8.0, +8.0]`: `val = (q / 65535.0) * 16.0 - 8.0`. |
 | `vector2d` | `64` bits | 2 × 32-bit IEEE-754 floats. |
 | `locality_reference_position` | `75`b abs / `1+30`b delta | Global bounds `[-5000.0, +5000.0]`. If `baseline == NULL`: no flag, 3 × **25-bit** unsigned (`val = (q / 33554431.0) * 10000.0 - 5000.0`). If `baseline != NULL`: **1-bit** `is_absolute` flag (`1` = 3 × 25b abs, `0` = delta). Delta mode: 3 × (`1`-bit sign `1`=neg + **9-bit** magnitude, radius `8.0f`: `delta = ±(q / 511.0) * 8.0`). Write skips if Euclidean delta `<= 0.01f`. |
@@ -740,7 +740,7 @@ Numeric rejection codes are **not** placed inside GT2 close packets. Instead, th
 - **`0x05` (`H_VEH`):** `[boolean, locality_reference_position, translational_velocity, angular_velocity, fixed_width_normal_8bit, fixed_width_normal_8bit]`
 - **`0x1b` (Active Weapon):** `[object_index (unit), object_index (weapon), boolean]`
 - **`0x1c` (Large Entity):** `[definition_index, object_index, integer_medium, player_index, object_index × 5, integer_small, point3d, fixed_width_normal_8bit × 2, translational_velocity, angular_velocity]`
-- **`0x1d` (Unit/Biped Create):** `[definition_index, object_index, integer_medium, player_index, object_index, fixed_width_normal_8bit × 2, object_change_colors, boolean, fixed_width_6bits, integer_small, point3d, translational_velocity, grenade_counts, fixed_width_3bits, fixed_width_6bits, boolean]`
+- **`0x1d` (Unit/Biped Create, `FUN_0055e5d0` / `0x00636588`):** `[definition_index, object_index, integer_medium, player_index, object_index (parent), fixed_width_normal_8bit (forward, 40b PC), fixed_width_normal_8bit (up, 40b PC, orthogonal — 80b total placing point3d at +550b from definition_index), object_change_colors, boolean, fixed_width_6bits, integer_small, point3d (96b raw IEEE-754 float32), translational_velocity (1b zero / 49b), grenade_counts, fixed_width_3bits (health: 0x7 = 100%), fixed_width_6bits (shield: val/63 * 3.0, 0x15 = 100%, 0x3f = 300% overshield), boolean]`
 - **`0x1e` (Vehicle/Object Create):** `[definition_index, object_index, integer_medium, player_index, object_index, fixed_width_normal_8bit × 2, angular_velocity, integer_small, locality_reference_position, translational_velocity]`
 - **`0x1f` (Item/Equipment Create):** `[definition_index, object_index, integer_medium, player_index, object_index, integer_large, fixed_width_normal_8bit × 2, integer_small, point3d, translational_velocity, angular_velocity]`
 - **`0x20` (Weapon Create):** `[definition_index, object_index, integer_medium, player_index, object_index, integer_large, fixed_width_normal_8bit × 2, integer_small, point3d, translational_velocity, integer_medium × 2, fixed_width_6bits, integer_medium × 2]`
@@ -769,7 +769,7 @@ Numeric rejection codes are **not** placed inside GT2 close packets. Instead, th
   - `[7]` `network_game_players` (Kind 8 array, 16 × `network_player`: `[name (4-bit len + UTF-16LE, max 12), integer_medium × 2, integer_small × 4 (machine_index, controller_index, team, player_list_index)]`)
   - `[8..10]` `integer_large × 3`
 - **`0x22` (Protocol Params):** `[integer_small, parameters_protocol_array]`
-- **`0x23` (Local Player Position):** `[local_player_update_sequence_number (5b), update_id (6b), point3d (96b abs; 3b mask + axes when hf=1)]`
+- **`0x23` (Local Player Position, `FUN_004e8ca0` / `FUN_004ea2c0` / `FUN_004ea260` / `FUN_004ea900`):** `[local_player_update_sequence_number (5b), update_id (6b), point3d (96b abs; 3b mask + axes when hf=1)]`. The 5-bit `local_player_update_sequence_number` uses a mod-32 half-range sliding window (`delta` in `1..15` accepted, duplicates/out-of-window discarded). There is **no position-error threshold**: once accepted, `FUN_004ea900` unconditionally looks up `starting_update` for `update_id`, overwrites the local biped position with the server's `0x23` position, and replays all unacknowledged inputs forward (`FUN_00565a70` + `FUN_0055c560`). Therefore `update_id` in `0x23` must echo the exact last processed `0x0d` `update_id` (not advance independently).
 - **`0x24` (Local Vehicle Physics):** `[local_player_update_sequence_number, update_id, object_index, locality_reference_position, translational_velocity, angular_velocity, fixed_width_normal_8bit × 2]`
 - **`0x25` / `0x26` (`H_ACT`, `0x26` has `max_count = 16`):** `[update_tick_count, control_flags, fixed_width_normal_8bit, digital_throttle, fixed_width_1bit, fixed_width_weapon_index, fixed_width_grenade_index]`
 - **`0x27` (`H_RPOS`):** `[locality_reference_position]`
