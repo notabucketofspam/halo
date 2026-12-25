@@ -75,7 +75,7 @@ flowchart TD
 | `DAT_00692ea0` | Movement gate tick index | Starts at `-1`; advanced to `update_id` only by `0x26` handler `FUN_004dd160` → `FUN_00476070`. |
 | `DAT_00815918` | `players_globals` | Offset `+0x11` is input inhibit flag. |
 | `DAT_00815920` | `players` table | Datum array of runtime player structs. |
-| `DAT_007fb710` | `object_table` | Datum array of runtime object/unit/biped structs. |
+| `DAT_007fb710` (`haloceded.exe`: `DAT_006c69d0`) | `object_table` | Datum array of runtime object/unit/biped structs. See [07_tag_hex_and_runtime_globals_reference.md](07_tag_hex_and_runtime_globals_reference.md). |
 
 #### Verified `haloceded.exe` Floating-Point Constants
 
@@ -126,19 +126,19 @@ flowchart TD
 
 ### 3.1 `matg` (`globals\globals`, `player_information` reflexive `+0x170` → `+0x174`)
 
-Consumed by `haloce.exe` `FUN_00560490` and mirrored in [world.ts](../../server/src/game/world.ts):
+Consumed by `haloce.exe` `FUN_00560490` and mirrored in [world.ts](../../server/src/game/world.ts). Raw IEEE-754 hex and file offsets verified in [07_tag_hex_and_runtime_globals_reference.md](07_tag_hex_and_runtime_globals_reference.md):
 
-| Reflexive Field | Name | Value | Per-Tick Equivalent (`÷ 30`) |
-| --- | --- | --- | --- |
-| `puVar16[0x0d]` | Run forward speed | `2.25` wu/s | `0.075` wu/tick |
-| `puVar16[0x0e]` | Run backward speed | `2.0` wu/s | `0.06666667` wu/tick (`2.0 / 30`) |
-| `puVar16[0x0f]` | Run sideways (strafe) speed | `2.0` wu/s | `0.06666667` wu/tick (`2.0 / 30`) |
-| `puVar16[0x10]` | Run acceleration | `0.32` wu/s²-param | `0.01066667` wu/tick (`0.32 / 30`) |
-| `puVar16[0x11]` | Sneak (crouch) forward speed | `0.9` wu/s | `0.03` wu/tick (`0.4×` run forward) |
-| `puVar16[0x12]` | Sneak (crouch) backward speed | `0.65` wu/s | `0.02166667` wu/tick (`0.65 / 30`) |
-| `puVar16[0x13]` | Sneak (crouch) sideways speed | `0.6` wu/s | `0.02` wu/tick (`0.6 / 30`) |
-| `puVar16[0x14]` | Sneak (crouch) acceleration | `0.16` wu/s²-param | `0.00533333` wu/tick (`0.16 / 30`) |
-| `puVar16[0x15]` | Airborne acceleration | `0.035` wu/s²-param | `0.00116667` wu/tick (`0.035 / 30`) |
+| Reflexive Field | Raw Hex (`bloodgulch.map`) | Name | Value | Per-Tick Equivalent (`÷ 30`) |
+| --- | --- | --- | --- | --- |
+| `puVar16[0x0d]` | `0x40100000` | Run forward speed | `2.25` wu/s | `0.075` wu/tick |
+| `puVar16[0x0e]` | `0x40000000` | Run backward speed | `2.0` wu/s | `0.06666667` wu/tick (`2.0 / 30`) |
+| `puVar16[0x0f]` | `0x40000000` | Run sideways (strafe) speed | `2.0` wu/s | `0.06666667` wu/tick (`2.0 / 30`) |
+| `puVar16[0x10]` | `0x3ea3d70a` | Run acceleration | `0.32` wu/s²-param | `0.01066667` wu/tick (`0.32 / 30`) |
+| `puVar16[0x11]` | `0x3f666666` | Sneak (crouch) forward speed | `0.9` wu/s | `0.03` wu/tick (`0.4×` run forward) |
+| `puVar16[0x12]` | `0x3f266666` | Sneak (crouch) backward speed | `0.65` wu/s | `0.02166667` wu/tick (`0.65 / 30`) |
+| `puVar16[0x13]` | `0x3f19999a` | Sneak (crouch) sideways speed | `0.6` wu/s | `0.02` wu/tick (`0.6 / 30`) |
+| `puVar16[0x14]` | `0x3e23d70a` | Sneak (crouch) acceleration | `0.16` wu/s²-param | `0.00533333` wu/tick (`0.16 / 30`) |
+| `puVar16[0x15]` | `0x3d0f5c29` | Airborne acceleration | `0.035` wu/s²-param | `0.00116667` wu/tick (`0.035 / 30`) |
 
 ### 3.2 `characters\cyborg_mp\cyborg_mp` (`bipd`, tag index `147`)
 
@@ -147,6 +147,8 @@ Consumed by `haloce.exe` `FUN_00560490` and mirrored in [world.ts](../../server/
 | `bipd+0x364` | `0x3fa00000` | `1.25` | Downhill max speed multiplier (`SLOPE_DOWN_SCALE`) |
 | `bipd+0x370` | `0x3f266666` | `0.65` | Uphill min speed multiplier (`SLOPE_UP_SCALE`) |
 | `bipd+0x3b4` | `0x3d8f5c29` | `0.07` | Jump upward velocity per tick (`JUMP_VELOCITY_PER_TICK`) |
+| `bipd+0x3d4` | `0x3f19999a` | `0.6` | Soft landing max duration (seconds; `18.0` ticks at 30 Hz, `FUN_00510ac0`) |
+| `bipd+0x3d8` | `0x3f800000` | `1.0` | Hard landing max duration (seconds; `30.0` ticks at 30 Hz, `FUN_00510ac0`) |
 | `bipd+0x3dc` | `0x3fc00000` | `1.5` | `soft_landing_velocity` (wu/s; `0.05` wu/tick) |
 | `bipd+0x3e0` | `0x40a00000` | `5.0` | `hard_landing_velocity` (wu/s; `0.16666667` wu/tick) |
 | `bipd+0x3e4` | `0x41000000` | `8.0` | `maximum_fall_velocity` (wu/s; `0.26666667` wu/tick) |
@@ -345,4 +347,4 @@ Biped collision volume: radius `r = 0.2` (`bipd+0x42c`), height `h = 0.7 * (1 - 
 - **Unimplemented Gameplay Physics:** Vehicles (`0x05`, `0x09`, `0x1e`, `0x24`, `0x28`, `0x2a`), weapons/projectiles/grenades (`0x03`, `0x1f`, `0x20`), melee/damage/knockback/fall damage (`0x0b`, `0x0c`), death/respawn state machine, dynamic `player+0x6c` speed multipliers (flag/oddball/overshield), and server-side `0x26` input-queue replay / lag compensation.
 - **Remaining Minor Repo Drift:**
   - `BLOODGULCH_SPAWN_POINTS` in `world.ts` hardcodes only the first 16 of 72 `scnr+0x354` entries.
-- **Multi-Map & Trace Coverage:** Automated physics/collision tests currently exercise only `bloodgulch.map` (not `beavercreek.map`, `sidewinder.map`, `boardingaction.map`, etc.). Raw `.map` IEEE-754 hex encodings for `bipd+0x3b4`, `bipd+0x42c`, and the 9 `matg` floats, plus standalone RE trace documents for the runtime globals/offsets in §2, have not yet been captured in `docs/`.
+- **Multi-Map Test Coverage:** Automated physics/collision tests currently exercise only `bloodgulch.map` (not `beavercreek.map`, `sidewinder.map`, `boardingaction.map`, etc.). All raw `.map` IEEE-754 hex encodings, the `FUN_00510ac0` `landing_duration` formula, and cross-binary §2 runtime global/offset verification are now complete in [07_tag_hex_and_runtime_globals_reference.md](07_tag_hex_and_runtime_globals_reference.md) (passes `01_`–`07_`).
