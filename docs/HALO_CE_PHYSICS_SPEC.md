@@ -282,6 +282,7 @@ Biped collision volume: radius `r = 0.2` (`bipd+0x42c`), height `h = 0.7 * (1 - 
 - **Unified 3D Pill Resolution (`resolvePillCollision`):**
   - Invoked every tick by `WorldState.stepPlayer` with start-of-tick `pillHeight`, `sweepDisp = (vx, vy, vz + local614)`, and no `z > prevZ` gating.
   - Tests lower sphere (`z + r`), cylinder band (exact Z-slab polygon XY distance), and upper sphere (`z + pillHeight - r`) against both `ceilingGrid` (all `nz < 0` triangles in full 3D) and `wallGrid` (`nz >= 0` triangles honoring `stepUpHeight`).
+  - Matching `haloceded.exe` `FUN_004ed6d0`, uses the triangle face normal only for interior surface hits (`FUN_004ed590`), and uses `normalize(center - closestPt)` for edge/vertex contacts (`FUN_004ed3a0` / `FUN_004ed420`).
   - Clips `sweepDisp` via `clipVelocityAgainstPlanes` matching `FUN_004f00f0`: 1-plane slide `v - (v·n)n`, 2-plane crease projection along `cross(n0, n1)`, and 3-plane complete stop `(0, 0, 0)`.
 - **Standing Headroom Check (`hasStandingHeadroom`):**
   - Tests the standing pill (`[z + r, z + STANDING_HEIGHT - r]`) against all `nz < 0` triangles in `ceilingGrid` when crouched and crouch is released (`outputFlags & 4`).

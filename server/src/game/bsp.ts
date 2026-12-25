@@ -561,7 +561,7 @@ function closestPointOnTriangle3D(
   py: number,
   pz: number,
   t: Tri3Like,
-): { qx: number; qy: number; qz: number; distSq: number } {
+): { qx: number; qy: number; qz: number; distSq: number; isInterior: boolean } {
   const abx = t.bx - t.ax;
   const aby = t.by - t.ay;
   const abz = t.bz - t.az;
@@ -575,7 +575,13 @@ function closestPointOnTriangle3D(
   const d1 = abx * apx + aby * apy + abz * apz;
   const d2 = acx * apx + acy * apy + acz * apz;
   if (d1 <= 0 && d2 <= 0) {
-    return { qx: t.ax, qy: t.ay, qz: t.az, distSq: apx * apx + apy * apy + apz * apz };
+    return {
+      qx: t.ax,
+      qy: t.ay,
+      qz: t.az,
+      distSq: apx * apx + apy * apy + apz * apz,
+      isInterior: false,
+    };
   }
 
   const bpx = px - t.bx;
@@ -584,7 +590,13 @@ function closestPointOnTriangle3D(
   const d3 = abx * bpx + aby * bpy + abz * bpz;
   const d4 = acx * bpx + acy * bpy + acz * bpz;
   if (d3 >= 0 && d4 <= d3) {
-    return { qx: t.bx, qy: t.by, qz: t.bz, distSq: bpx * bpx + bpy * bpy + bpz * bpz };
+    return {
+      qx: t.bx,
+      qy: t.by,
+      qz: t.bz,
+      distSq: bpx * bpx + bpy * bpy + bpz * bpz,
+      isInterior: false,
+    };
   }
 
   const vc = d1 * d4 - d3 * d2;
@@ -596,7 +608,7 @@ function closestPointOnTriangle3D(
     const dx = px - qx;
     const dy = py - qy;
     const dz = pz - qz;
-    return { qx, qy, qz, distSq: dx * dx + dy * dy + dz * dz };
+    return { qx, qy, qz, distSq: dx * dx + dy * dy + dz * dz, isInterior: false };
   }
 
   const cpx = px - t.cx;
@@ -605,7 +617,13 @@ function closestPointOnTriangle3D(
   const d5 = abx * cpx + aby * cpy + abz * cpz;
   const d6 = acx * cpx + acy * cpy + acz * cpz;
   if (d6 >= 0 && d5 <= d6) {
-    return { qx: t.cx, qy: t.cy, qz: t.cz, distSq: cpx * cpx + cpy * cpy + cpz * cpz };
+    return {
+      qx: t.cx,
+      qy: t.cy,
+      qz: t.cz,
+      distSq: cpx * cpx + cpy * cpy + cpz * cpz,
+      isInterior: false,
+    };
   }
 
   const vb = d5 * d2 - d1 * d6;
@@ -617,7 +635,7 @@ function closestPointOnTriangle3D(
     const dx = px - qx;
     const dy = py - qy;
     const dz = pz - qz;
-    return { qx, qy, qz, distSq: dx * dx + dy * dy + dz * dz };
+    return { qx, qy, qz, distSq: dx * dx + dy * dy + dz * dz, isInterior: false };
   }
 
   const va = d3 * d6 - d5 * d4;
@@ -629,7 +647,7 @@ function closestPointOnTriangle3D(
     const dx = px - qx;
     const dy = py - qy;
     const dz = pz - qz;
-    return { qx, qy, qz, distSq: dx * dx + dy * dy + dz * dz };
+    return { qx, qy, qz, distSq: dx * dx + dy * dy + dz * dz, isInterior: false };
   }
 
   const denom = 1.0 / (va + vb + vc);
@@ -641,7 +659,7 @@ function closestPointOnTriangle3D(
   const dx = px - qx;
   const dy = py - qy;
   const dz = pz - qz;
-  return { qx, qy, qz, distSq: dx * dx + dy * dy + dz * dz };
+  return { qx, qy, qz, distSq: dx * dx + dy * dy + dz * dz, isInterior: true };
 }
 
 interface Transform3 {
@@ -1460,7 +1478,7 @@ export class SbspFloorSampler {
     z0: number,
     z1: number,
     t: Tri3Like,
-  ): { qx: number; qy: number; qz: number; segZ: number; distSq: number } {
+  ): { qx: number; qy: number; qz: number; segZ: number; distSq: number; isInterior: boolean } {
     // 1. Lower sphere center (z0)
     const c0 = closestPointOnTriangle3D(sx, sy, z0, t);
     let bestQx = c0.qx;
@@ -1468,9 +1486,17 @@ export class SbspFloorSampler {
     let bestQz = c0.qz;
     let bestSegZ = z0;
     let bestDistSq = c0.distSq;
+    let bestIsInterior = c0.isInterior;
 
     if (z1 <= z0) {
-      return { qx: bestQx, qy: bestQy, qz: bestQz, segZ: bestSegZ, distSq: bestDistSq };
+      return {
+        qx: bestQx,
+        qy: bestQy,
+        qz: bestQz,
+        segZ: bestSegZ,
+        distSq: bestDistSq,
+        isInterior: bestIsInterior,
+      };
     }
 
     // 2. Upper sphere center (z1)
@@ -1481,6 +1507,7 @@ export class SbspFloorSampler {
       bestQz = c1.qz;
       bestSegZ = z1;
       bestDistSq = c1.distSq;
+      bestIsInterior = c1.isInterior;
     }
 
     // 3. Cylinder band: any triangle point with z0 <= qz <= z1 has zero vertical distance,
@@ -1506,10 +1533,18 @@ export class SbspFloorSampler {
           bestQz = (z0 + z1) * 0.5;
         }
         bestSegZ = bestQz;
+        bestIsInterior = false;
       }
     }
 
-    return { qx: bestQx, qy: bestQy, qz: bestQz, segZ: bestSegZ, distSq: bestDistSq };
+    return {
+      qx: bestQx,
+      qy: bestQy,
+      qz: bestQz,
+      segZ: bestSegZ,
+      distSq: bestDistSq,
+      isInterior: bestIsInterior,
+    };
   }
 
   /**
@@ -1644,10 +1679,21 @@ export class SbspFloorSampler {
               }
 
               if (pen > bestPen) {
+                let pushNx = t.nx;
+                let pushNy = t.ny;
+                let pushNz = t.nz;
+                // Matching FUN_004ed6d0: use face normal only for interior surface hits
+                // (FUN_004ed590); for edge/vertex contacts (FUN_004ed3a0 / FUN_004ed420),
+                // push along normalize(center - closestPt).
+                if (!cp.isInterior && dist > 1e-6) {
+                  pushNx = (curX - cp.qx) / dist;
+                  pushNy = (curY - cp.qy) / dist;
+                  pushNz = (cp.segZ - cp.qz) / dist;
+                }
                 bestPen = pen;
-                bestNx = t.nx;
-                bestNy = t.ny;
-                bestNz = t.nz;
+                bestNx = pushNx;
+                bestNy = pushNy;
+                bestNz = pushNz;
                 bestIsCeiling = true;
                 bestQz = cp.qz;
               }
