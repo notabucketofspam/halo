@@ -327,7 +327,7 @@ Biped collision volume: radius `r = 0.2` (`bipd+0x42c`), height `h = 0.7 * (1 - 
 
 ### Remaining Open Work
 
-- **Exact Analytical Swept TOI:** `resolvePillCollision` now uses adaptive sub-stepping (`|sweepDisp| > 0.05`) with front/back plane-crossing checks rather than a closed-form analytical capsule-vs-triangle time-of-impact (`t ∈ [0, 1]`) solver matching `FUN_004ee4f0` at extreme velocities.
+- **Exact Analytical Swept TOI (Documented, Not Yet Implemented in `server/`):** `FUN_004ee4f0` / `FUN_004f00f0` / `0x005117b0` are now fully reversed in [02_analytical_swept_toi_and_solver.md](02_analytical_swept_toi_and_solver.md) (16 max bounces, 3 active planes, `dot(n, disp) < -0.0001f`, `0x005117b0` ledge dot `<= 0.053333335f` with `-0.033333335f` velocity nudge). `resolvePillCollision` still uses adaptive sub-stepping (`|sweepDisp| > 0.05`) rather than the closed-form analytical capsule-vs-primitive TOI solver.
 - **Empirical Step-Up Constants:** `DEFAULT_STEP_UP_HEIGHT` (`0.25`) and `DEFAULT_MAX_STEP_UP` (`0.65`) are empirical server values; exact `bipd` step-up tag offsets and stair-smoothing rules have not been confirmed from `haloce.exe`.
 - **Landing Recovery & Fall-Damage Thresholds:** Verify whether `haloceded.exe` applies any horizontal landing friction/slowdown or hard-landing velocity thresholds (`bipd` fall-damage / stun behavior) on high drops.
 - **Surface Material Friction / Slippery Surfaces:** Verify whether `sbsp` / `matg` surface material types (e.g., ice on Sidewinder, steep non-walkable slopes) modify ground acceleration, friction, or slide behavior.

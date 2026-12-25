@@ -6,12 +6,15 @@ This directory contains the consolidated physics specification and numbered diag
 
 - [HALO_CE_PHYSICS_SPEC.md](HALO_CE_PHYSICS_SPEC.md) — Clean-room reference specification for 30 Hz biped simulation tick order, `0x23` reconciliation, runtime globals and struct offsets, `matg`/`cyborg_mp` tag constants, per-tick movement/slope/jump/crouch rules, and `sbsp`/`scnr`/`scen`/`coll` collision geometry.
 
+## Completed RE Docs
+
+- [01_haloce_collision_and_scenery_mapping.md](01_haloce_collision_and_scenery_mapping.md) — `haloce.exe` ↔ `haloceded.exe` collision & scenery dispatch mapping (exact 1:1 parity).
+- [02_analytical_swept_toi_and_solver.md](02_analytical_swept_toi_and_solver.md) — Analytical swept TOI (`FUN_004ee4f0`), iterative 3D slide solver (`FUN_004f00f0`), and ledge/bevel fallback & grounded selection (`FUN_00510ff0` `0x005117b0..0x005120a8`).
+
 ## Planned Numbered Diagnostic Docs
 
 Future RE sessions and pcap/WinDbg traces should be added using the following sequence:
 
-- `01_*.md` — Tick loop & simulation timing diagnostics
-- `02_*.md` — Throttle unpacking, crouch ramp & acceleration traces
 - `03_*.md` — Slope projection, gravity & integration traces
 - `04_*.md` — Jump timer, eligibility & takeoff impulse traces
 - `05_*.md` — `sbsp` / `scen` / `coll` swept pill collision & slide response traces
