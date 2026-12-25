@@ -1354,10 +1354,10 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
         ax: -5, ay: -5, az: 0, bx: 5, by: 5, bz: 0, cx: -5, cy: 5, cz: 0,
       },
     ];
-    // Low ledge (z in [0, 0.15], below r=0.20 lower-hemisphere roll-up threshold) at x = 0.5 should NOT block grounded movement.
+    // Low ledge (z in [0, 0.05], within r*(1 - cos 45 deg) ~= 0.0586 wu roll-up threshold) at x = 0.5 should NOT block grounded movement.
     const lowLedge: WallTri[] = [
-      makeWallTri(0.5, -5, 0, 0.5, 5, 0, 0.5, 5, 0.15, -1, 0, 0)!,
-      makeWallTri(0.5, -5, 0, 0.5, 5, 0.15, 0.5, -5, 0.15, -1, 0, 0)!,
+      makeWallTri(0.5, -5, 0, 0.5, 5, 0, 0.5, 5, 0.05, -1, 0, 0)!,
+      makeWallTri(0.5, -5, 0, 0.5, 5, 0.05, 0.5, -5, 0.05, -1, 0, 0)!,
     ];
     const ledgeWorld = new WorldState(new SbspFloorSampler(flatFloor, lowLedge));
     const lp = ledgeWorld.spawnPlayer(0, "Chief", 0);
@@ -2356,11 +2356,17 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
         if (dx > 0) {
           sawDippedEdge = true;
           const gap = Math.sqrt(r * r - dx * dx);
+          const sagitta = r - gap;
           assert.ok(lp.position.z <= 2.0, `tick ${t}: expected lower-hemisphere support <= 2.0, got ${lp.position.z}`);
-          assert.ok(
-            Math.abs(lp.position.z - Math.fround(2.0 + gap - r)) < 1e-4,
-            `tick ${t}: z=${lp.position.z} expected ~${2.0 + gap - r}`,
-          );
+          if (sagitta >= GROUND_STICK_BIAS) {
+            assert.ok(
+              Math.abs(lp.position.z - Math.fround(2.0 + gap - r)) < 1e-4,
+              `tick ${t}: z=${lp.position.z} expected ~${2.0 + gap - r}`,
+            );
+          } else {
+            // Under retail FUN_004ee4f0 + DAT_0056b088 (0.0078125 wu), sagitta < 0.0078125 stays flat at z = 2.0.
+            assert.equal(lp.position.z, 2.0, `tick ${t}: expected flat z=2.0 when sagitta=${sagitta} < ${GROUND_STICK_BIAS}`);
+          }
           assert.ok(
             lp.groundNz >= Math.fround(0.70710677),
             `tick ${t}: expected grounded normal nz >= cos 45 deg, got ${lp.groundNz}`,
@@ -2516,9 +2522,10 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
       Math.abs(p.position.y - startY) < 0.05,
       `expected y back on top of boulder (~${startY}), got ${p.position.y}`,
     );
+    // On a sloped boulder face (nz ~= 0.72-0.78), the 3D capsule rests at z_ray + r*(1/nz - 1) ~= 0.48.
     assert.ok(
-      Math.abs(p.position.z - startZ) < 0.05,
-      `expected z back on top of boulder (~${startZ}), got ${p.position.z}`,
+      Math.abs(p.position.z - startZ) < 0.08,
+      `expected z back on top of boulder (~${startZ}..0.485), got ${p.position.z}`,
     );
   });
 

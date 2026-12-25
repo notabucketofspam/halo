@@ -336,13 +336,14 @@ export function testSweptSphereTri(
   } else {
     let st0 = -sd / dn;
     let st1 = -(sd - r) / dn;
-    if (dn < 0 && sd > r && sd <= r + 1e-5) {
-      st1 = 0;
-    }
     if (st0 > st1) {
       const tmp = st0;
       st0 = st1;
       st1 = tmp;
+    }
+    if (dn < 0 && sd <= r + 1e-5) {
+      st0 = 0;
+      st1 = Math.min(1, -sd / dn);
     }
     if (st0 > t0) t0 = st0;
     if (st1 < t1) t1 = st1;
