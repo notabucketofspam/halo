@@ -2052,4 +2052,81 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     assert.ok(p.position.x < expectedStartX || p.position.y < -0.05, `expected horizontal slide along rock crease, got (${p.position.x}, ${p.position.y})`);
     assert.ok(Math.hypot(p.vx, p.vy) > 0.04, `expected sustained horizontal slide speed without maxAccel starvation, got (${p.vx}, ${p.vy})`);
   });
+
+  it("crouch-jumping under tree_desert_dead[20] hits the underside with nz < 0 instead of 2D wall shoving", (t) => {
+    const mapPath = "F:\\haloce\\game\\maps\\bloodgulch.map";
+    if (!fs.existsSync(mapPath)) {
+      t.skip(`map file not found: ${mapPath}`);
+      return;
+    }
+
+    const sampler = SbspFloorSampler.fromMapFile(mapPath);
+    const world = new WorldState(sampler);
+    const p = world.spawnPlayer(0, "Chief", 0);
+    const startX = 80.719;
+    const startY = -149.980;
+    const startZ = 0.069;
+    p.position = { x: startX, y: startY, z: startZ };
+    const fl = sampler.sampleFloor(startX, startY, startZ);
+    p.floorZ = fl?.z ?? startZ;
+    p.groundNx = fl?.nx ?? 0;
+    p.groundNy = fl?.ny ?? 0;
+    p.groundNz = fl?.nz ?? 1;
+    p.crouchScale = 1.0;
+    p.airborne = false;
+    p.jumpTimer = 10;
+
+    world.applyInput(0, {
+      updateId: 1,
+      yaw: 0,
+      controlFlags: CONTROL_FLAG_CROUCH | CONTROL_FLAG_JUMP,
+      digitalThrottle: { forward: false, back: false, left: false, right: false },
+    });
+
+    let hitUnderside = false;
+    let maxTickHorizShove = 0;
+    let flatWallHits = 0;
+    for (let i = 0; i < 25; i++) {
+      const prev = { x: p.position.x, y: p.position.y, z: p.position.z };
+      const preVz = p.vz;
+      const wasAirborne = p.airborne;
+      const pillRes = sampler.resolvePillCollision(
+        prev,
+        {
+          x: p.vx,
+          y: p.vy,
+          z: Math.fround(wasAirborne ? preVz - GRAVITY_PER_TICK_SQ : preVz),
+        },
+        DEFAULT_BIPED_RADIUS,
+        CROUCH_HEIGHT,
+        wasAirborne ? 0 : undefined,
+      );
+      for (const h of pillRes.hits) {
+        if (h.nz < 0) {
+          hitUnderside = true;
+        }
+        if (Math.abs(h.nz) < 1e-4) {
+          flatWallHits += 1;
+        }
+      }
+      world.tick();
+      const tickShove = Math.hypot(p.position.x - prev.x, p.position.y - prev.y);
+      if (tickShove > maxTickHorizShove) {
+        maxTickHorizShove = tickShove;
+      }
+      if (hitUnderside && pillRes.hitCeiling) {
+        assert.ok(
+          p.vz < preVz - GRAVITY_PER_TICK_SQ,
+          `expected underside hit to clip vz (preVz=${preVz}, postVz=${p.vz})`,
+        );
+      }
+    }
+
+    assert.equal(hitUnderside, true, "expected upper hemisphere to hit tree_desert_dead[20] underside with nz < 0");
+    assert.equal(flatWallHits, 0, `expected zero flattened nz=0 wall hits, got ${flatWallHits}`);
+    assert.ok(
+      maxTickHorizShove < 0.05,
+      `expected smooth 3D deflection without large sideways shove, got maxTickHorizShove=${maxTickHorizShove.toFixed(4)}`,
+    );
+  });
 });

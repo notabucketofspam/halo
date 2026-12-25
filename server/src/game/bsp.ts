@@ -1583,7 +1583,7 @@ export class SbspFloorSampler {
           bestQz = (z0 + z1) * 0.5;
         }
         bestSegZ = bestQz;
-        bestIsInterior = false;
+        bestIsInterior = cp.distSq <= 1e-12;
       }
     }
 
@@ -1598,18 +1598,19 @@ export class SbspFloorSampler {
   }
 
   /**
-   * Unified 3D swept pill collision solver matching `haloceded.exe`
-   * `FUN_004f08f0` + `FUN_004f00f0`.
+   * Unified 3D swept capsule collision solver matching `haloceded.exe`
+   * `FUN_0050c300` / `FUN_004ed6d0` / `FUN_004f08f0` + `FUN_004f00f0`.
    *
-   * Resolves wall/non-walkable planes (`nz >= 0`, honoring `stepUpHeight`) and
-   * ALL downward-facing/ceiling/underside planes (`nz < 0`, including sloped
-   * undersides with `-0.5 < nz < 0`) together using the biped pill's lower
-   * sphere (`z + r`), cylinder, and upper sphere (`z + pillHeight - r`).
-   * Does NOT gate ceiling/underside checks on `z > prevZ`.
+   * Represents the biped strictly as the 3D capsule segment
+   * `A = (x, y, z + r)` to `B = (x, y, z + pillHeight - r)` with radius `r`
+   * (lower sphere at `z + 0.2`, upper sphere at `z + 0.5` standing / `z + 0.3`
+   * crouched) and tests BOTH `ceilingGrid` (`nz < 0`) and `wallGrid` (`nz >= 0`,
+   * `nz < cos 45 deg`) in the same deepest-penetration iteration loop.
    *
-   * Clips `sweepDisp` against the active plane set (1-plane slide, 2-plane
-   * crease projection, 3-plane stop) and returns the depenetrated position and
-   * clipped velocity/displacement.
+   * Uses the true 3D triangle face normal for interior hits and front-to-back
+   * plane crossings, and `normalize(segPt - triPt)` for edge/vertex hits.
+   * Back-facing contacts where `dot(segPt - triPt, triNormal) < 0` are ignored
+   * (except genuine front-to-back plane crossings from `prevPos`).
    */
   resolvePillCollision(
     prevPos: { x: number; y: number; z: number },
@@ -1645,9 +1646,8 @@ export class SbspFloorSampler {
     }
 
     const radiusSq = radius * radius;
-    const headOffset = Math.max(radius, pillHeight - radius);
     const footOffset = radius;
-    const wallFootOffset = Math.max(radius, stepUpHeight);
+    const headOffset = Math.max(radius, pillHeight - radius);
     let hitAny = false;
     let hitCeiling = false;
     let primaryCeilingZ = Infinity;
@@ -1664,10 +1664,8 @@ export class SbspFloorSampler {
         this.ceilQueryStamp = 1;
       }
 
-      const z0Ceil = curZ + footOffset;
+      const z0 = curZ + footOffset;
       const z1 = curZ + headOffset;
-      const z0Wall = curZ + stepUpHeight;
-      const z1Wall = curZ + pillHeight;
 
       const minCx = Math.floor((curX - radius) / WALL_GRID_CELL_SIZE);
       const maxCx = Math.floor((curX + radius) / WALL_GRID_CELL_SIZE);
@@ -1683,8 +1681,66 @@ export class SbspFloorSampler {
       let bestSource: string | undefined;
       let bestIsInterior = false;
 
-      // 1. Check ALL downward-facing / ceiling / underside triangles (nz < 0),
-      //    including sloped undersides (-0.5 < nz < 0), against the full 3D pill.
+      const testCapsuleTri = (t: Tri3Like & { source?: string }, isCeiling: boolean) => {
+        if (
+          curX + radius < t.minX ||
+          curX - radius > t.maxX ||
+          curY + radius < t.minY ||
+          curY - radius > t.maxY ||
+          z1 + radius < t.minZ ||
+          z0 - radius > t.maxZ
+        ) {
+          return;
+        }
+
+        const cp = this.closestPointVerticalSegmentToTri(curX, curY, z0, z1, t);
+        if (cp.distSq >= radiusSq) {
+          return;
+        }
+
+        const segOff = cp.segZ - curZ;
+        const prevSegZ = prevPos.z + segOff;
+        const prevSigned =
+          (prevPos.x - t.ax) * t.nx + (prevPos.y - t.ay) * t.ny + (prevSegZ - t.az) * t.nz;
+        const curSigned =
+          (curX - t.ax) * t.nx + (curY - t.ay) * t.ny + (cp.segZ - t.az) * t.nz;
+        const segToTriDot =
+          (curX - cp.qx) * t.nx + (curY - cp.qy) * t.ny + (cp.segZ - cp.qz) * t.nz;
+
+        const isFrontToBackCrossing = prevSigned >= -1e-4 && curSigned < 0;
+        // Ignore back-facing contacts (internal/far-side faces of a thin branch or rock)
+        // except genuine front-to-back plane crossings from prevPos.
+        if (!isFrontToBackCrossing && segToTriDot < 0) {
+          return;
+        }
+
+        const dist = Math.sqrt(cp.distSq);
+        const pen = isFrontToBackCrossing ? radius - curSigned : radius - dist;
+
+        if (pen > bestPen) {
+          let pushNx = t.nx;
+          let pushNy = t.ny;
+          let pushNz = t.nz;
+          // Matching FUN_004ed6d0: use true 3D triangle face normal for interior hits
+          // (and front-to-back crossings); for edge/vertex contacts, push along
+          // normalize(segPt - triPt).
+          if (!isFrontToBackCrossing && !cp.isInterior && dist > 1e-6) {
+            pushNx = (curX - cp.qx) / dist;
+            pushNy = (curY - cp.qy) / dist;
+            pushNz = (cp.segZ - cp.qz) / dist;
+          }
+          bestPen = pen;
+          bestNx = pushNx;
+          bestNy = pushNy;
+          bestNz = pushNz;
+          bestIsCeiling = isCeiling;
+          bestQz = isCeiling ? cp.qz : Infinity;
+          bestSource = t.source;
+          bestIsInterior = isFrontToBackCrossing ? true : cp.isInterior;
+        }
+      };
+
+      // 1. Query ceiling/underside triangles (nz < 0).
       if (this.ceilingTriangles.length > 0) {
         for (let cx = minCx; cx <= maxCx; cx++) {
           for (let cy = minCy; cy <= maxCy; cy++) {
@@ -1698,70 +1754,15 @@ export class SbspFloorSampler {
                 continue;
               }
               this.ceilSeenStamps[idx] = this.ceilQueryStamp;
-
-              const t = this.ceilingTriangles[idx];
-              if (
-                curX + radius < t.minX ||
-                curX - radius > t.maxX ||
-                curY + radius < t.minY ||
-                curY - radius > t.maxY ||
-                z1 + radius < t.minZ ||
-                z0Ceil - radius > t.maxZ
-              ) {
-                continue;
-              }
-
-              const cp = this.closestPointVerticalSegmentToTri(curX, curY, z0Ceil, z1, t);
-              if (cp.distSq >= radiusSq) {
-                continue;
-              }
-
-              const segOff = cp.segZ - curZ;
-              const prevSegZ = prevPos.z + segOff;
-              const prevSigned =
-                (prevPos.x - t.ax) * t.nx + (prevPos.y - t.ay) * t.ny + (prevSegZ - t.az) * t.nz;
-              const curSigned =
-                (curX - t.ax) * t.nx + (curY - t.ay) * t.ny + (cp.segZ - t.az) * t.nz;
-
-              // Only push from front/underside side (or when crossing from front to back).
-              const dist = Math.sqrt(cp.distSq);
-              let pen: number;
-              if (prevSigned >= -1e-4 && curSigned < 0) {
-                pen = radius - curSigned;
-              } else {
-                pen = radius - dist;
-              }
-
-              if (pen > bestPen) {
-                let pushNx = t.nx;
-                let pushNy = t.ny;
-                let pushNz = t.nz;
-                // Matching FUN_004ed6d0: use face normal only for interior surface hits
-                // (FUN_004ed590); for edge/vertex contacts (FUN_004ed3a0 / FUN_004ed420),
-                // push along normalize(center - closestPt).
-                if (!cp.isInterior && dist > 1e-6) {
-                  pushNx = (curX - cp.qx) / dist;
-                  pushNy = (curY - cp.qy) / dist;
-                  pushNz = (cp.segZ - cp.qz) / dist;
-                }
-                bestPen = pen;
-                bestNx = pushNx;
-                bestNy = pushNy;
-                bestNz = pushNz;
-                bestIsCeiling = true;
-                bestQz = cp.qz;
-                bestSource = t.source;
-                bestIsInterior = cp.isInterior;
-              }
+              testCapsuleTri(this.ceilingTriangles[idx], true);
             }
           }
         }
       }
 
-      // 2. Check wall / non-walkable triangles with nz >= 0 (nz < 0 triangles are
-      //    already handled in full 3D by ceilingGrid above).
-      if (this.wallTriangles.length > 0 && z1Wall > z0Wall) {
-        const midZ = (z0Wall + z1Wall) * 0.5;
+      // 2. Query wall / non-walkable triangles (nz >= 0, nz < cos 45 deg) using the exact
+      //    same 3D capsule segment test (nz < 0 triangles are already in ceilingGrid above).
+      if (this.wallTriangles.length > 0) {
         for (let cx = minCx; cx <= maxCx; cx++) {
           for (let cy = minCy; cy <= maxCy; cy++) {
             const bucket = this.wallGrid.get(packCellKey(cx, cy));
@@ -1780,92 +1781,12 @@ export class SbspFloorSampler {
                 // Handled in full 3D by ceilingGrid above.
                 continue;
               }
-              if (
-                curX + radius < t.minX ||
-                curX - radius > t.maxX ||
-                curY + radius < t.minY ||
-                curY - radius > t.maxY ||
-                z1Wall <= t.minZ ||
-                z0Wall >= t.maxZ
-              ) {
+              if (stepUpHeight > 0 && t.maxZ <= prevPos.z + stepUpHeight) {
+                // Allow grounded bipeds to step cleanly over low step risers
+                // below stepUpHeight; sampleFloor() snaps z onto the step top.
                 continue;
               }
-
-              const polyLen = clipTriToZSlab(t, z0Wall, z1Wall, this.polyOut, this.polyScratch);
-              if (polyLen === 0) {
-                continue;
-              }
-
-              const closest = closestPointOnPolyXY(this.polyOut, polyLen, curX, curY);
-              if (closest.distSq >= radiusSq) {
-                continue;
-              }
-
-              const d = Math.sqrt(closest.distSq);
-              const prevDist =
-                (prevPos.x - t.ax) * t.nx + (prevPos.y - t.ay) * t.ny + (midZ - t.az) * t.nz;
-              const curDist =
-                (curX - t.ax) * t.nx + (curY - t.ay) * t.ny + (midZ - t.az) * t.nz;
-
-              // Check whether this is a nearly vertical wall vs a sloped non-walkable face.
-              const useHorizWall = t.nz >= 0 && t.nz < 0.05 && wallFootOffset > 0;
-              let pushNx = useHorizWall ? t.hnx : t.nx;
-              let pushNy = useHorizWall ? t.hny : t.ny;
-              let pushNz = useHorizWall ? 0 : t.nz;
-              let pen: number;
-
-              let wallIsInterior = true;
-              if (prevDist >= -1e-4 && curDist < 0) {
-                pen = radius + d;
-              } else if (prevDist < -1e-4 && curDist > 0) {
-                pushNx = -pushNx;
-                pushNy = -pushNy;
-                pushNz = -pushNz;
-                pen = radius + d;
-              } else if (d > 1e-6) {
-                const dx = (curX - closest.qx) / d;
-                const dy = (curY - closest.qy) / d;
-                const align = dx * t.hnx + dy * t.hny;
-                if (align > 0.999) {
-                  // Keep plane normal.
-                } else if (align < -0.999) {
-                  pushNx = -pushNx;
-                  pushNy = -pushNy;
-                  pushNz = -pushNz;
-                } else {
-                  pushNx = dx;
-                  pushNy = dy;
-                  pushNz = 0;
-                  wallIsInterior = false;
-                }
-                pen = radius - d;
-              } else {
-                if (prevDist < -1e-4) {
-                  pushNx = -pushNx;
-                  pushNy = -pushNy;
-                  pushNz = -pushNz;
-                }
-                pen = radius;
-              }
-
-              // Normalize push normal for safe 3D clipping.
-              const pLen = Math.hypot(pushNx, pushNy, pushNz);
-              if (pLen > 1e-6) {
-                pushNx /= pLen;
-                pushNy /= pLen;
-                pushNz /= pLen;
-              }
-
-              if (pen > bestPen) {
-                bestPen = pen;
-                bestNx = pushNx;
-                bestNy = pushNy;
-                bestNz = pushNz;
-                bestIsCeiling = false;
-                bestQz = Infinity;
-                bestSource = t.source;
-                bestIsInterior = wallIsInterior;
-              }
+              testCapsuleTri(t, false);
             }
           }
         }

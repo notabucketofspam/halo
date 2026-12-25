@@ -279,11 +279,13 @@ Biped collision volume: radius `r = 0.2` (`bipd+0x42c`), height `h = 0.7 * (1 - 
 - **Floor Sampling (`sampleFloor` / `sampleFloorFootprint`):**
   - 2D barycentric point-in-triangle test selecting the highest floor triangle with `z <= refZ + maxStepUp` (`0.65`).
   - Footprint sampling evaluates the center plus 8 perimeter points at radius `0.2` (`45°` spacing), returning max `z + epsilon` (`epsilon = 0.03` by default; `0` for ledge edge support).
-- **Unified 3D Pill Resolution (`resolvePillCollision`):**
+- **Unified 3D Capsule Resolution (`resolvePillCollision`):**
   - Invoked every tick by `WorldState.stepPlayer` with start-of-tick `pillHeight`, `sweepDisp = (vx, vy, vz + local614)`, and no `z > prevZ` gating.
-  - Tests lower sphere (`z + r`), cylinder band (exact Z-slab polygon XY distance), and upper sphere (`z + pillHeight - r`) against both `ceilingGrid` (all `nz < 0` triangles in full 3D) and `wallGrid` (`nz >= 0` triangles honoring `stepUpHeight`).
-  - Matching `haloceded.exe` `FUN_004ed6d0`, uses the triangle face normal only for interior surface hits (`FUN_004ed590`), and uses `normalize(center - closestPt)` for edge/vertex contacts (`FUN_004ed3a0` / `FUN_004ed420`).
-  - Clips `sweepDisp` via `clipVelocityAgainstPlanes` matching `FUN_004f00f0`: 1-plane slide `v - (v·n)n`, 2-plane crease projection along `cross(n0, n1)`, and 3-plane complete stop `(0, 0, 0)`.
+  - Represents the biped strictly as the 3D capsule segment `A = (x, y, z + r)` to `B = (x, y, z + pillHeight - r)` with `r = 0.2` (matching `haloceded.exe` `FUN_0050c300`: lower sphere at `z + 0.2`, upper sphere at `z + 0.5` standing / `z + 0.3` crouched).
+  - Queries **both** `ceilingGrid` (`nz < 0`) and `wallGrid` (`nz >= 0`, `nz < cos 45°`) in the **same** deepest-penetration iteration loop using `closestPointVerticalSegmentToTri` against `[z + r, z + pillHeight - r]` (no 2D Z-slab cylinder test and no `nz = 0` normal flattening).
+  - Grounded calls pass `stepUpHeight = DEFAULT_STEP_UP_HEIGHT` (`0.25`) to ignore low step risers (`t.maxZ <= prevPos.z + stepUpHeight`) so `sampleFloor()` lifts the biped onto low steps cleanly; airborne calls pass `0`.
+  - Matching `haloceded.exe` `FUN_004ed6d0`, uses the true 3D triangle face normal `(nx, ny, nz)` for interior surface hits (`isInterior === true`) and front-to-back plane crossings, and uses `normalize(segPt - triPt)` for edge/vertex contacts (`isInterior === false`). Back-facing contacts where `dot(segPt - triPt, triNormal) < 0` are ignored (except genuine front-to-back crossings from `prevPos`) so internal/far-side faces of thin branches or rocks cannot pull the player inward.
+  - Clips `sweepDisp` via `clipVelocityAgainstPlanes` matching `FUN_004f00f0`: 1-plane slide `v - (v·n)n`, 2-plane crease projection along `cross(n0, n1)`, and 3-plane complete stop `(0, 0, 0)`. When staying grounded after hitting a sloped surface, `world.ts` pairs hit normals with `-n_ground` to prevent phantom upward `vz`.
 - **Standing Headroom Check (`hasStandingHeadroom`):**
   - Tests the standing pill (`[z + r, z + STANDING_HEIGHT - r]`) against all `nz < 0` triangles in `ceilingGrid` when crouched and crouch is released (`outputFlags & 4`).
 - **Legacy Direct Queries (`resolveWallCollision` / `resolveCeilingCollision`):** Retained for backward compatibility with direct callers; `resolveCeilingCollision` also benefits from `ceilingGrid` indexing all `nz < 0` triangles.

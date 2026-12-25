@@ -438,7 +438,7 @@ export class WorldState {
         sweepDisp,
         DEFAULT_BIPED_RADIUS,
         pillHeight,
-        DEFAULT_STEP_UP_HEIGHT,
+        onGroundBefore ? DEFAULT_STEP_UP_HEIGHT : 0,
       );
       lastHits = pillRes.hits;
       pillNormals = pillRes.normals;
