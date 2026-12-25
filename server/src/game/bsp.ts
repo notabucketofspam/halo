@@ -134,10 +134,13 @@ export interface PillCollisionResult {
 
 /**
  * Clips displacement/velocity `disp` against a set of contact plane normals
- * matching `haloceded.exe` `FUN_004f00f0` / `haloce.exe` `FUN_0050a0c0`:
- * - 1 plane: slide `v - (v·n)n`
- * - 2 planes: project onto crease `cross(n0, n1)`
- * - 3 planes: stop `(0, 0, 0)`
+ * matching `haloceded.exe` `FUN_004f00f0` / `haloce.exe` `FUN_0050a0c0` (`PM_SlideMove`):
+ * - If `disp` already satisfies all halfspaces (`dot(v, n_k) >= -1e-5`), return `disp`.
+ * - Try 1-plane slides `v1 = v - (v·n_i)n_i`; keep the best valid slide (largest `dot(v1, v)`).
+ * - Try 2-plane creases `v2 = dot(v, d) * d` where `d = normalize(cross(n_i, n_j))`;
+ *   keep the best valid crease (largest `dot(v2, v)`).
+ * - Only if no 1-plane slide and no 2-plane crease satisfies all planes
+ *   (a genuine 3-plane concave corner), return `(0, 0, 0)`.
  */
 export function clipVelocityAgainstPlanes(
   disp: { x: number; y: number; z: number },
@@ -146,98 +149,122 @@ export function clipVelocityAgainstPlanes(
   const vx0 = disp.x;
   const vy0 = disp.y;
   const vz0 = disp.z;
-  if (normals.length === 0) {
+  const EPS = 1e-5;
+  const numPlanes = normals.length;
+  if (numPlanes === 0) {
     return { vx: vx0, vy: vy0, vz: vz0, activePlaneCount: 0 };
   }
 
-  // Track up to 3 active constraint planes (mirroring local_74 in FUN_004f00f0).
-  const active: CeilingNormal[] = [];
-  let vx = vx0;
-  let vy = vy0;
-  let vz = vz0;
-  let creaseX = 0;
-  let creaseY = 0;
-  let creaseZ = 0;
+  // 1. Check if input velocity already satisfies all planes.
+  let allOk = true;
+  for (let k = 0; k < numPlanes; k++) {
+    const n = normals[k];
+    if (vx0 * n.nx + vy0 * n.ny + vz0 * n.nz < -EPS) {
+      allOk = false;
+      break;
+    }
+  }
+  if (allOk) {
+    return { vx: vx0, vy: vy0, vz: vz0, activePlaneCount: 0 };
+  }
 
-  for (let i = 0; i < normals.length; i++) {
-    const n = normals[i];
-    // Skip duplicate / nearly parallel planes, and treat nearly-coplanar walkable
-    // floor planes across smooth terrain seams (dot > 0.98) as a single plane so
-    // they cannot pair with each other or a wall to trigger a spurious 3-plane stop.
-    let dup = false;
-    const nWalkable = n.nz >= DEFAULT_MAX_WALKABLE_NORMAL_Z;
-    for (let j = 0; j < active.length; j++) {
-      const a = active[j];
-      const dot = a.nx * n.nx + a.ny * n.ny + a.nz * n.nz;
-      const aWalkable = a.nz >= DEFAULT_MAX_WALKABLE_NORMAL_Z;
-      if (dot > 0.999 || (aWalkable && nWalkable && dot > 0.98)) {
-        dup = true;
+  // 2. Try 1-plane slides: v1 = v - (v·n_i) * n_i (for planes with v·n_i < 0).
+  let bestScore = -Infinity;
+  let bestVx = 0;
+  let bestVy = 0;
+  let bestVz = 0;
+  let found = false;
+
+  for (let i = 0; i < numPlanes; i++) {
+    const ni = normals[i];
+    const d0 = vx0 * ni.nx + vy0 * ni.ny + vz0 * ni.nz;
+    if (d0 >= 0) {
+      continue;
+    }
+    const lenSq = ni.nx * ni.nx + ni.ny * ni.ny + ni.nz * ni.nz;
+    if (lenSq < 1e-12) {
+      continue;
+    }
+    const scale = d0 / lenSq;
+    const vx = vx0 - scale * ni.nx;
+    const vy = vy0 - scale * ni.ny;
+    const vz = vz0 - scale * ni.nz;
+
+    const score = vx * vx0 + vy * vy0 + vz * vz0;
+    if (score < 0 || score <= bestScore) {
+      continue;
+    }
+
+    let ok = true;
+    for (let k = 0; k < numPlanes; k++) {
+      if (k === i) continue;
+      const nk = normals[k];
+      if (vx * nk.nx + vy * nk.ny + vz * nk.nz < -EPS) {
+        ok = false;
         break;
       }
     }
-    if (dup) {
-      continue;
+    if (ok) {
+      bestScore = score;
+      bestVx = vx;
+      bestVy = vy;
+      bestVz = vz;
+      found = true;
     }
+  }
+  if (found) {
+    return { vx: bestVx, vy: bestVy, vz: bestVz, activePlaneCount: 1 };
+  }
 
-    // Check if current clipped velocity still moves into this plane.
-    const curDot = vx * n.nx + vy * n.ny + vz * n.nz;
-    if (curDot >= -1e-4) {
-      continue;
-    }
-
-    if (active.length === 0) {
-      // 1-plane slide: v = v0 - (v0·n) * n
-      const d0 = vx0 * n.nx + vy0 * n.ny + vz0 * n.nz;
-      vx = vx0 - d0 * n.nx;
-      vy = vy0 - d0 * n.ny;
-      vz = vz0 - d0 * n.nz;
-      active.push(n);
-    } else if (active.length === 1) {
-      // Check slide along new plane against previous plane.
-      const d0 = vx0 * n.nx + vy0 * n.ny + vz0 * n.nz;
-      const sx = vx0 - d0 * n.nx;
-      const sy = vy0 - d0 * n.ny;
-      const sz = vz0 - d0 * n.nz;
-      const p0 = active[0];
-      if (sx * p0.nx + sy * p0.ny + sz * p0.nz < -1e-4) {
-        // 2-plane crease: project v0 onto cross(n, p0)
-        const cx = n.ny * p0.nz - n.nz * p0.ny;
-        const cy = n.nz * p0.nx - n.nx * p0.nz;
-        const cz = n.nx * p0.ny - n.ny * p0.nx;
-        const cLenSq = cx * cx + cy * cy + cz * cz;
-        if (cLenSq > 1e-8) {
-          const t = (vx0 * cx + vy0 * cy + vz0 * cz) / cLenSq;
-          vx = cx * t;
-          vy = cy * t;
-          vz = cz * t;
-          creaseX = cx;
-          creaseY = cy;
-          creaseZ = cz;
-          active.push(n);
-        } else {
-          vx = sx;
-          vy = sy;
-          vz = sz;
-          active[0] = n;
-        }
-      } else {
-        vx = sx;
-        vy = sy;
-        vz = sz;
-        active[0] = n;
+  // 3. Try 2-plane creases: d = normalize(cross(n_i, n_j)), v2 = dot(v, d) * d.
+  for (let i = 0; i < numPlanes; i++) {
+    const ni = normals[i];
+    for (let j = i + 1; j < numPlanes; j++) {
+      const nj = normals[j];
+      const cx = ni.ny * nj.nz - ni.nz * nj.ny;
+      const cy = ni.nz * nj.nx - ni.nx * nj.nz;
+      const cz = ni.nx * nj.ny - ni.ny * nj.nx;
+      const cLen = Math.hypot(cx, cy, cz);
+      if (cLen < 1e-6) {
+        continue;
       }
-    } else {
-      // 2 active planes: check if new plane blocks motion along the crease line.
-      const cDot = creaseX * n.nx + creaseY * n.ny + creaseZ * n.nz;
-      if (Math.abs(cDot) > 1e-5) {
-        // 3-plane stop: complete halt.
-        active.push(n);
-        return { vx: 0, vy: 0, vz: 0, activePlaneCount: 3 };
+      const dx = cx / cLen;
+      const dy = cy / cLen;
+      const dz = cz / cLen;
+      const proj = vx0 * dx + vy0 * dy + vz0 * dz;
+      const vx = proj * dx;
+      const vy = proj * dy;
+      const vz = proj * dz;
+
+      const score = vx * vx0 + vy * vy0 + vz * vz0;
+      if (score < 0 || score <= bestScore) {
+        continue;
+      }
+
+      let ok = true;
+      for (let k = 0; k < numPlanes; k++) {
+        if (k === i || k === j) continue;
+        const nk = normals[k];
+        if (vx * nk.nx + vy * nk.ny + vz * nk.nz < -EPS) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) {
+        bestScore = score;
+        bestVx = vx;
+        bestVy = vy;
+        bestVz = vz;
+        found = true;
       }
     }
   }
+  if (found) {
+    return { vx: bestVx, vy: bestVy, vz: bestVz, activePlaneCount: 2 };
+  }
 
-  return { vx, vy, vz, activePlaneCount: active.length };
+  // 4. Genuine 3-plane concave corner: complete halt.
+  return { vx: 0, vy: 0, vz: 0, activePlaneCount: 3 };
 }
 
 export function makeCeilingTri(

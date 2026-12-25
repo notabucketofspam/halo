@@ -3050,4 +3050,41 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     assert.equal(r3.vy, 0);
     assert.equal(r3.vz, 0);
   });
+
+  it("slides smoothly across a convex rock facet seam with 3 contact planes (tick=1978)", () => {
+    const v = { x: -0.0423, y: -0.0567, z: -0.014 };
+    const floor = { nx: -0.28, ny: -0.03, nz: 0.96 };
+    const facet1 = { nx: 0.75, ny: -0.62, nz: 0.23 };
+    const facet2 = { nx: 0.78, ny: -0.55, nz: 0.29 };
+    const planes = [floor, facet1, facet2];
+
+    const res = clipVelocityAgainstPlanes(v, planes);
+    assert.ok(
+      res.activePlaneCount < 3,
+      `expected convex rock seam to slide (activePlaneCount < 3), got ${res.activePlaneCount}`,
+    );
+    const speed = Math.hypot(res.vx, res.vy, res.vz);
+    assert.ok(speed > 0.05, `expected smooth forward slide speed > 0.05, got ${speed}`);
+    assert.ok(res.vx * v.x + res.vy * v.y + res.vz * v.z >= 0, "clipped velocity must follow input direction");
+    for (const p of planes) {
+      assert.ok(
+        res.vx * p.nx + res.vy * p.ny + res.vz * p.nz >= -1e-5,
+        `clipped velocity violates plane (${p.nx}, ${p.ny}, ${p.nz})`,
+      );
+    }
+  });
+
+  it("returns (0, 0, 0) for a genuine concave 3-plane corner", () => {
+    const v = { x: -0.05, y: -0.05, z: -0.05 };
+    const planes = [
+      { nx: 1, ny: 0, nz: 0 },
+      { nx: 0, ny: 1, nz: 0 },
+      { nx: 0, ny: 0, nz: 1 },
+    ];
+    const res = clipVelocityAgainstPlanes(v, planes);
+    assert.equal(res.activePlaneCount, 3);
+    assert.equal(res.vx, 0);
+    assert.equal(res.vy, 0);
+    assert.equal(res.vz, 0);
+  });
 });
