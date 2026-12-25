@@ -172,6 +172,8 @@ export class WorldState {
       const fwd = (p.digitalThrottle.forward ? 1 : 0) - (p.digitalThrottle.back ? 1 : 0);
       const strafe = (p.digitalThrottle.left ? 1 : 0) - (p.digitalThrottle.right ? 1 : 0);
 
+      let nextX = p.position.x;
+      let nextY = p.position.y;
       if (fwd !== 0 || strafe !== 0) {
         const cosY = Math.cos(p.yaw);
         const sinY = Math.sin(p.yaw);
@@ -187,20 +189,33 @@ export class WorldState {
           if ((p.controlFlags & CONTROL_FLAG_CROUCH) !== 0) {
             speed *= CROUCH_SPEED_MULT;
           }
-          p.position.x += (dx / len) * speed;
-          p.position.y += (dy / len) * speed;
+          nextX += (dx / len) * speed;
+          nextY += (dy / len) * speed;
         }
       }
 
       if (this.floorSampler) {
-        const sampledZ = this.floorSampler.sampleFloorZ(
-          p.position.x,
-          p.position.y,
-          p.position.z,
-        );
-        if (sampledZ !== null) {
-          p.floorZ = sampledZ;
+        const sample = this.floorSampler.sampleFloorFootprint(nextX, nextY, p.position.z);
+        if (sample && !sample.walkable && sample.z > p.position.z + 0.05) {
+          // Steep slope / wall: block horizontal movement into it.
+          const currentSample = this.floorSampler.sampleFloorFootprint(
+            p.position.x,
+            p.position.y,
+            p.position.z,
+          );
+          if (currentSample) {
+            p.floorZ = currentSample.z;
+          }
+        } else {
+          p.position.x = nextX;
+          p.position.y = nextY;
+          if (sample) {
+            p.floorZ = sample.z;
+          }
         }
+      } else {
+        p.position.x = nextX;
+        p.position.y = nextY;
       }
 
       const jumpPressed = (p.controlFlags & CONTROL_FLAG_JUMP) !== 0;

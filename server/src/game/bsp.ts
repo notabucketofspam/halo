@@ -16,6 +16,7 @@ interface FloorTri {
   maxX: number;
   minY: number;
   maxY: number;
+  nz: number;
   ax: number;
   ay: number;
   az: number;
@@ -27,7 +28,23 @@ interface FloorTri {
   cz: number;
 }
 
+export interface FloorSample {
+  z: number;
+  nz: number;
+  walkable: boolean;
+}
+
+export interface FootprintSampleOptions {
+  maxStepUp?: number;
+  radius?: number;
+  epsilon?: number;
+  minWalkableNormalZ?: number;
+}
+
 const DEFAULT_MIN_NORMAL_Z = 0.25;
+export const DEFAULT_MAX_WALKABLE_NORMAL_Z = 0.707; // ~45 deg max walkable slope
+export const DEFAULT_BIPED_RADIUS = 0.25; // cyborg_mp.bipd collision radius
+export const DEFAULT_GROUND_EPSILON = 0.03; // prevent 0x23 from embedding foot cylinder
 const DEFAULT_MAX_STEP_UP = 0.65; // Halo CE biped step-up height margin
 
 export class SbspFloorSampler {
@@ -42,18 +59,19 @@ export class SbspFloorSampler {
   }
 
   /**
-   * Samples the floor Z height at `(x, y)` using `refZ` as the player's current
-   * vertical reference so multi-level geometry (e.g. inside Red Base at z≈1.7
-   * above terrain at z≈-0.3, or under a base roof) resolves to the right surface.
+   * Samples the floor Z height and surface normal Z at a single point `(x, y)`
+   * using `refZ` as the player's current vertical reference.
    */
-  sampleFloorZ(
+  sampleFloor(
     x: number,
     y: number,
     refZ: number,
     maxStepUp = DEFAULT_MAX_STEP_UP,
-  ): number | null {
+    minWalkableNormalZ = DEFAULT_MAX_WALKABLE_NORMAL_Z,
+  ): FloorSample | null {
     const ceilingZ = refZ + maxStepUp;
     let bestZ = -Infinity;
+    let bestNz = 0;
 
     for (let i = 0; i < this.triangles.length; i++) {
       const t = this.triangles[i];
@@ -85,11 +103,73 @@ export class SbspFloorSampler {
         const z = w * t.az + v * t.bz + u * t.cz;
         if (z <= ceilingZ && z > bestZ) {
           bestZ = z;
+          bestNz = t.nz;
         }
       }
     }
 
-    return bestZ === -Infinity ? null : bestZ;
+    if (bestZ === -Infinity) {
+      return null;
+    }
+    return { z: bestZ, nz: bestNz, walkable: bestNz >= minWalkableNormalZ };
+  }
+
+  /**
+   * Samples the floor Z height at `(x, y)` using `refZ` as the player's current
+   * vertical reference so multi-level geometry (e.g. inside Red Base at z≈1.7
+   * above terrain at z≈-0.3, or under a base roof) resolves to the right surface.
+   */
+  sampleFloorZ(
+    x: number,
+    y: number,
+    refZ: number,
+    maxStepUp = DEFAULT_MAX_STEP_UP,
+  ): number | null {
+    const hit = this.sampleFloor(x, y, refZ, maxStepUp);
+    return hit ? hit.z : null;
+  }
+
+  /**
+   * Samples the max ground Z across the center `(x, y)` plus 8 perimeter points
+   * at `radius` (default `cyborg_mp.bipd` radius `0.25`), adding a small clearance
+   * `epsilon` (default `+0.03`) so `0x23` never embeds the biped's foot cylinder
+   * beneath a sloped triangle.
+   */
+  sampleFloorFootprint(
+    x: number,
+    y: number,
+    refZ: number,
+    opts: FootprintSampleOptions = {},
+  ): FloorSample | null {
+    const maxStepUp = opts.maxStepUp ?? DEFAULT_MAX_STEP_UP;
+    const radius = opts.radius ?? DEFAULT_BIPED_RADIUS;
+    const epsilon = opts.epsilon ?? DEFAULT_GROUND_EPSILON;
+    const minWalkableNormalZ = opts.minWalkableNormalZ ?? DEFAULT_MAX_WALKABLE_NORMAL_Z;
+
+    const offsets: Array<[number, number]> = [[0, 0]];
+    if (radius > 0) {
+      for (let i = 0; i < 8; i++) {
+        const angle = (i * Math.PI) / 4;
+        offsets.push([Math.cos(angle) * radius, Math.sin(angle) * radius]);
+      }
+    }
+
+    let best: FloorSample | null = null;
+    for (const [ox, oy] of offsets) {
+      const hit = this.sampleFloor(x + ox, y + oy, refZ, maxStepUp, minWalkableNormalZ);
+      if (hit && (!best || hit.z > best.z)) {
+        best = hit;
+      }
+    }
+
+    if (!best) {
+      return null;
+    }
+    return {
+      z: best.z + epsilon,
+      nz: best.nz,
+      walkable: best.walkable,
+    };
   }
 
   /**
@@ -211,6 +291,7 @@ export class SbspFloorSampler {
           maxX: Math.max(ax, bx, cx) + 1e-4,
           minY: Math.min(ay, by, cy) - 1e-4,
           maxY: Math.max(ay, by, cy) + 1e-4,
+          nz,
           ax,
           ay,
           az,

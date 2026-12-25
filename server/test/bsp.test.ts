@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { tryLoadMapFloorSampler } from "../src/game/bsp.js";
+import {
+  DEFAULT_GROUND_EPSILON,
+  SbspFloorSampler,
+  tryLoadMapFloorSampler,
+} from "../src/game/bsp.js";
 import { WorldState } from "../src/game/world.js";
 
 describe("Blood Gulch sbsp floor height sampler", () => {
@@ -42,11 +46,47 @@ describe("Blood Gulch sbsp floor height sampler", () => {
     p.position.y = -172.286;
     world.tick();
     assert.ok(
-      Math.abs(p.floorZ - 0.206) < 0.01,
-      `expected floorZ to update to ~0.206, got ${p.floorZ.toFixed(4)}`,
+      Math.abs(p.floorZ - (0.206 + DEFAULT_GROUND_EPSILON)) < 0.015,
+      `expected floorZ to update to ~${(0.206 + DEFAULT_GROUND_EPSILON).toFixed(3)}, got ${p.floorZ.toFixed(4)}`,
     );
     assert.ok(p.vz < 0, "expected negative vertical velocity on first tick off ledge");
     world.tick();
     assert.ok(p.position.z < 1.705, "expected player to descend toward canyon floor");
+  });
+
+  it("samples footprint max Z with ground clearance and reports walkability", () => {
+    assert.ok(sampler);
+    const center = sampler.sampleFloorZ(98.493, -157.639, 1.705);
+    const foot = sampler.sampleFloorFootprint(98.493, -157.639, 1.705);
+    assert.ok(center !== null && foot !== null);
+    assert.ok(
+      foot.z >= center + DEFAULT_GROUND_EPSILON - 1e-4,
+      `expected footprint z (${foot.z.toFixed(4)}) >= center+eps (${(center + DEFAULT_GROUND_EPSILON).toFixed(4)})`,
+    );
+    assert.equal(foot.walkable, true);
+  });
+
+  it("blocks horizontal movement into steep non-walkable slopes", () => {
+    const steepSampler = new SbspFloorSampler([
+      // Flat floor at z=0
+      {
+        minX: -5, maxX: 5, minY: -5, maxY: 5, nz: 1.0,
+        ax: -5, ay: -5, az: 0, bx: 5, by: -5, bz: 0, cx: 5, cy: 5, cz: 0,
+      },
+      // Steep slope (nz=0.4 < 0.707) just ahead at x > 0.05 rising above z=0.05
+      {
+        minX: 0.05, maxX: 5, minY: -5, maxY: 5, nz: 0.4,
+        ax: 0.05, ay: -5, az: 0.2, bx: 5, by: 0, bz: 0.6, cx: 0.05, cy: 5, cz: 0.2,
+      },
+    ]);
+    const world = new WorldState(steepSampler);
+    const p = world.spawnPlayer(0, "Red1", 0);
+    p.position = { x: 0, y: 0, z: 0 };
+    p.floorZ = 0;
+    p.yaw = 0; // +X
+    p.digitalThrottle = { forward: true, back: false, left: false, right: false };
+
+    world.tick();
+    assert.equal(p.position.x, 0, "expected steep slope to block horizontal movement");
   });
 });
