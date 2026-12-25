@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import dgram from "node:dgram";
+import { tryLoadMapFloorSampler } from "./game/bsp.js";
 import { resolveMapChecksum, xorMapChecksum } from "./game/checksum.js";
 import {
   REJECT_REASON_BAD_HASH,
@@ -170,7 +171,15 @@ let protocolParamsCounter = 0;
 const slots: (ClientSlot | null)[] = Array.from({ length: MAX_SLOTS }, () => null);
 const peers = new Map<string, Gt2PeerSession>();
 const pendingChallenges = new Map<string, Buffer>();
-const world = new WorldState();
+const floorSampler = tryLoadMapFloorSampler(serverInfo.mapname);
+if (floorSampler) {
+  console.log(
+    `[BSP] Loaded ${serverInfo.mapname} floor sampler (${floorSampler.triangleCount} walkable triangles)`,
+  );
+} else {
+  console.log(`[BSP] No floor sampler found for ${serverInfo.mapname}; using flat spawn floorZ`);
+}
+const world = new WorldState(floorSampler);
 
 const socket = dgram.createSocket("udp4");
 

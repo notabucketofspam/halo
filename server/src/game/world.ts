@@ -4,6 +4,7 @@
  */
 
 import { CONTROL_FLAG_CROUCH, CONTROL_FLAG_JUMP, type DigitalThrottle, type Vec3 } from "../net/codecs.js";
+import type { SbspFloorSampler } from "./bsp.js";
 import type { DecodedClientInput0d } from "./messages.js";
 
 export const WALK_SPEED_PER_TICK = 0.075; // 2.25 world units/s at 30 Hz
@@ -65,6 +66,11 @@ export class WorldState {
   private nextObjectIndex = 1;
   private readonly slayerScoresA = new Array<number>(16).fill(0);
   private readonly slayerScoresB = new Array<number>(16).fill(0);
+  private readonly floorSampler: SbspFloorSampler | null;
+
+  constructor(floorSampler: SbspFloorSampler | null = null) {
+    this.floorSampler = floorSampler;
+  }
 
   allocateObjectIndex(): number {
     for (let attempt = 0; attempt < MAX_OBJECT_INDEX; attempt++) {
@@ -186,6 +192,17 @@ export class WorldState {
         }
       }
 
+      if (this.floorSampler) {
+        const sampledZ = this.floorSampler.sampleFloorZ(
+          p.position.x,
+          p.position.y,
+          p.position.z,
+        );
+        if (sampledZ !== null) {
+          p.floorZ = sampledZ;
+        }
+      }
+
       const jumpPressed = (p.controlFlags & CONTROL_FLAG_JUMP) !== 0;
       const onGround = p.position.z <= p.floorZ && p.vz <= 0;
       if (jumpPressed && !p.wasJumpPressed && onGround) {
@@ -200,6 +217,8 @@ export class WorldState {
           p.position.z = p.floorZ;
           p.vz = 0;
         }
+      } else {
+        p.position.z = p.floorZ;
       }
 
       p.localSeq = (p.localSeq + 1) & 0x1f;
