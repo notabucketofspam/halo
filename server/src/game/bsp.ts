@@ -28,6 +28,7 @@ interface FloorTri {
   cx: number;
   cy: number;
   cz: number;
+  source?: string;
 }
 
 export interface FloorSample {
@@ -36,6 +37,7 @@ export interface FloorSample {
   ny: number;
   nz: number;
   walkable: boolean;
+  source?: string;
 }
 
 export interface WallTri {
@@ -59,6 +61,7 @@ export interface WallTri {
   cx: number;
   cy: number;
   cz: number;
+  source?: string;
 }
 
 export interface WallNormal {
@@ -85,12 +88,21 @@ export interface CeilingTri {
   cx: number;
   cy: number;
   cz: number;
+  source?: string;
 }
 
 export interface CeilingNormal {
   nx: number;
   ny: number;
   nz: number;
+}
+
+export interface PillHit {
+  nx: number;
+  ny: number;
+  nz: number;
+  source?: string;
+  isInterior: boolean;
 }
 
 export interface CeilingCollisionResult {
@@ -116,6 +128,7 @@ export interface PillCollisionResult {
   hitCeiling: boolean;
   ceilingZ: number;
   normals: CeilingNormal[];
+  hits: PillHit[];
   activePlaneCount: number;
 }
 
@@ -235,6 +248,7 @@ export function makeCeilingTri(
   nx: number,
   ny: number,
   nz: number,
+  source?: string,
 ): CeilingTri | null {
   const nLen = Math.hypot(nx, ny, nz);
   if (nLen > 1e-6) {
@@ -264,6 +278,7 @@ export function makeCeilingTri(
     cx,
     cy,
     cz,
+    source,
   };
 }
 
@@ -288,6 +303,7 @@ export function makeWallTri(
   nx: number,
   ny: number,
   nz: number,
+  source?: string,
 ): WallTri | null {
   const nLen = Math.hypot(nx, ny, nz);
   if (nLen > 1e-6) {
@@ -320,6 +336,7 @@ export function makeWallTri(
     cx,
     cy,
     cz,
+    source,
   };
 }
 
@@ -784,6 +801,20 @@ function readTagId(buf: Buffer, offset: number): string {
   );
 }
 
+function readTagShortName(buf: Buffer, off: number): string {
+  if (off < 0 || off >= buf.length) {
+    return "unknown";
+  }
+  const maxEnd = Math.min(buf.length, off + 256);
+  let end = off;
+  while (end < maxEnd && buf[end] !== 0) {
+    end++;
+  }
+  const full = buf.toString("ascii", off, end);
+  const slash = Math.max(full.lastIndexOf("\\"), full.lastIndexOf("/"));
+  return slash >= 0 ? full.slice(slash + 1) : full;
+}
+
 /**
  * Parses a Halo CE `collision_bsp` block (8 reflexives × 12 bytes) and appends
  * classified floor/wall triangles to the output arrays.
@@ -797,6 +828,7 @@ function extractCollisionBsp(
   wallTriangles: WallTri[],
   ceilingTriangles: CeilingTri[],
   transform?: Transform3,
+  source?: string,
 ): void {
   const pOff = ptrToOff(buf.readUInt32LE(collOff + 1 * 12 + 4));
   const sCount = buf.readUInt32LE(collOff + 5 * 12);
@@ -929,16 +961,17 @@ function extractCollisionBsp(
           cx,
           cy,
           cz,
+          source,
         });
       }
       if (isWallCandidate) {
-        const wt = makeWallTri(ax, ay, az, bx, by, bz, cx, cy, cz, nx, ny, nz);
+        const wt = makeWallTri(ax, ay, az, bx, by, bz, cx, cy, cz, nx, ny, nz, source);
         if (wt) {
           wallTriangles.push(wt);
         }
       }
       if (isCeilingCandidate) {
-        const ct = makeCeilingTri(ax, ay, az, bx, by, bz, cx, cy, cz, nx, ny, nz);
+        const ct = makeCeilingTri(ax, ay, az, bx, by, bz, cx, cy, cz, nx, ny, nz, source);
         if (ct) {
           ceilingTriangles.push(ct);
         }
@@ -1098,7 +1131,14 @@ export class SbspFloorSampler {
       return null;
     }
     const { nx, ny, nz } = computeUpwardUnitNormal(bestTri);
-    return { z: bestZ, nx, ny, nz, walkable: bestTri.nz >= minWalkableNormalZ };
+    return {
+      z: bestZ,
+      nx,
+      ny,
+      nz,
+      walkable: bestTri.nz >= minWalkableNormalZ,
+      source: bestTri.source,
+    };
   }
 
   /**
@@ -1158,6 +1198,7 @@ export class SbspFloorSampler {
       ny: best.ny,
       nz: best.nz,
       walkable: best.walkable,
+      source: best.source,
     };
   }
 
@@ -1442,7 +1483,11 @@ export class SbspFloorSampler {
       curX += bestNx * bestPen;
       curY += bestNy * bestPen;
       curZ += bestNz * bestPen;
-      normals.push({ nx: bestNx, ny: bestNy, nz: bestNz });
+      normals.push({
+        nx: bestNx,
+        ny: bestNy,
+        nz: bestNz,
+      });
     }
 
     if (!hitAny) {
@@ -1577,6 +1622,7 @@ export class SbspFloorSampler {
     let curY = prevPos.y + sweepDisp.y;
     let curZ = prevPos.z + sweepDisp.z;
     const normals: CeilingNormal[] = [];
+    const hits: PillHit[] = [];
 
     if (
       (this.wallTriangles.length === 0 && this.ceilingTriangles.length === 0) ||
@@ -1593,6 +1639,7 @@ export class SbspFloorSampler {
         hitCeiling: false,
         ceilingZ: Infinity,
         normals,
+        hits,
         activePlaneCount: 0,
       };
     }
@@ -1633,6 +1680,8 @@ export class SbspFloorSampler {
       let bestNz = 0;
       let bestIsCeiling = false;
       let bestQz = Infinity;
+      let bestSource: string | undefined;
+      let bestIsInterior = false;
 
       // 1. Check ALL downward-facing / ceiling / underside triangles (nz < 0),
       //    including sloped undersides (-0.5 < nz < 0), against the full 3D pill.
@@ -1701,6 +1750,8 @@ export class SbspFloorSampler {
                 bestNz = pushNz;
                 bestIsCeiling = true;
                 bestQz = cp.qz;
+                bestSource = t.source;
+                bestIsInterior = cp.isInterior;
               }
             }
           }
@@ -1763,6 +1814,7 @@ export class SbspFloorSampler {
               let pushNz = useHorizWall ? 0 : t.nz;
               let pen: number;
 
+              let wallIsInterior = true;
               if (prevDist >= -1e-4 && curDist < 0) {
                 pen = radius + d;
               } else if (prevDist < -1e-4 && curDist > 0) {
@@ -1784,6 +1836,7 @@ export class SbspFloorSampler {
                   pushNx = dx;
                   pushNy = dy;
                   pushNz = 0;
+                  wallIsInterior = false;
                 }
                 pen = radius - d;
               } else {
@@ -1810,6 +1863,8 @@ export class SbspFloorSampler {
                 bestNz = pushNz;
                 bestIsCeiling = false;
                 bestQz = Infinity;
+                bestSource = t.source;
+                bestIsInterior = wallIsInterior;
               }
             }
           }
@@ -1829,6 +1884,13 @@ export class SbspFloorSampler {
       curY += bestNy * bestPen;
       curZ += bestNz * bestPen;
       normals.push({ nx: bestNx, ny: bestNy, nz: bestNz });
+      hits.push({
+        nx: bestNx,
+        ny: bestNy,
+        nz: bestNz,
+        source: bestSource,
+        isInterior: bestIsInterior,
+      });
     }
 
     if (!hitAny) {
@@ -1843,6 +1905,7 @@ export class SbspFloorSampler {
         hitCeiling: false,
         ceilingZ: Infinity,
         normals,
+        hits,
         activePlaneCount: 0,
       };
     }
@@ -1859,6 +1922,7 @@ export class SbspFloorSampler {
       hitCeiling,
       ceilingZ: primaryCeilingZ,
       normals,
+      hits,
       activePlaneCount: clipped.activePlaneCount,
     };
   }
@@ -1980,12 +2044,15 @@ export class SbspFloorSampler {
       triangles,
       wallTriangles,
       ceilingTriangles,
+      undefined,
+      "sbsp",
     );
 
     const sbspFloorTris = triangles.length;
     const sbspWallTris = wallTriangles.length;
     const sbspCeilingTris = ceilingTriangles.length;
     let sceneryPlacements = 0;
+    const debugColl = process.env.DEBUG_COLLISION === "1";
 
     // Parse `scnr` scenery placements (0x210, stride 0x48) and palette (0x21C, stride 0x30)
     // and insert transformed `coll` (`model_collision_geometry`) BSPs into the same grids.
@@ -2001,6 +2068,7 @@ export class SbspFloorSampler {
 
         // Pre-resolve each palette entry's `coll` tag metadata offset and `mod2` default node transforms.
         const palCollOffs: Array<number | null> = new Array(palCount).fill(null);
+        const palShortNames: Array<string> = new Array(palCount).fill("unknown");
         const palNodeXforms: Array<Transform3[] | null> = new Array(palCount).fill(null);
         for (let i = 0; i < palCount; i++) {
           const eo = palOff + i * 0x30;
@@ -2016,6 +2084,7 @@ export class SbspFloorSampler {
             continue;
           }
           const scenTagEntry = indexOffset + 0x28 + scenIdx * 0x20;
+          palShortNames[i] = readTagShortName(buf, tagPtrToOff(buf.readUInt32LE(scenTagEntry + 0x10)));
           const scenMetaOff = tagPtrToOff(buf.readUInt32LE(scenTagEntry + 0x14));
           if (scenMetaOff + 0x80 > buf.length) {
             continue;
@@ -2084,6 +2153,11 @@ export class SbspFloorSampler {
           }
         }
 
+        let skippedNotPlaced = 0;
+        let skippedMissingColl = 0;
+        let skippedEmptyColl = 0;
+        const loadedSceneryLogs: string[] = [];
+
         for (let i = 0; i < spCount; i++) {
           const po = spOff + i * 0x48;
           if (po + 0x20 > buf.length) {
@@ -2092,10 +2166,12 @@ export class SbspFloorSampler {
           const typeIdx = buf.readInt16LE(po + 0x00);
           const notPlacedFlags = buf.readUInt16LE(po + 0x04);
           if ((notPlacedFlags & 1) !== 0 || typeIdx < 0 || typeIdx >= palCount) {
+            skippedNotPlaced++;
             continue;
           }
           const collMetaOff = palCollOffs[typeIdx];
           if (collMetaOff === null) {
+            skippedMissingColl++;
             continue;
           }
 
@@ -2112,9 +2188,14 @@ export class SbspFloorSampler {
           const nodeCount = buf.readUInt32LE(collMetaOff + 0x28c);
           const nodePtr = buf.readUInt32LE(collMetaOff + 0x290);
           if (nodeCount === 0 || nodePtr === 0) {
+            skippedEmptyColl++;
             continue;
           }
           const nodeOff = tagPtrToOff(nodePtr);
+          const source = `scen:${palShortNames[typeIdx]}[${i}]`;
+          const beforeF = triangles.length;
+          const beforeW = wallTriangles.length;
+          const beforeC = ceilingTriangles.length;
           let loadedAnyBsp = false;
           for (let n = 0; n < nodeCount; n++) {
             const no = nodeOff + n * 0x40;
@@ -2146,11 +2227,31 @@ export class SbspFloorSampler {
               wallTriangles,
               ceilingTriangles,
               finalXform,
+              source,
             );
             loadedAnyBsp = true;
           }
           if (loadedAnyBsp) {
             sceneryPlacements++;
+            if (debugColl) {
+              const df = triangles.length - beforeF;
+              const dw = wallTriangles.length - beforeW;
+              const dc = ceilingTriangles.length - beforeC;
+              loadedSceneryLogs.push(
+                `  ${source} pos=(${tx.toFixed(2)},${ty.toFixed(2)},${tz.toFixed(2)}) ypr=(${yaw.toFixed(2)},${pitch.toFixed(2)},${roll.toFixed(2)}) f=${df} w=${dw} c=${dc}`,
+              );
+            }
+          } else {
+            skippedEmptyColl++;
+          }
+        }
+
+        if (debugColl) {
+          console.log(
+            `[COLL-LOAD] sbsp=(f=${sbspFloorTris},w=${sbspWallTris},c=${sbspCeilingTris}) scnr_placements=${spCount} loaded=${sceneryPlacements} skipped_flags=${skippedNotPlaced} skipped_no_coll=${skippedMissingColl} skipped_empty_coll=${skippedEmptyColl}`,
+          );
+          for (const line of loadedSceneryLogs) {
+            console.log(line);
           }
         }
       }

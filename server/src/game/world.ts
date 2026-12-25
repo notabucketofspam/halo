@@ -4,7 +4,13 @@
  */
 
 import { CONTROL_FLAG_CROUCH, CONTROL_FLAG_JUMP, type DigitalThrottle, type Vec3 } from "../net/codecs.js";
-import { DEFAULT_BIPED_RADIUS, DEFAULT_STEP_UP_HEIGHT, type SbspFloorSampler } from "./bsp.js";
+import {
+  DEFAULT_BIPED_RADIUS,
+  DEFAULT_STEP_UP_HEIGHT,
+  type FloorSample,
+  type PillHit,
+  type SbspFloorSampler,
+} from "./bsp.js";
 import type { DecodedClientInput0d } from "./messages.js";
 
 // Exact `matg` player_information (`globals\globals`, reflexive +0x170 -> +0x174)
@@ -420,6 +426,9 @@ export class WorldState {
       z: Math.fround(p.vz + local614),
     };
 
+    let lastHits: PillHit[] = [];
+    let lastFloorSample: FloorSample | null = null;
+
     if (this.floorSampler) {
       const pillRes = this.floorSampler.resolvePillCollision(
         prevPos,
@@ -428,6 +437,7 @@ export class WorldState {
         pillHeight,
         DEFAULT_STEP_UP_HEIGHT,
       );
+      lastHits = pillRes.hits;
       const nextX = Math.fround(pillRes.x);
       const nextY = Math.fround(pillRes.y);
       const nextZ = Math.fround(pillRes.z);
@@ -470,6 +480,7 @@ export class WorldState {
             p.groundNz = currentSample.nz;
           }
         }
+        lastFloorSample = currentSample ?? sample;
       } else {
         p.position.x = nextX;
         p.position.y = nextY;
@@ -497,6 +508,7 @@ export class WorldState {
             p.groundNz = sample.nz;
           }
         }
+        lastFloorSample = sample;
       }
     } else {
       p.position.x = Math.fround(prevPos.x + sweepDisp.x);
@@ -583,6 +595,24 @@ export class WorldState {
 
     p.inputTickCounter += 1;
     p.remoteSeq = (p.remoteSeq + 1) & 0x0f;
+
+    if (process.env.DEBUG_COLLISION === "1") {
+      const floorSrc = lastFloorSample?.source ?? "none";
+      if (lastHits.length > 0 || floorSrc.startsWith("scen:") || crouchBlocked) {
+        const floorNz = lastFloorSample ? lastFloorSample.nz.toFixed(3) : "n/a";
+        const floorZ = lastFloorSample ? lastFloorSample.z.toFixed(3) : p.floorZ.toFixed(3);
+        const hitStr = lastHits
+          .map(
+            (h) =>
+              `${h.source ?? "?"} n=(${h.nx.toFixed(2)},${h.ny.toFixed(2)},${h.nz.toFixed(2)}) int=${h.isInterior ? 1 : 0}`,
+          )
+          .join(", ");
+        console.log(
+          `[COLL] tick=${p.inputTickCounter} pos=(${p.position.x.toFixed(3)},${p.position.y.toFixed(3)},${p.position.z.toFixed(3)}) vel=(${p.vx.toFixed(4)},${p.vy.toFixed(4)},${p.vz.toFixed(4)}) crouch=${p.crouchScale.toFixed(2)} air=${p.airborne ? 1 : 0} floor=${floorSrc}(nz=${floorNz},z=${floorZ}) hits=[${hitStr}]`,
+        );
+      }
+    }
+
     return p;
   }
 
