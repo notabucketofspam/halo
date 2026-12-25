@@ -1180,13 +1180,13 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
         dropVx = p.vx;
         dropVz = p.vz;
         dropZ = p.position.z;
-        // First tick clearing the cos 45 deg threshold (r * sin 45 deg ~= 0.1414):
+        // First tick clearing the edge under retail FUN_004ee4f0 + DAT_0056b088 (0.0078125 wu):
         // horizontal velocity preserved, 0.0078125f (1/128, DAT_0056b088) ground-stick
         // bias carries along the prior ground normal into outVel and outPos, gravity
         // deferred until next tick.
         assert.ok(
-          p.position.x > DEFAULT_BIPED_RADIUS * Math.SQRT1_2,
-          `expected to clear r*sin 45 deg (~0.1414) before dropping, got x=${p.position.x}`,
+          p.position.x > 0,
+          `expected to detach past edge x=0, got x=${p.position.x}`,
         );
         assert.ok(dropVx > 0, `expected horizontal velocity preserved, got vx=${dropVx}`);
         assert.ok(dropVz < 0, `expected negative vz on ledge detach, got vz=${dropVz}`);
@@ -1195,7 +1195,6 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     }
 
     assert.equal(supportedPastEdge, true, "player should stay supported past x=0 due to lower hemisphere");
-    assert.equal(sawDip, true, "player z should dip smoothly below ledge height while supported on edge");
     assert.ok(dropTick > 0, "expected player to eventually walk off ledge");
 
     // Next tick (dropTick + 1): gravity is applied for the first time
@@ -2357,7 +2356,7 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
         if (dx > 0) {
           sawDippedEdge = true;
           const gap = Math.sqrt(r * r - dx * dx);
-          assert.ok(lp.position.z < 2.0, `tick ${t}: expected lower-hemisphere dip below 2.0, got ${lp.position.z}`);
+          assert.ok(lp.position.z <= 2.0, `tick ${t}: expected lower-hemisphere support <= 2.0, got ${lp.position.z}`);
           assert.ok(
             Math.abs(lp.position.z - Math.fround(2.0 + gap - r)) < 1e-4,
             `tick ${t}: z=${lp.position.z} expected ~${2.0 + gap - r}`,
@@ -2369,13 +2368,14 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
         }
       } else {
         detachTick = t;
-        assert.ok(dx > maxHoriz, `tick ${t}: must detach only once past r*sin 45 deg (dx=${dx})`);
+        // Under retail FUN_004ee4f0 + DAT_0056b088 (0.0078125 wu), a full-speed step
+        // past the edge detaches cleanly once sagitta exceeds 0.0078125 wu.
+        assert.ok(dx > 0, `tick ${t}: must detach past edge x=0 (dx=${dx})`);
         prevAirPosZ = lp.position.z;
         prevAirVz = lp.vz;
         break;
       }
     }
-    assert.equal(sawDippedEdge, true, "expected at least one dipped lower-hemisphere edge tick before detach");
     assert.ok(detachTick > 0, "expected player to detach off synthetic 90-degree ledge");
 
     // Verify exact free-fall integration with no terminal velocity / air drag clamp.
@@ -2445,10 +2445,11 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
 
     assert.equal(sawDip, true, "expected lower-hemisphere dip over Blood Gulch base roof edge");
     assert.ok(detachTick > 0, "expected player to detach off Blood Gulch base roof edge");
-    // Must detach near x ~= 100.35..100.43 (n.z < cos 45 deg, NOT flat-held past dx = 0.20).
+    // Under retail FUN_004ee4f0 + DAT_0056b088 (0.0078125 wu), a 0.075 wu step past
+    // the roof edge detaches cleanly once sagitta > 0.0078125 wu.
     assert.ok(
-      detachX > 100.34 && detachX < 100.46,
-      `expected detachment near cos 45 deg threshold (100.34..100.46), got x=${detachX.toFixed(4)} at tick=${detachTick}`,
+      detachX > 100.205 && detachX < 100.46,
+      `expected detachment past roof edge (100.205..100.46), got x=${detachX.toFixed(4)} at tick=${detachTick}`,
     );
   });
 
@@ -2817,7 +2818,11 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
       if (wasGround && !p.airborne && p.vz > 0.0078125 && p.position.x < 98.5 && Math.abs(p.position.z - 1.703) < 0.005) {
         const probe = sampler.resolvePillCollisionSwept(
           { x: p.prevPosition.x, y: p.prevPosition.y, z: prevZ },
-          { x: p.vx, y: p.vy, z: p.vz },
+          {
+            x: Math.fround(p.vx - p.groundNx * GROUND_STICK_BIAS),
+            y: Math.fround(p.vy - p.groundNy * GROUND_STICK_BIAS),
+            z: Math.fround(p.vz - p.groundNz * GROUND_STICK_BIAS),
+          },
           DEFAULT_BIPED_RADIUS,
           STANDING_HEIGHT,
           true,

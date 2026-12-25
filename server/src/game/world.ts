@@ -494,7 +494,8 @@ export class WorldState {
         p.groundNx = 0;
         p.groundNy = 0;
         p.groundNz = 1;
-        p.floorZ = -Infinity;
+        const below = this.floorSampler.sampleFloorZ(nextX, nextY, nextZ);
+        p.floorZ = below !== null ? below : -Infinity;
       }
 
       if (process.env.DEBUG_COLLISION === "1") {

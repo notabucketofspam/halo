@@ -330,12 +330,15 @@ export function testSweptSphereTri(
   const sd = start.x * nx + start.y * ny + start.z * nz - d;
   const dn = disp.x * nx + disp.y * ny + disp.z * nz;
   if (Math.abs(dn) < 1e-12) {
-    if (sd < 0 || sd >= r) {
+    if (sd < -1e-5 || sd > r + 1e-5) {
       return null;
     }
   } else {
     let st0 = -sd / dn;
     let st1 = -(sd - r) / dn;
+    if (dn < 0 && sd > r && sd <= r + 1e-5) {
+      st1 = 0;
+    }
     if (st0 > st1) {
       const tmp = st0;
       st0 = st1;
@@ -2535,11 +2538,24 @@ export class SbspFloorSampler {
       let best: SweptToiHit | null = null;
       let bestInterior = false;
 
+      const isBetterToiHit = (
+        cand: SweptToiHit,
+        cur: SweptToiHit,
+      ): boolean => {
+        if (cand.t < cur.t - 1e-5) return true;
+        if (Math.abs(cand.t - cur.t) <= 1e-5 && cand.t < 1e-4) {
+          const candWalkable = cand.nz >= DEFAULT_MAX_WALKABLE_NORMAL_Z;
+          const curWalkable = cur.nz >= DEFAULT_MAX_WALKABLE_NORMAL_Z;
+          if (candWalkable !== curWalkable) return candWalkable;
+        }
+        return false;
+      };
+
       const consider = (cand: SweptToiHit | null, isInterior: boolean) => {
         if (!cand) return;
         const dot = cand.nx * disp.x + cand.ny * disp.y + cand.nz * disp.z;
         if (dot >= NORMAL_OPPOSE_DOT_EPS) return;
-        if (!best || cand.t < best.t) {
+        if (!best || isBetterToiHit(cand, best)) {
           best = cand;
           bestInterior = isInterior;
         }
@@ -2612,8 +2628,21 @@ export class SbspFloorSampler {
           return;
         }
 
+        const isBetterCapsuleHit = (
+          cand: SweptToiHit,
+          cur: SweptToiHit,
+        ): boolean => {
+          if (cand.t < cur.t - 1e-5) return true;
+          if (Math.abs(cand.t - cur.t) <= 1e-5 && cand.t < 1e-4) {
+            const candWalkable = cand.nz >= DEFAULT_MAX_WALKABLE_NORMAL_Z;
+            const curWalkable = cur.nz >= DEFAULT_MAX_WALKABLE_NORMAL_Z;
+            if (candWalkable !== curWalkable) return candWalkable;
+          }
+          return false;
+        };
+
         const resLo = testSphereAgainstTri(lowerStart, disp, footOffset, t);
-        if (resLo && (!bestHit || resLo.hit.t < bestHit.t)) {
+        if (resLo && (!bestHit || isBetterCapsuleHit(resLo.hit, bestHit))) {
           bestHit = resLo.hit;
           bestIsCeiling = isCeiling;
           bestSource = t.source;
@@ -2622,7 +2651,7 @@ export class SbspFloorSampler {
 
         if (hasUpperSphere) {
           const resHi = testSphereAgainstTri(upperStart, disp, headOffset, t);
-          if (resHi && (!bestHit || resHi.hit.t < bestHit.t)) {
+          if (resHi && (!bestHit || isBetterCapsuleHit(resHi.hit, bestHit))) {
             bestHit = resHi.hit;
             bestIsCeiling = isCeiling;
             bestSource = t.source;
