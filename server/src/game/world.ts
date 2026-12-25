@@ -30,11 +30,45 @@ export const AIR_ACCEL_PER_TICK = AIRBORNE_ACCEL_PER_SEC / 30; // 0.035 / 30
 export const CROUCH_TRANSITION_PER_TICK = Math.fround(1 / 6); // bipd+0x4cc = 0x3e2aaaab (0.16666667f)
 export const STANDING_HEIGHT = Math.fround(0.7); // bipd+0x424 = 0x3f333333 (0.7f)
 export const CROUCH_HEIGHT = Math.fround(0.5); // bipd+0x428 = 0x3f000000 (0.5f)
+export const MAX_WALKABLE_NORMAL_Z = Math.fround(0.70710677); // bipd+0x4d0 = 0x3f3504f3 (cos 45 deg)
+export const SLOPE_DOWN_START = Math.fround(-0.34202012); // bipd+0x4d4 = 0xbeaf1d43 (-sin 20 deg)
+export const SLOPE_DOWN_MAX = Math.fround(-0.70710677); // bipd+0x4d8 = 0xbf3504f3 (-sin 45 deg)
+export const SLOPE_DOWN_SCALE = Math.fround(1.25); // bipd+0x364 = 0x3fa00000 (downhill max speed scale)
+export const SLOPE_UP_START = Math.fround(0.34202012); // bipd+0x4dc = 0x3eaf1d43 (+sin 20 deg)
+export const SLOPE_UP_MAX = Math.fround(0.70710677); // bipd+0x4e0 = 0x3f3504f3 (+sin 45 deg)
+export const SLOPE_UP_SCALE = Math.fround(0.65); // bipd+0x370 = 0x3f266666 (uphill min speed scale)
 export const JUMP_VELOCITY_PER_TICK = 0.07; // bipd+0x3b4 (FUN_005621b0)
 export const JUMP_COOLDOWN_TICKS = 5; // FUN_00562150 requires jumpTimer > 5 (6-tick cooldown)
 export const GRAVITY_PER_TICK_SQ = 0.0035651792; // haloce.exe DAT_00637be4 (0x3b69a5c8)
 export const TICK_INTERVAL_MS = 33; // ~30 Hz
 export const LOCAL_POS_UPDATE_INTERVAL_TICKS = 15; // 500 ms = 2 Hz (verified in halo_move.pcap)
+
+/**
+ * Exact uphill/downhill speed multiplier from `haloce.exe` `FUN_00562490`
+ * (`0x005629d4..0x00562a6a`) using `cyborg_mp` `bipd` slope thresholds.
+ * `dz` is the Z component of the unit movement vector projected onto the ground plane.
+ */
+export function computeSlopeSpeedScale(dz: number): number {
+  if (dz <= SLOPE_DOWN_MAX) {
+    return SLOPE_DOWN_SCALE;
+  }
+  if (dz < SLOPE_DOWN_START) {
+    return (
+      1.0 +
+      ((SLOPE_DOWN_SCALE - 1.0) * (dz - SLOPE_DOWN_START)) / (SLOPE_DOWN_MAX - SLOPE_DOWN_START)
+    );
+  }
+  if (dz >= SLOPE_UP_MAX) {
+    return SLOPE_UP_SCALE;
+  }
+  if (dz > SLOPE_UP_START) {
+    return (
+      1.0 +
+      ((SLOPE_UP_SCALE - 1.0) * (dz - SLOPE_UP_START)) / (SLOPE_UP_MAX - SLOPE_UP_START)
+    );
+  }
+  return 1.0;
+}
 
 /**
  * Real `player_starting_locations` extracted from `maps/bloodgulch.map`
@@ -67,6 +101,9 @@ export interface PlayerWorldState {
   objectIndex: number;
   position: Vec3;
   floorZ: number;
+  groundNx: number;
+  groundNy: number;
+  groundNz: number;
   vx: number;
   vy: number;
   vz: number;
@@ -129,6 +166,9 @@ export class WorldState {
       return existing;
     }
     const spawnPos = this.getSpawnPosition(playerIndex);
+    const spawnSample = this.floorSampler
+      ? this.floorSampler.sampleFloor(spawnPos.x, spawnPos.y, spawnPos.z)
+      : null;
     const state: PlayerWorldState = {
       playerIndex,
       name,
@@ -136,6 +176,9 @@ export class WorldState {
       objectIndex: this.allocateObjectIndex(),
       position: spawnPos,
       floorZ: spawnPos.z,
+      groundNx: spawnSample && spawnSample.walkable ? spawnSample.nx : 0,
+      groundNy: spawnSample && spawnSample.walkable ? spawnSample.ny : 0,
+      groundNz: spawnSample && spawnSample.walkable ? spawnSample.nz : 1,
       vx: 0,
       vy: 0,
       vz: 0,
@@ -246,23 +289,63 @@ export class WorldState {
     // Forward along (cosY, sinY), left strafe along (-sinY, cosY) — matches FUN_00562490.
     const cosY = Math.cos(p.yaw);
     const sinY = Math.sin(p.yaw);
-    const desiredVx = cosY * localFwd - sinY * localStrafe;
-    const desiredVy = sinY * localFwd + cosY * localStrafe;
+    const horizVx = cosY * localFwd - sinY * localStrafe;
+    const horizVy = sinY * localFwd + cosY * localStrafe;
 
-    // Ramp (vx, vy) toward desired velocity clamped by ground (lerped run/sneak) or air accel.
+    // Ramp velocity toward desired velocity clamped by ground (lerped run/sneak) or air accel.
     const maxAccel = onGroundBefore
       ? SNEAK_ACCEL_PER_TICK * c + GROUND_ACCEL_PER_TICK * invC
       : AIR_ACCEL_PER_TICK;
-    const dvx = desiredVx - p.vx;
-    const dvy = desiredVy - p.vy;
-    const dvLen = Math.hypot(dvx, dvy);
-    if (dvLen <= maxAccel) {
-      p.vx = desiredVx;
-      p.vy = desiredVy;
-    } else if (dvLen > 0) {
-      const scale = maxAccel / dvLen;
-      p.vx += dvx * scale;
-      p.vy += dvy * scale;
+
+    if (onGroundBefore && p.groundNz > 0.0001) {
+      // Grounded tangent-plane projection & asymmetric slope scaling (FUN_00562490 0x005627b0..0x00562b21).
+      const desiredSpeed = Math.hypot(localFwd, localStrafe);
+      let dirX = horizVx;
+      let dirY = horizVy;
+      let dirZ = -(dirX * p.groundNx + dirY * p.groundNy) / p.groundNz || 0;
+      const dirLen = Math.hypot(dirX, dirY, dirZ);
+      if (dirLen >= 0.0001) {
+        dirX /= dirLen;
+        dirY /= dirLen;
+        dirZ /= dirLen;
+      } else {
+        dirX = 0;
+        dirY = 0;
+        dirZ = 0;
+      }
+
+      const scaledSpeed = desiredSpeed * computeSlopeSpeedScale(dirZ);
+      const targetVx = dirX * scaledSpeed;
+      const targetVy = dirY * scaledSpeed;
+      const targetVz = dirZ * scaledSpeed;
+
+      const dvx = targetVx - p.vx;
+      const dvy = targetVy - p.vy;
+      const dvz = targetVz - p.vz;
+      const dvLen = Math.hypot(dvx, dvy, dvz);
+      if (dvLen <= maxAccel) {
+        p.vx = targetVx;
+        p.vy = targetVy;
+        p.vz = targetVz;
+      } else if (dvLen > 0) {
+        const scale = maxAccel / dvLen;
+        p.vx += dvx * scale;
+        p.vy += dvy * scale;
+        p.vz += dvz * scale;
+      }
+    } else {
+      // Airborne branch of FUN_00562490: 2D horizontal velocity ramp only.
+      const dvx = horizVx - p.vx;
+      const dvy = horizVy - p.vy;
+      const dvLen = Math.hypot(dvx, dvy);
+      if (dvLen <= maxAccel) {
+        p.vx = horizVx;
+        p.vy = horizVy;
+      } else if (dvLen > 0) {
+        const scale = maxAccel / dvLen;
+        p.vx += dvx * scale;
+        p.vy += dvy * scale;
+      }
     }
 
     // Ramp crouch transition factor puVar4[0x143] by bipd+0x4cc (1/6) per tick (FUN_00560490).
@@ -284,24 +367,43 @@ export class WorldState {
     const nextY = p.position.y + p.vy;
 
     if (this.floorSampler) {
-      const sample = this.floorSampler.sampleFloor(nextX, nextY, p.position.z);
+      const sample = this.floorSampler.sampleFloor(
+        nextX,
+        nextY,
+        p.position.z,
+        undefined,
+        MAX_WALKABLE_NORMAL_Z,
+      );
       if (sample && !sample.walkable && sample.z > p.position.z + 0.05) {
         // Steep slope / wall: block horizontal movement into it.
         p.vx = 0;
         p.vy = 0;
+        p.vz = 0;
         const currentSample = this.floorSampler.sampleFloor(
           p.position.x,
           p.position.y,
           p.position.z,
+          undefined,
+          MAX_WALKABLE_NORMAL_Z,
         );
         if (currentSample) {
           p.floorZ = currentSample.z;
+          if (currentSample.walkable) {
+            p.groundNx = currentSample.nx;
+            p.groundNy = currentSample.ny;
+            p.groundNz = currentSample.nz;
+          }
         }
       } else {
         p.position.x = nextX;
         p.position.y = nextY;
         if (sample) {
           p.floorZ = sample.z;
+          if (sample.walkable) {
+            p.groundNx = sample.nx;
+            p.groundNy = sample.ny;
+            p.groundNz = sample.nz;
+          }
         }
       }
     } else {
@@ -310,7 +412,15 @@ export class WorldState {
     }
 
     // Vertical integration and floor-clamp run FIRST (FUN_00562490).
-    if (p.airborne || p.position.z > p.floorZ) {
+    // When grounded on a walkable slope, moving downhill lowers floorZ each tick;
+    // keep the player stuck to the ramp instead of popping into the airborne branch.
+    const dropBelowPrevZ = p.position.z - p.floorZ;
+    const staysGroundedOnSlope =
+      onGroundBefore &&
+      p.groundNz >= MAX_WALKABLE_NORMAL_Z &&
+      dropBelowPrevZ <= Math.max(0.02, Math.abs(p.vz) + 0.01);
+
+    if (p.airborne || (dropBelowPrevZ > 0 && !staysGroundedOnSlope)) {
       p.airborne = true;
       // Airborne branch of FUN_00562490: subtract gravity from vz, then integrate z.
       p.vz -= GRAVITY_PER_TICK_SQ;

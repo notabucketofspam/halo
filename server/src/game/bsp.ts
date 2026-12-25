@@ -16,6 +16,8 @@ interface FloorTri {
   maxX: number;
   minY: number;
   maxY: number;
+  nx?: number;
+  ny?: number;
   nz: number;
   ax: number;
   ay: number;
@@ -30,8 +32,46 @@ interface FloorTri {
 
 export interface FloorSample {
   z: number;
+  nx: number;
+  ny: number;
   nz: number;
   walkable: boolean;
+}
+
+function computeUpwardUnitNormal(t: FloorTri): { nx: number; ny: number; nz: number } {
+  if (t.nx !== undefined && t.ny !== undefined) {
+    let nx = t.nx;
+    let ny = t.ny;
+    let nz = t.nz;
+    if (nz < 0) {
+      nx = -nx;
+      ny = -ny;
+      nz = -nz;
+    }
+    const len = Math.hypot(nx, ny, nz);
+    if (len > 1e-6) {
+      return { nx: nx / len, ny: ny / len, nz: nz / len };
+    }
+  }
+  const ux = t.bx - t.ax;
+  const uy = t.by - t.ay;
+  const uz = t.bz - t.az;
+  const vx = t.cx - t.ax;
+  const vy = t.cy - t.ay;
+  const vz = t.cz - t.az;
+  let nx = uy * vz - uz * vy;
+  let ny = uz * vx - ux * vz;
+  let nz = ux * vy - uy * vx;
+  if (nz < 0) {
+    nx = -nx;
+    ny = -ny;
+    nz = -nz;
+  }
+  const len = Math.hypot(nx, ny, nz);
+  if (len > 1e-6) {
+    return { nx: nx / len, ny: ny / len, nz: nz / len };
+  }
+  return { nx: 0, ny: 0, nz: t.nz > 0 ? t.nz : 1 };
 }
 
 export interface FootprintSampleOptions {
@@ -59,8 +99,9 @@ export class SbspFloorSampler {
   }
 
   /**
-   * Samples the floor Z height and surface normal Z at a single point `(x, y)`
-   * using `refZ` as the player's current vertical reference.
+   * Samples the floor Z height and unit surface normal `{ nx, ny, nz }` (oriented
+   * upward, `nz > 0`) at a single point `(x, y)` using `refZ` as the player's
+   * current vertical reference.
    */
   sampleFloor(
     x: number,
@@ -71,7 +112,7 @@ export class SbspFloorSampler {
   ): FloorSample | null {
     const ceilingZ = refZ + maxStepUp;
     let bestZ = -Infinity;
-    let bestNz = 0;
+    let bestTri: FloorTri | null = null;
 
     for (let i = 0; i < this.triangles.length; i++) {
       const t = this.triangles[i];
@@ -103,15 +144,16 @@ export class SbspFloorSampler {
         const z = w * t.az + v * t.bz + u * t.cz;
         if (z <= ceilingZ && z > bestZ) {
           bestZ = z;
-          bestNz = t.nz;
+          bestTri = t;
         }
       }
     }
 
-    if (bestZ === -Infinity) {
+    if (bestZ === -Infinity || !bestTri) {
       return null;
     }
-    return { z: bestZ, nz: bestNz, walkable: bestNz >= minWalkableNormalZ };
+    const { nx, ny, nz } = computeUpwardUnitNormal(bestTri);
+    return { z: bestZ, nx, ny, nz, walkable: bestTri.nz >= minWalkableNormalZ };
   }
 
   /**
@@ -167,6 +209,8 @@ export class SbspFloorSampler {
     }
     return {
       z: best.z + epsilon,
+      nx: best.nx,
+      ny: best.ny,
       nz: best.nz,
       walkable: best.walkable,
     };
@@ -236,12 +280,23 @@ export class SbspFloorSampler {
       const rawPlane = buf.readInt32LE(so);
       const flipped = (rawPlane & 0x80000000) !== 0;
       const pIdx = rawPlane & 0x7fffffff;
-      let nz = buf.readFloatLE(pOff + pIdx * 16 + 8);
+      const planeOff = pOff + pIdx * 16;
+      let nx = buf.readFloatLE(planeOff);
+      let ny = buf.readFloatLE(planeOff + 4);
+      let nz = buf.readFloatLE(planeOff + 8);
       if (flipped) {
+        nx = -nx;
+        ny = -ny;
         nz = -nz;
       }
       if (nz < minNormalZ) {
         continue;
+      }
+      const nLen = Math.hypot(nx, ny, nz);
+      if (nLen > 1e-6) {
+        nx /= nLen;
+        ny /= nLen;
+        nz /= nLen;
       }
 
       const firstEdge = buf.readInt32LE(so + 4);
@@ -291,6 +346,8 @@ export class SbspFloorSampler {
           maxX: Math.max(ax, bx, cx) + 1e-4,
           minY: Math.min(ay, by, cy) - 1e-4,
           maxY: Math.max(ay, by, cy) + 1e-4,
+          nx,
+          ny,
           nz,
           ax,
           ay,

@@ -21,8 +21,10 @@ import {
   MSG_REMOTE_PLAYER_STATE,
   MSG_UNIT_CREATE,
 } from "../src/game/messages.js";
+import { SbspFloorSampler } from "../src/game/bsp.js";
 import {
   AIR_ACCEL_PER_TICK,
+  computeSlopeSpeedScale,
   CROUCH_HEIGHT,
   CROUCH_SPEED_MULT,
   CROUCH_TRANSITION_PER_TICK,
@@ -881,5 +883,119 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     assert.equal(pkt4.length, 13);
     assert.equal(pkt4[4], 0x20);
     assert.equal(pkt4[4] >> 3, 4);
+  });
+
+  it("applies haloce.exe FUN_00562490 grounded slope math (flat vs uphill vs downhill vs unwalkable)", () => {
+    const deg30 = Math.PI / 6;
+    const slope = Math.tan(deg30); // z = x * tan(30°)
+    const cos30 = Math.cos(deg30);
+    const sin30 = Math.sin(deg30);
+
+    const runSteadyState = (sampler: SbspFloorSampler, startX: number, startZ: number) => {
+      const world = new WorldState(sampler);
+      const p = world.spawnPlayer(0, "Chief", 0);
+      p.position = { x: startX, y: 0, z: startZ };
+      p.floorZ = startZ;
+      const initSample = sampler.sampleFloor(startX, 0, startZ);
+      assert.ok(initSample);
+      p.groundNx = initSample.nx;
+      p.groundNy = initSample.ny;
+      p.groundNz = initSample.nz;
+      p.yaw = 0; // +X
+      p.digitalThrottle = { forward: true, back: false, left: false, right: false };
+      for (let i = 0; i < 30; i++) {
+        world.tick();
+      }
+      return p;
+    };
+
+    // 1. Flat ground (nz = 1.0, dz = 0)
+    const flatSampler = new SbspFloorSampler([
+      {
+        minX: -10, maxX: 10, minY: -5, maxY: 5, nx: 0, ny: 0, nz: 1,
+        ax: -10, ay: -5, az: 0, bx: 10, by: -5, bz: 0, cx: 10, cy: 5, cz: 0,
+      },
+      {
+        minX: -10, maxX: 10, minY: -5, maxY: 5, nx: 0, ny: 0, nz: 1,
+        ax: -10, ay: -5, az: 0, bx: 10, by: 5, bz: 0, cx: -10, cy: 5, cz: 0,
+      },
+    ]);
+    const flatP = runSteadyState(flatSampler, 0, 0);
+    assert.ok(Math.abs(flatP.vx - WALK_SPEED_PER_TICK) < 1e-6, `flat vx=${flatP.vx}`);
+    assert.equal(flatP.vz, 0);
+    assert.equal(flatP.airborne, false);
+
+    // 2. Moderate 30° uphill slope rising in +X (nx = -0.5, ny = 0, nz = cos 30°)
+    const uphillSampler = new SbspFloorSampler([
+      {
+        minX: -10, maxX: 10, minY: -5, maxY: 5, nx: -sin30, ny: 0, nz: cos30,
+        ax: -10, ay: -5, az: -10 * slope, bx: 10, by: -5, bz: 10 * slope, cx: 10, cy: 5, cz: 10 * slope,
+      },
+      {
+        minX: -10, maxX: 10, minY: -5, maxY: 5, nx: -sin30, ny: 0, nz: cos30,
+        ax: -10, ay: -5, az: -10 * slope, bx: 10, by: 5, bz: 10 * slope, cx: -10, cy: 5, cz: -10 * slope,
+      },
+    ]);
+    const upSample = uphillSampler.sampleFloor(0, 0, 0);
+    assert.ok(upSample);
+    assert.ok(Math.abs(upSample.nx - -sin30) < 1e-5);
+    assert.ok(Math.abs(upSample.nz - cos30) < 1e-5);
+
+    const upP = runSteadyState(uphillSampler, 0, 0);
+    const expectedUpScale = computeSlopeSpeedScale(sin30);
+    const expectedUpVx = WALK_SPEED_PER_TICK * expectedUpScale * cos30;
+    const expectedUpVz = WALK_SPEED_PER_TICK * expectedUpScale * sin30;
+    assert.ok(expectedUpScale < 1.0, `expected uphill scale < 1, got ${expectedUpScale}`);
+    assert.ok(Math.abs(upP.vx - expectedUpVx) < 1e-5, `uphill vx=${upP.vx} expected=${expectedUpVx}`);
+    assert.ok(Math.abs(upP.vz - expectedUpVz) < 1e-5, `uphill vz=${upP.vz} expected=${expectedUpVz}`);
+    assert.ok(upP.vx < flatP.vx, `uphill vx (${upP.vx}) should be < flat vx (${flatP.vx})`);
+    assert.equal(upP.airborne, false);
+
+    // 3. Moderate 30° downhill slope descending in +X (nx = +0.5, ny = 0, nz = cos 30°)
+    const downhillSampler = new SbspFloorSampler([
+      {
+        minX: -10, maxX: 10, minY: -5, maxY: 5, nx: sin30, ny: 0, nz: cos30,
+        ax: -10, ay: -5, az: 10 * slope, bx: 10, by: -5, bz: -10 * slope, cx: 10, cy: 5, cz: -10 * slope,
+      },
+      {
+        minX: -10, maxX: 10, minY: -5, maxY: 5, nx: sin30, ny: 0, nz: cos30,
+        ax: -10, ay: -5, az: 10 * slope, bx: 10, by: 5, bz: -10 * slope, cx: -10, cy: 5, cz: 10 * slope,
+      },
+    ]);
+    const downP = runSteadyState(downhillSampler, 0, 0);
+    const expectedDownScale = computeSlopeSpeedScale(-sin30);
+    const expectedDownVx = WALK_SPEED_PER_TICK * expectedDownScale * cos30;
+    const expectedDownVz = WALK_SPEED_PER_TICK * expectedDownScale * -sin30;
+    assert.ok(expectedDownScale > 1.0, `expected downhill scale > 1, got ${expectedDownScale}`);
+    assert.ok(Math.abs(downP.vx - expectedDownVx) < 1e-5, `downhill vx=${downP.vx} expected=${expectedDownVx}`);
+    assert.ok(Math.abs(downP.vz - expectedDownVz) < 1e-5, `downhill vz=${downP.vz} expected=${expectedDownVz}`);
+    assert.ok(downP.vx > upP.vx, `downhill vx (${downP.vx}) should be > uphill vx (${upP.vx})`);
+    assert.equal(downP.airborne, false);
+
+    // 4. Unwalkable steep slope (nz = 0.4 < 0.70710677) blocks horizontal movement
+    const steepSampler = new SbspFloorSampler([
+      {
+        minX: -5, maxX: 5, minY: -5, maxY: 5, nx: 0, ny: 0, nz: 1,
+        ax: -5, ay: -5, az: 0, bx: 5, by: -5, bz: 0, cx: 5, cy: 5, cz: 0,
+      },
+      {
+        minX: 0.05, maxX: 5, minY: -5, maxY: 5, nz: 0.4,
+        ax: 0.05, ay: -5, az: 0.2, bx: 5, by: 0, bz: 0.6, cx: 0.05, cy: 5, cz: 0.2,
+      },
+    ]);
+    const steepWorld = new WorldState(steepSampler);
+    const sp = steepWorld.spawnPlayer(0, "Chief", 0);
+    sp.position = { x: 0.045, y: 0, z: 0 };
+    sp.floorZ = 0;
+    sp.groundNx = 0;
+    sp.groundNy = 0;
+    sp.groundNz = 1;
+    sp.yaw = 0;
+    sp.digitalThrottle = { forward: true, back: false, left: false, right: false };
+    steepWorld.tick();
+    assert.equal(sp.position.x, 0.045);
+    assert.equal(sp.vx, 0);
+    assert.equal(sp.vy, 0);
+    assert.equal(sp.vz, 0);
   });
 });
