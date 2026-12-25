@@ -338,6 +338,20 @@ function handleBitstreamGamePayload(peer: Gt2PeerSession, payload: Buffer): void
       );
     }
     world.applyInput(slot.index, input);
+    const self = world.stepPlayer(slot.index);
+    if (self && cli.snapshotSteps >= 7) {
+      if (cli.verbose) {
+        const thr =
+          `${self.digitalThrottle.forward ? "W" : ""}${self.digitalThrottle.back ? "S" : ""}${self.digitalThrottle.left ? "A" : ""}${self.digitalThrottle.right ? "D" : ""}` ||
+          "-";
+        console.log(
+          `[0x23 ->] ${peer.id} slot=${slot.index} localSeq=${self.localSeq} updateId=${self.updateId} pos=(${self.position.x.toFixed(3)},${self.position.y.toFixed(3)},${self.position.z.toFixed(3)}) thr=${thr}`,
+        );
+      }
+      peer.sendUnreliablePayload(
+        encodeLocalPlayerPos23(self.localSeq, self.updateId, self.position),
+      );
+    }
     return;
   }
 
@@ -689,7 +703,6 @@ const simTimer = setInterval(() => {
   if (ready.length === 0) {
     return;
   }
-  world.tick();
   const allPlayers = world.getAllPlayers();
 
   for (const slot of ready) {
@@ -697,20 +710,6 @@ const simTimer = setInterval(() => {
     const self = world.getPlayer(slot.index);
     if (!peer || !self) {
       continue;
-    }
-
-    if (cli.snapshotSteps >= 7) {
-      if (cli.verbose) {
-        const thr =
-          `${self.digitalThrottle.forward ? "W" : ""}${self.digitalThrottle.back ? "S" : ""}${self.digitalThrottle.left ? "A" : ""}${self.digitalThrottle.right ? "D" : ""}` ||
-          "-";
-        console.log(
-          `[0x23 ->] ${peer.id} slot=${slot.index} localSeq=${self.localSeq} updateId=${self.updateId} pos=(${self.position.x.toFixed(3)},${self.position.y.toFixed(3)},${self.position.z.toFixed(3)}) thr=${thr}`,
-        );
-      }
-      peer.sendUnreliablePayload(
-        encodeLocalPlayerPos23(self.localSeq, self.updateId, self.position),
-      );
     }
 
     for (const other of allPlayers) {

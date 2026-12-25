@@ -454,7 +454,8 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
       world.tick();
     }
 
-    const expectedDist = 3 * WALK_SPEED_PER_TICK;
+    const accel = 0.32 / 30;
+    const expectedDist = (1 + 2 + 3) * accel;
     assert.ok(
       Math.abs(p.position.x - (startX + Math.cos(yaw) * expectedDist)) < 1e-4,
       `x mismatch: ${p.position.x}`,
@@ -465,15 +466,15 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     );
     assert.equal(p.position.z, startZ);
     assert.equal(p.localSeq, 3);
-    assert.equal(p.updateId, 13);
+    assert.equal(p.updateId, 12);
 
-    // Verify 0x23 packet emits updated coordinates, localSeq, and updated updateId
+    // Verify 0x23 packet emits updated coordinates, localSeq, and echoed updateId
     const pkt23 = encodeLocalPlayerPos23(p.localSeq, p.updateId, p.position);
     const h23 = parseBitstreamHeader(pkt23);
     assert.ok(h23);
     assert.equal(h23.messageType, MSG_LOCAL_PLAYER_POS);
     assert.equal(h23.reader.readBits(5), 3);
-    assert.equal(h23.reader.readBits(6), 13);
+    assert.equal(h23.reader.readBits(6), 12);
     const pos23 = readPoint3d(h23.reader);
     assert.equal(pos23.x, Math.fround(p.position.x));
     assert.equal(pos23.y, Math.fround(p.position.y));
@@ -495,7 +496,7 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     });
     world.tick();
     assert.ok(
-      Math.abs(p.position.x - (startX + WALK_SPEED_PER_TICK * CROUCH_SPEED_MULT)) < 1e-5,
+      Math.abs(p.position.x - (startX + Math.min(WALK_SPEED_PER_TICK * CROUCH_SPEED_MULT, 0.32 / 30))) < 1e-5,
     );
 
     // Jump
@@ -545,21 +546,22 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     });
     world.tick();
 
-    const expectedX = startX + 3 * WALK_SPEED_PER_TICK;
+    const accel = 0.32 / 30;
+    const expectedX = startX + (1 + 2 + 3 + 2) * accel;
     assert.ok(
       Math.abs(p.position.x - expectedX) < 1e-5,
       `expected x=${expectedX}, got ${p.position.x}`,
     );
     assert.equal(p.position.y, startY);
     assert.equal(p.localSeq, 4);
-    assert.equal(p.updateId, 3);
+    assert.equal(p.updateId, 2);
 
     const pkt23 = encodeLocalPlayerPos23(p.localSeq, p.updateId, p.position);
     const h23 = parseBitstreamHeader(pkt23);
     assert.ok(h23);
     assert.equal(h23.messageType, MSG_LOCAL_PLAYER_POS);
     assert.equal(h23.reader.readBits(5), 4);
-    assert.equal(h23.reader.readBits(6), 3);
+    assert.equal(h23.reader.readBits(6), 2);
     const pos23 = readPoint3d(h23.reader);
     assert.equal(pos23.x, Math.fround(p.position.x));
     assert.equal(pos23.y, Math.fround(p.position.y));

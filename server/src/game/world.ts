@@ -10,6 +10,7 @@ import type { DecodedClientInput0d } from "./messages.js";
 export const WALK_SPEED_PER_TICK = 0.075; // 2.25 world units/s at 30 Hz
 export const BACK_STRAFE_MULT = 2.0 / 2.25; // ~0.8889 (2.0 world units/s)
 export const CROUCH_SPEED_MULT = 0.5;
+export const GROUND_ACCEL_PER_TICK = 0.32 / 30; // FUN_00560490 local_52c (0.32f) / 30 Hz
 export const JUMP_VELOCITY_PER_TICK = 0.175; // initial vertical impulse per 30 Hz tick
 export const GRAVITY_PER_TICK_SQ = 0.0116; // ~10.4 world units/s^2 at 30 Hz
 export const TICK_INTERVAL_MS = 33; // ~30 Hz
@@ -45,6 +46,8 @@ export interface PlayerWorldState {
   objectIndex: number;
   position: Vec3;
   floorZ: number;
+  vx: number;
+  vy: number;
   vz: number;
   wasJumpPressed: boolean;
   yaw: number;
@@ -106,6 +109,8 @@ export class WorldState {
       objectIndex: this.allocateObjectIndex(),
       position: spawnPos,
       floorZ: spawnPos.z,
+      vx: 0,
+      vy: 0,
       vz: 0,
       wasJumpPressed: false,
       yaw: 0,
@@ -162,83 +167,114 @@ export class WorldState {
   }
 
   /**
-   * Advances simulation by one 30 Hz tick: integrates player (x, y, z) from
-   * latest `0x0d` yaw, digital_throttle & control_flags, and increments
-   * rolling `localSeq` / `remoteSeq` counters (preserving `updateId` from the
-   * last received `0x0d` so `0x23` matches the client's prediction history).
+   * Advances a single player by one 30 Hz tick: ramps horizontal velocity `(vx, vy)`
+   * toward the desired velocity from `yaw` / `digitalThrottle` / `controlFlags`
+   * (matching `FUN_00560490` + `FUN_00562490`), integrates `(x, y, z)`, and
+   * increments rolling `localSeq` / `remoteSeq` while preserving the exact
+   * `updateId` from the last received `0x0d`.
    */
-  tick(): void {
-    for (const p of this.players.values()) {
-      const fwd = (p.digitalThrottle.forward ? 1 : 0) - (p.digitalThrottle.back ? 1 : 0);
-      const strafe = (p.digitalThrottle.left ? 1 : 0) - (p.digitalThrottle.right ? 1 : 0);
+  stepPlayer(playerIndex: number): PlayerWorldState | undefined {
+    const p = this.players.get(playerIndex);
+    if (!p) {
+      return undefined;
+    }
 
-      let nextX = p.position.x;
-      let nextY = p.position.y;
-      if (fwd !== 0 || strafe !== 0) {
-        const cosY = Math.cos(p.yaw);
-        const sinY = Math.sin(p.yaw);
-        // Forward along (cosY, sinY), left strafe along (-sinY, cosY)
-        const dx = fwd * cosY - strafe * sinY;
-        const dy = fwd * sinY + strafe * cosY;
-        const len = Math.hypot(dx, dy);
-        if (len > 0) {
-          let speed = WALK_SPEED_PER_TICK;
-          if (fwd < 0 || (fwd === 0 && strafe !== 0)) {
-            speed *= BACK_STRAFE_MULT;
-          }
-          if ((p.controlFlags & CONTROL_FLAG_CROUCH) !== 0) {
-            speed *= CROUCH_SPEED_MULT;
-          }
-          nextX += (dx / len) * speed;
-          nextY += (dy / len) * speed;
+    const fwd = (p.digitalThrottle.forward ? 1 : 0) - (p.digitalThrottle.back ? 1 : 0);
+    const strafe = (p.digitalThrottle.left ? 1 : 0) - (p.digitalThrottle.right ? 1 : 0);
+
+    let desiredVx = 0;
+    let desiredVy = 0;
+    if (fwd !== 0 || strafe !== 0) {
+      const cosY = Math.cos(p.yaw);
+      const sinY = Math.sin(p.yaw);
+      // Forward along (cosY, sinY), left strafe along (-sinY, cosY) — matches FUN_00562490
+      const dx = fwd * cosY - strafe * sinY;
+      const dy = fwd * sinY + strafe * cosY;
+      const len = Math.hypot(dx, dy);
+      if (len > 0) {
+        let speed = WALK_SPEED_PER_TICK;
+        if (fwd < 0 || (fwd === 0 && strafe !== 0)) {
+          speed *= BACK_STRAFE_MULT;
         }
+        if ((p.controlFlags & CONTROL_FLAG_CROUCH) !== 0) {
+          speed *= CROUCH_SPEED_MULT;
+        }
+        desiredVx = (dx / len) * speed;
+        desiredVy = (dy / len) * speed;
       }
+    }
 
-      if (this.floorSampler) {
-        const sample = this.floorSampler.sampleFloorFootprint(nextX, nextY, p.position.z);
-        if (sample && !sample.walkable && sample.z > p.position.z + 0.05) {
-          // Steep slope / wall: block horizontal movement into it.
-          const currentSample = this.floorSampler.sampleFloorFootprint(
-            p.position.x,
-            p.position.y,
-            p.position.z,
-          );
-          if (currentSample) {
-            p.floorZ = currentSample.z;
-          }
-        } else {
-          p.position.x = nextX;
-          p.position.y = nextY;
-          if (sample) {
-            p.floorZ = sample.z;
-          }
+    // Ramp (vx, vy) toward desired velocity clamped by GROUND_ACCEL_PER_TICK (FUN_00562490)
+    const dvx = desiredVx - p.vx;
+    const dvy = desiredVy - p.vy;
+    const dvLen = Math.hypot(dvx, dvy);
+    if (dvLen <= GROUND_ACCEL_PER_TICK) {
+      p.vx = desiredVx;
+      p.vy = desiredVy;
+    } else if (dvLen > 0) {
+      const scale = GROUND_ACCEL_PER_TICK / dvLen;
+      p.vx += dvx * scale;
+      p.vy += dvy * scale;
+    }
+
+    const nextX = p.position.x + p.vx;
+    const nextY = p.position.y + p.vy;
+
+    if (this.floorSampler) {
+      const sample = this.floorSampler.sampleFloorFootprint(nextX, nextY, p.position.z);
+      if (sample && !sample.walkable && sample.z > p.position.z + 0.05) {
+        // Steep slope / wall: block horizontal movement into it.
+        p.vx = 0;
+        p.vy = 0;
+        const currentSample = this.floorSampler.sampleFloorFootprint(
+          p.position.x,
+          p.position.y,
+          p.position.z,
+        );
+        if (currentSample) {
+          p.floorZ = currentSample.z;
         }
       } else {
         p.position.x = nextX;
         p.position.y = nextY;
-      }
-
-      const jumpPressed = (p.controlFlags & CONTROL_FLAG_JUMP) !== 0;
-      const onGround = p.position.z <= p.floorZ && p.vz <= 0;
-      if (jumpPressed && !p.wasJumpPressed && onGround) {
-        p.vz = JUMP_VELOCITY_PER_TICK;
-      }
-      p.wasJumpPressed = jumpPressed;
-
-      if (!onGround || p.vz > 0) {
-        p.position.z += p.vz;
-        p.vz -= GRAVITY_PER_TICK_SQ;
-        if (p.position.z <= p.floorZ) {
-          p.position.z = p.floorZ;
-          p.vz = 0;
+        if (sample) {
+          p.floorZ = sample.z;
         }
-      } else {
-        p.position.z = p.floorZ;
       }
+    } else {
+      p.position.x = nextX;
+      p.position.y = nextY;
+    }
 
-      p.localSeq = (p.localSeq + 1) & 0x1f;
-      p.updateId = (p.updateId + 1) & 0x3f;
-      p.remoteSeq = (p.remoteSeq + 1) & 0x0f;
+    const jumpPressed = (p.controlFlags & CONTROL_FLAG_JUMP) !== 0;
+    const onGround = p.position.z <= p.floorZ && p.vz <= 0;
+    if (jumpPressed && !p.wasJumpPressed && onGround) {
+      p.vz = JUMP_VELOCITY_PER_TICK;
+    }
+    p.wasJumpPressed = jumpPressed;
+
+    if (!onGround || p.vz > 0) {
+      p.position.z += p.vz;
+      p.vz -= GRAVITY_PER_TICK_SQ;
+      if (p.position.z <= p.floorZ) {
+        p.position.z = p.floorZ;
+        p.vz = 0;
+      }
+    } else {
+      p.position.z = p.floorZ;
+    }
+
+    p.localSeq = (p.localSeq + 1) & 0x1f;
+    p.remoteSeq = (p.remoteSeq + 1) & 0x0f;
+    return p;
+  }
+
+  /**
+   * Advances simulation by one 30 Hz tick for all players without altering `updateId`.
+   */
+  tick(): void {
+    for (const playerIndex of this.players.keys()) {
+      this.stepPlayer(playerIndex);
     }
   }
 
