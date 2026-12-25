@@ -15,10 +15,11 @@ This directory contains the consolidated physics specification and numbered diag
 - [05_landing_fall_damage_and_crouch_camera.md](05_landing_fall_damage_and_crouch_camera.md) — Landing recovery (`obj+0x508`, `obj+0x4d0`, `obj+0x4d1`, `FUN_00510ac0`/`FUN_00510bb0`), fall damage (`FUN_00510510`, `matg+0x18c`), `bipd` camera-height offsets (`0.62` / `0.35`), and `local_614` airborne-only unclamped crouch-shift verification.
 - [06_ladders_and_climbing_volumes.md](06_ladders_and_climbing_volumes.md) — Climbable `sbsp` surface flag (`+0x08` bit `0x04`), multi-map verification (`bloodgulch` = 0, `boardingaction` = 72, `prisoner` = 8, `damnation` = 4), unified ground-plane attach/move/detach in `FUN_00510ff0`.
 - [07_tag_hex_and_runtime_globals_reference.md](07_tag_hex_and_runtime_globals_reference.md) — Exact `landing_duration` (`obj+0x4d1`) x87 FPU formula in `FUN_00510ac0`, master IEEE-754 hex table for `matg` `player_information` and `bipd` (`cyborg_mp` index `147`), and cross-binary §2 runtime global/offset verification (`haloce.exe` ↔ `haloceded.exe`).
+- [08_teleporters.md](08_teleporters.md) — `scnr` `netgame_flags` layout (`+0x378`, stride `0x94`), multi-map dump (`bloodgulch`, `wizard`, `chillout`, `putput`), 3D sphere trigger (`0.5` wu), anti-loop clearance (`player+0x70`, `1.0` wu), blocked-exit rules (no telefrag), facing rotation, and network sync (`FUN_0045cf60` ↔ `FUN_00462190`).
 
 ## Completed Status
 
-All 7 diagnostic/RE passes (`01_`–`07_`) are complete.
+All 8 diagnostic/RE passes (`01_`–`08_`) are complete.
 
 ## Related Docs
 
