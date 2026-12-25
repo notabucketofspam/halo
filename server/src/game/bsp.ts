@@ -16,6 +16,111 @@ export const SURFACE_FLAG_INVISIBLE = 0x02;
 export const SURFACE_FLAG_CLIMBABLE = 0x04;
 export const SURFACE_FLAG_BREAKABLE = 0x08;
 
+export interface MapSpawnPoint {
+  x: number;
+  y: number;
+  z: number;
+  facing: number; // +0x0c float32 yaw (radians)
+  teamIndex: number; // +0x10 int16
+  bspIndex: number; // +0x12 int16
+  type0: number; // +0x14 uint16 gametype enum
+  type1: number; // +0x16 uint16 gametype enum
+  type2: number; // +0x18 uint16 gametype enum
+  type3: number; // +0x1a uint16 gametype enum
+}
+
+export interface MapBounds {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  minZ: number;
+  maxZ: number;
+}
+
+export interface BipedPhysicsConfig {
+  // matg+0x170 (`player_information`, puVar16[0x0d..0x15] at +0x34..+0x54)
+  runForwardSpeed: number;
+  runBackwardSpeed: number;
+  runSidewaysSpeed: number;
+  runAccelPerSec: number;
+  sneakForwardSpeed: number;
+  sneakBackwardSpeed: number;
+  sneakSidewaysSpeed: number;
+  sneakAccelPerSec: number;
+  airborneAccelPerSec: number;
+
+  // matg+0x188 (`falling_damage`, ptr at +0x18c, fields at +0x8c..+0x94 wu/tick)
+  fallDamageMaxVelPerTick: number;
+  fallDamageMinVelPerTick: number;
+  fallDamageHarmfulVelPerTick: number;
+
+  // bipd (`characters\cyborg_mp\cyborg_mp` or matg+0x164 entry +0x10)
+  slopeDownScale: number; // bipd+0x364
+  slopeUpScale: number; // bipd+0x370
+  jumpVelocityPerTick: number; // bipd+0x3b4
+  softLandingMaxDurationSec: number; // bipd+0x3d4
+  hardLandingMaxDurationSec: number; // bipd+0x3d8
+  softLandingVelocityPerSec: number; // bipd+0x3dc
+  hardLandingVelocityPerSec: number; // bipd+0x3e0
+  maxFallVelocityPerSec: number; // bipd+0x3e4
+  standingCameraHeight: number; // bipd+0x400
+  crouchingCameraHeight: number; // bipd+0x404
+  standingHeight: number; // bipd+0x424
+  crouchHeight: number; // bipd+0x428
+  bipedRadius: number; // bipd+0x42c
+  crouchTransitionPerTick: number; // bipd+0x4cc
+  maxWalkableNormalZ: number; // bipd+0x4d0
+  slopeDownStart: number; // bipd+0x4d4
+  slopeDownMax: number; // bipd+0x4d8
+  slopeUpStart: number; // bipd+0x4dc
+  slopeUpMax: number; // bipd+0x4e0
+}
+
+/**
+ * Verified retail Halo CE PC (`bloodgulch.map` / `cyborg_mp` index 147) defaults.
+ * Used as fallback when no `.map` file is loaded (e.g. synthetic unit tests).
+ */
+export const DEFAULT_BIPED_PHYSICS_CONFIG: BipedPhysicsConfig = {
+  runForwardSpeed: Math.fround(2.25),
+  runBackwardSpeed: Math.fround(2.0),
+  runSidewaysSpeed: Math.fround(2.0),
+  runAccelPerSec: Math.fround(0.32),
+  sneakForwardSpeed: Math.fround(0.9),
+  sneakBackwardSpeed: Math.fround(0.65),
+  sneakSidewaysSpeed: Math.fround(0.6),
+  sneakAccelPerSec: Math.fround(0.16),
+  airborneAccelPerSec: Math.fround(0.035),
+  fallDamageMaxVelPerTick: Math.fround(0.3430028), // 0x3eaf9e10
+  fallDamageMinVelPerTick: Math.fround(0.1462569), // 0x3e15c45d
+  fallDamageHarmfulVelPerTick: Math.fround(0.2068385), // 0x3e53cd76
+  slopeDownScale: Math.fround(1.25),
+  slopeUpScale: Math.fround(0.65),
+  jumpVelocityPerTick: Math.fround(0.07),
+  softLandingMaxDurationSec: Math.fround(0.6),
+  hardLandingMaxDurationSec: Math.fround(1.0),
+  softLandingVelocityPerSec: Math.fround(1.5),
+  hardLandingVelocityPerSec: Math.fround(5.0),
+  maxFallVelocityPerSec: Math.fround(8.0),
+  standingCameraHeight: Math.fround(0.62),
+  crouchingCameraHeight: Math.fround(0.35),
+  standingHeight: Math.fround(0.7),
+  crouchHeight: Math.fround(0.5),
+  bipedRadius: Math.fround(0.2),
+  crouchTransitionPerTick: Math.fround(1 / 6),
+  maxWalkableNormalZ: Math.fround(0.70710677),
+  slopeDownStart: Math.fround(-0.34202012),
+  slopeDownMax: Math.fround(-0.70710677),
+  slopeUpStart: Math.fround(0.34202012),
+  slopeUpMax: Math.fround(0.70710677),
+};
+
+export interface MapPhysicsData {
+  sampler: SbspFloorSampler;
+  spawnPoints: MapSpawnPoint[];
+  physicsConfig: BipedPhysicsConfig | null;
+}
+
 interface FloorTri {
   minX: number;
   maxX: number;
@@ -1121,6 +1226,9 @@ function quaternionToTransform3(
 }
 
 function readTagId(buf: Buffer, offset: number): string {
+  if (offset < 0 || offset + 4 > buf.length) {
+    return "";
+  }
   return (
     String.fromCharCode(buf[offset + 3]) +
     String.fromCharCode(buf[offset + 2]) +
@@ -1129,18 +1237,277 @@ function readTagId(buf: Buffer, offset: number): string {
   );
 }
 
-function readTagShortName(buf: Buffer, off: number): string {
+function readTagPath(buf: Buffer, off: number): string {
   if (off < 0 || off >= buf.length) {
-    return "unknown";
+    return "";
   }
   const maxEnd = Math.min(buf.length, off + 256);
   let end = off;
   while (end < maxEnd && buf[end] !== 0) {
     end++;
   }
-  const full = buf.toString("ascii", off, end);
+  return buf.toString("ascii", off, end);
+}
+
+function readTagShortName(buf: Buffer, off: number): string {
+  const full = readTagPath(buf, off);
+  if (!full) {
+    return "unknown";
+  }
   const slash = Math.max(full.lastIndexOf("\\"), full.lastIndexOf("/"));
   return slash >= 0 ? full.slice(slash + 1) : full;
+}
+
+interface MapTagContext {
+  indexOffset: number;
+  tagArrayBase: number;
+  scenarioDatum: number;
+  tagCount: number;
+  baseAddr: number;
+  scnrTagIdx: number;
+  scnrMetaOff: number;
+  mapType: number;
+  version: number;
+  tagPtrToOff: (ptr: number) => number;
+}
+
+function getMapTagContext(buf: Buffer): MapTagContext | null {
+  if (buf.length < 0x800) {
+    return null;
+  }
+  // Halo CE cache header magic is "daeh" (big-endian 'head') at 0x00.
+  if (buf[0] !== 0x64 || buf[1] !== 0x61 || buf[2] !== 0x65 || buf[3] !== 0x68) {
+    return null;
+  }
+  const version = buf.readUInt32LE(0x04);
+  const indexOffset = buf.readUInt32LE(0x10);
+  const mapType = buf.readUInt16LE(0x60);
+  if (indexOffset === 0 || indexOffset + 0x28 > buf.length) {
+    return null;
+  }
+  const tagArrayBase = buf.readUInt32LE(indexOffset + 0x00);
+  const scenarioDatum = buf.readUInt32LE(indexOffset + 0x04);
+  const tagCount = buf.readUInt32LE(indexOffset + 0x0c);
+  if (tagCount === 0 || indexOffset + 0x28 + tagCount * 0x20 > buf.length) {
+    return null;
+  }
+  const baseAddr = tagArrayBase - 0x28;
+  const tagPtrToOff = (ptr: number) => ptr - baseAddr + indexOffset;
+
+  const scnrTagIdx = scenarioDatum & 0xffff;
+  if (scnrTagIdx >= tagCount) {
+    return null;
+  }
+  const scnrEntry = indexOffset + 0x28 + scnrTagIdx * 0x20;
+  if (readTagId(buf, scnrEntry) !== "scnr") {
+    return null;
+  }
+  const scnrMetaOff = tagPtrToOff(buf.readUInt32LE(scnrEntry + 0x14));
+  if (scnrMetaOff < 0 || scnrMetaOff + 0x5b0 > buf.length) {
+    return null;
+  }
+  return {
+    indexOffset,
+    tagArrayBase,
+    scenarioDatum,
+    tagCount,
+    baseAddr,
+    scnrTagIdx,
+    scnrMetaOff,
+    mapType,
+    version,
+    tagPtrToOff,
+  };
+}
+
+/**
+ * Parses all `player_starting_locations` entries from `scnr+0x354` (stride `0x34`).
+ * Returns an empty array if the buffer is not a valid Halo CE scenario map or has no spawns.
+ */
+export function parseMapSpawnPoints(buf: Buffer): MapSpawnPoint[] {
+  const ctx = getMapTagContext(buf);
+  if (!ctx) {
+    return [];
+  }
+  const count = buf.readUInt32LE(ctx.scnrMetaOff + 0x354);
+  const ptr = buf.readUInt32LE(ctx.scnrMetaOff + 0x358);
+  if (count === 0 || ptr === 0) {
+    return [];
+  }
+  const baseOff = ctx.tagPtrToOff(ptr);
+  if (baseOff < 0 || baseOff + 0x34 > buf.length) {
+    return [];
+  }
+  const spawns: MapSpawnPoint[] = [];
+  for (let i = 0; i < count; i++) {
+    const o = baseOff + i * 0x34;
+    if (o + 0x34 > buf.length) {
+      break;
+    }
+    const x = buf.readFloatLE(o + 0x00);
+    const y = buf.readFloatLE(o + 0x04);
+    const z = buf.readFloatLE(o + 0x08);
+    const facing = buf.readFloatLE(o + 0x0c);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+      continue;
+    }
+    spawns.push({
+      x,
+      y,
+      z,
+      facing: Number.isFinite(facing) ? facing : 0,
+      teamIndex: buf.readInt16LE(o + 0x10),
+      bspIndex: buf.readInt16LE(o + 0x12),
+      type0: buf.readUInt16LE(o + 0x14),
+      type1: buf.readUInt16LE(o + 0x16),
+      type2: buf.readUInt16LE(o + 0x18),
+      type3: buf.readUInt16LE(o + 0x1a),
+    });
+  }
+  return spawns;
+}
+
+/**
+ * Dynamically extracts `matg` (`player_information` +0x170, `falling_damage` +0x188)
+ * and multiplayer `bipd` physics constants from a Halo CE `.map` buffer.
+ * Returns `null` if the buffer lacks a valid `matg` or `bipd` tag.
+ */
+export function parseMapPhysicsConfig(buf: Buffer): BipedPhysicsConfig | null {
+  const ctx = getMapTagContext(buf);
+  if (!ctx) {
+    return null;
+  }
+
+  let matgMetaOff = -1;
+  let cyborgMpMetaOff = -1;
+  for (let i = 0; i < ctx.tagCount; i++) {
+    const entry = ctx.indexOffset + 0x28 + i * 0x20;
+    const cls = readTagId(buf, entry);
+    if (cls === "matg" && matgMetaOff < 0) {
+      const off = ctx.tagPtrToOff(buf.readUInt32LE(entry + 0x14));
+      if (off >= 0 && off + 0x194 <= buf.length) {
+        matgMetaOff = off;
+      }
+    } else if (cls === "bipd" && cyborgMpMetaOff < 0) {
+      const nameOff = ctx.tagPtrToOff(buf.readUInt32LE(entry + 0x10));
+      if (readTagPath(buf, nameOff) === "characters\\cyborg_mp\\cyborg_mp") {
+        const off = ctx.tagPtrToOff(buf.readUInt32LE(entry + 0x14));
+        if (off >= 0 && off + 0x4e4 <= buf.length) {
+          cyborgMpMetaOff = off;
+        }
+      }
+    }
+  }
+
+  if (matgMetaOff < 0) {
+    return null;
+  }
+
+  // `matg+0x170` player_information reflexive (puVar16[0x0d..0x15] at +0x34..+0x54)
+  const piCount = buf.readUInt32LE(matgMetaOff + 0x170);
+  const piPtr = buf.readUInt32LE(matgMetaOff + 0x174);
+  if (piCount === 0 || piPtr === 0) {
+    return null;
+  }
+  const piOff = ctx.tagPtrToOff(piPtr);
+  if (piOff < 0 || piOff + 0x58 > buf.length) {
+    return null;
+  }
+
+  const readFinite = (off: number, fallback: number): number => {
+    const v = buf.readFloatLE(off);
+    return Number.isFinite(v) ? v : fallback;
+  };
+
+  // `matg+0x188` falling_damage reflexive (ptr at +0x18c, fields at +0x8c..+0x94 wu/tick)
+  let fallDamageMaxVelPerTick = DEFAULT_BIPED_PHYSICS_CONFIG.fallDamageMaxVelPerTick;
+  let fallDamageMinVelPerTick = DEFAULT_BIPED_PHYSICS_CONFIG.fallDamageMinVelPerTick;
+  let fallDamageHarmfulVelPerTick = DEFAULT_BIPED_PHYSICS_CONFIG.fallDamageHarmfulVelPerTick;
+  const fdCount = buf.readUInt32LE(matgMetaOff + 0x188);
+  const fdPtr = buf.readUInt32LE(matgMetaOff + 0x18c);
+  if (fdCount > 0 && fdPtr !== 0) {
+    const fdOff = ctx.tagPtrToOff(fdPtr);
+    if (fdOff >= 0 && fdOff + 0x98 <= buf.length) {
+      fallDamageMaxVelPerTick = readFinite(fdOff + 0x8c, fallDamageMaxVelPerTick);
+      fallDamageMinVelPerTick = readFinite(fdOff + 0x90, fallDamageMinVelPerTick);
+      fallDamageHarmfulVelPerTick = readFinite(fdOff + 0x94, fallDamageHarmfulVelPerTick);
+    }
+  }
+
+  // Locate multiplayer `bipd` via `matg+0x164` (`multiplayer_information` entry +0x10 `unit` ref),
+  // falling back to `characters\cyborg_mp\cyborg_mp`, then `matg+0x170` entry +0x00 `unit` ref.
+  let bipdMetaOff = -1;
+  const mpCount = buf.readUInt32LE(matgMetaOff + 0x164);
+  const mpPtr = buf.readUInt32LE(matgMetaOff + 0x168);
+  if (mpCount > 0 && mpPtr !== 0) {
+    const mpOff = ctx.tagPtrToOff(mpPtr);
+    if (mpOff >= 0 && mpOff + 0x20 <= buf.length && readTagId(buf, mpOff + 0x10) === "bipd") {
+      const unitDatum = buf.readUInt32LE(mpOff + 0x1c);
+      const unitIdx = unitDatum & 0xffff;
+      if (unitDatum !== 0xffffffff && unitIdx < ctx.tagCount) {
+        const off = ctx.tagPtrToOff(
+          buf.readUInt32LE(ctx.indexOffset + 0x28 + unitIdx * 0x20 + 0x14),
+        );
+        if (off >= 0 && off + 0x4e4 <= buf.length) {
+          bipdMetaOff = off;
+        }
+      }
+    }
+  }
+  if (bipdMetaOff < 0 && cyborgMpMetaOff >= 0) {
+    bipdMetaOff = cyborgMpMetaOff;
+  }
+  if (bipdMetaOff < 0 && readTagId(buf, piOff + 0x00) === "bipd") {
+    const unitDatum = buf.readUInt32LE(piOff + 0x0c);
+    const unitIdx = unitDatum & 0xffff;
+    if (unitDatum !== 0xffffffff && unitIdx < ctx.tagCount) {
+      const off = ctx.tagPtrToOff(
+        buf.readUInt32LE(ctx.indexOffset + 0x28 + unitIdx * 0x20 + 0x14),
+      );
+      if (off >= 0 && off + 0x4e4 <= buf.length) {
+        bipdMetaOff = off;
+      }
+    }
+  }
+
+  if (bipdMetaOff < 0) {
+    return null;
+  }
+
+  const d = DEFAULT_BIPED_PHYSICS_CONFIG;
+  return {
+    runForwardSpeed: readFinite(piOff + 0x34, d.runForwardSpeed),
+    runBackwardSpeed: readFinite(piOff + 0x38, d.runBackwardSpeed),
+    runSidewaysSpeed: readFinite(piOff + 0x3c, d.runSidewaysSpeed),
+    runAccelPerSec: readFinite(piOff + 0x40, d.runAccelPerSec),
+    sneakForwardSpeed: readFinite(piOff + 0x44, d.sneakForwardSpeed),
+    sneakBackwardSpeed: readFinite(piOff + 0x48, d.sneakBackwardSpeed),
+    sneakSidewaysSpeed: readFinite(piOff + 0x4c, d.sneakSidewaysSpeed),
+    sneakAccelPerSec: readFinite(piOff + 0x50, d.sneakAccelPerSec),
+    airborneAccelPerSec: readFinite(piOff + 0x54, d.airborneAccelPerSec),
+    fallDamageMaxVelPerTick,
+    fallDamageMinVelPerTick,
+    fallDamageHarmfulVelPerTick,
+    slopeDownScale: readFinite(bipdMetaOff + 0x364, d.slopeDownScale),
+    slopeUpScale: readFinite(bipdMetaOff + 0x370, d.slopeUpScale),
+    jumpVelocityPerTick: readFinite(bipdMetaOff + 0x3b4, d.jumpVelocityPerTick),
+    softLandingMaxDurationSec: readFinite(bipdMetaOff + 0x3d4, d.softLandingMaxDurationSec),
+    hardLandingMaxDurationSec: readFinite(bipdMetaOff + 0x3d8, d.hardLandingMaxDurationSec),
+    softLandingVelocityPerSec: readFinite(bipdMetaOff + 0x3dc, d.softLandingVelocityPerSec),
+    hardLandingVelocityPerSec: readFinite(bipdMetaOff + 0x3e0, d.hardLandingVelocityPerSec),
+    maxFallVelocityPerSec: readFinite(bipdMetaOff + 0x3e4, d.maxFallVelocityPerSec),
+    standingCameraHeight: readFinite(bipdMetaOff + 0x400, d.standingCameraHeight),
+    crouchingCameraHeight: readFinite(bipdMetaOff + 0x404, d.crouchingCameraHeight),
+    standingHeight: readFinite(bipdMetaOff + 0x424, d.standingHeight),
+    crouchHeight: readFinite(bipdMetaOff + 0x428, d.crouchHeight),
+    bipedRadius: readFinite(bipdMetaOff + 0x42c, d.bipedRadius),
+    crouchTransitionPerTick: readFinite(bipdMetaOff + 0x4cc, d.crouchTransitionPerTick),
+    maxWalkableNormalZ: readFinite(bipdMetaOff + 0x4d0, d.maxWalkableNormalZ),
+    slopeDownStart: readFinite(bipdMetaOff + 0x4d4, d.slopeDownStart),
+    slopeDownMax: readFinite(bipdMetaOff + 0x4d8, d.slopeDownMax),
+    slopeUpStart: readFinite(bipdMetaOff + 0x4dc, d.slopeUpStart),
+    slopeUpMax: readFinite(bipdMetaOff + 0x4e0, d.slopeUpMax),
+  };
 }
 
 /**
@@ -1157,7 +1524,12 @@ function extractCollisionBsp(
   ceilingTriangles: CeilingTri[],
   transform?: Transform3,
   source?: string,
+  bounds?: MapBounds,
 ): void {
+  if (collOff < 0 || collOff + 8 * 12 > buf.length) {
+    return;
+  }
+  const pCount = buf.readUInt32LE(collOff + 1 * 12);
   const pOff = ptrToOff(buf.readUInt32LE(collOff + 1 * 12 + 4));
   const sCount = buf.readUInt32LE(collOff + 5 * 12);
   const sOff = ptrToOff(buf.readUInt32LE(collOff + 5 * 12 + 4));
@@ -1166,7 +1538,15 @@ function extractCollisionBsp(
   const vCount = buf.readUInt32LE(collOff + 7 * 12);
   const vOff = ptrToOff(buf.readUInt32LE(collOff + 7 * 12 + 4));
 
-  if (sCount === 0 || eCount === 0 || vCount === 0) {
+  if (pCount === 0 || sCount === 0 || eCount === 0 || vCount === 0) {
+    return;
+  }
+  if (
+    pOff < 0 || pOff + pCount * 16 > buf.length ||
+    sOff < 0 || sOff + sCount * 12 > buf.length ||
+    eOff < 0 || eOff + eCount * 24 > buf.length ||
+    vOff < 0 || vOff + vCount * 16 > buf.length
+  ) {
     return;
   }
 
@@ -1178,14 +1558,28 @@ function extractCollisionBsp(
     const lx = buf.readFloatLE(o);
     const ly = buf.readFloatLE(o + 4);
     const lz = buf.readFloatLE(o + 8);
+    let wx: number;
+    let wy: number;
+    let wz: number;
     if (transform) {
-      vx[i] = transform.m00 * lx + transform.m01 * ly + transform.m02 * lz + transform.tx;
-      vy[i] = transform.m10 * lx + transform.m11 * ly + transform.m12 * lz + transform.ty;
-      vz[i] = transform.m20 * lx + transform.m21 * ly + transform.m22 * lz + transform.tz;
+      wx = transform.m00 * lx + transform.m01 * ly + transform.m02 * lz + transform.tx;
+      wy = transform.m10 * lx + transform.m11 * ly + transform.m12 * lz + transform.ty;
+      wz = transform.m20 * lx + transform.m21 * ly + transform.m22 * lz + transform.tz;
     } else {
-      vx[i] = lx;
-      vy[i] = ly;
-      vz[i] = lz;
+      wx = lx;
+      wy = ly;
+      wz = lz;
+    }
+    vx[i] = wx;
+    vy[i] = wy;
+    vz[i] = wz;
+    if (bounds && Number.isFinite(wx) && Number.isFinite(wy) && Number.isFinite(wz)) {
+      if (wx < bounds.minX) bounds.minX = wx;
+      if (wx > bounds.maxX) bounds.maxX = wx;
+      if (wy < bounds.minY) bounds.minY = wy;
+      if (wy > bounds.maxY) bounds.maxY = wy;
+      if (wz < bounds.minZ) bounds.minZ = wz;
+      if (wz > bounds.maxZ) bounds.maxZ = wz;
     }
   }
 
@@ -1194,6 +1588,9 @@ function extractCollisionBsp(
     const rawPlane = buf.readInt32LE(so);
     const flipped = (rawPlane & 0x80000000) !== 0;
     const pIdx = rawPlane & 0x7fffffff;
+    if (pIdx < 0 || pIdx >= pCount) {
+      continue;
+    }
     const planeOff = pOff + pIdx * 16;
     let nx = buf.readFloatLE(planeOff);
     let ny = buf.readFloatLE(planeOff + 4);
@@ -1212,11 +1609,12 @@ function extractCollisionBsp(
       nz = rnz;
     }
     const nLen = Math.hypot(nx, ny, nz);
-    if (nLen > 1e-6) {
-      nx /= nLen;
-      ny /= nLen;
-      nz /= nLen;
+    if (!Number.isFinite(nLen) || nLen <= 1e-6) {
+      continue;
     }
+    nx /= nLen;
+    ny /= nLen;
+    nz /= nLen;
     const surfaceFlags = buf.readUInt8(so + 8);
     const twoSided = (surfaceFlags & SURFACE_FLAG_TWO_SIDED) !== 0;
 
@@ -1230,6 +1628,9 @@ function extractCollisionBsp(
     }
 
     const firstEdge = buf.readInt32LE(so + 4);
+    if (firstEdge < 0 || firstEdge >= eCount) {
+      continue;
+    }
     const loop: number[] = [];
     let e = firstEdge;
     let guard = 0;
@@ -1237,6 +1638,9 @@ function extractCollisionBsp(
       const eo = eOff + e * 24;
       const sv = buf.readInt32LE(eo);
       const ev = buf.readInt32LE(eo + 4);
+      if (sv < 0 || sv >= vCount || ev < 0 || ev >= vCount) {
+        break;
+      }
       const fwd = buf.readInt32LE(eo + 8);
       const rev = buf.readInt32LE(eo + 12);
       const left = buf.readInt32LE(eo + 16);
@@ -1265,6 +1669,9 @@ function extractCollisionBsp(
     const ax = vx[ia];
     const ay = vy[ia];
     const az = vz[ia];
+    if (!Number.isFinite(ax) || !Number.isFinite(ay) || !Number.isFinite(az)) {
+      continue;
+    }
     for (let i = 1; i + 1 < loop.length; i++) {
       const ib = loop[i];
       const ic = loop[i + 1];
@@ -1274,6 +1681,27 @@ function extractCollisionBsp(
       const cx = vx[ic];
       const cy = vy[ic];
       const cz = vz[ic];
+      if (
+        !Number.isFinite(bx) || !Number.isFinite(by) || !Number.isFinite(bz) ||
+        !Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(cz)
+      ) {
+        continue;
+      }
+      // Skip zero-area / degenerate triangles.
+      const ux = bx - ax;
+      const uy = by - ay;
+      const uz = bz - az;
+      const wx = cx - ax;
+      const wy = cy - ay;
+      const wz = cz - az;
+      const area2 = Math.hypot(
+        uy * wz - uz * wy,
+        uz * wx - ux * wz,
+        ux * wy - uy * wx,
+      );
+      if (!Number.isFinite(area2) || area2 <= 1e-8) {
+        continue;
+      }
       const emitTri = (
         tax: number, tay: number, taz: number,
         tbx: number, tby: number, tbz: number,
@@ -1336,6 +1764,10 @@ export interface BspStats {
   sceneryFloorTris: number;
   sceneryWallTris: number;
   sceneryCeilingTris: number;
+  climbableTris?: number;
+  twoSidedTris?: number;
+  invisibleTris?: number;
+  sbspBounds?: MapBounds | null;
 }
 
 export class SbspFloorSampler {
@@ -1343,6 +1775,9 @@ export class SbspFloorSampler {
   private readonly wallTriangles: readonly WallTri[];
   private readonly ceilingTriangles: readonly CeilingTri[];
   readonly stats: BspStats;
+  readonly spawnPoints: readonly MapSpawnPoint[];
+  readonly physicsConfig: BipedPhysicsConfig | null;
+  readonly bounds: MapBounds | null;
   private readonly wallGrid = new Map<number, number[]>();
   private readonly ceilingGrid = new Map<number, number[]>();
   private readonly floorGrid = new Map<number, number[]>();
@@ -1360,10 +1795,16 @@ export class SbspFloorSampler {
     wallTriangles: readonly WallTri[] = [],
     stats?: BspStats,
     ceilingTriangles: readonly CeilingTri[] = [],
+    spawnPoints: readonly MapSpawnPoint[] = [],
+    physicsConfig: BipedPhysicsConfig | null = null,
+    bounds: MapBounds | null = null,
   ) {
     this.triangles = triangles;
     this.wallTriangles = wallTriangles;
     this.ceilingTriangles = ceilingTriangles;
+    this.spawnPoints = spawnPoints;
+    this.physicsConfig = physicsConfig;
+    this.bounds = bounds ?? stats?.sbspBounds ?? null;
     this.stats = stats ?? {
       sbspFloorTris: triangles.length,
       sbspWallTris: wallTriangles.length,
@@ -1372,6 +1813,7 @@ export class SbspFloorSampler {
       sceneryFloorTris: 0,
       sceneryWallTris: 0,
       sceneryCeilingTris: 0,
+      sbspBounds: this.bounds,
     };
     this.seenStamps = new Int32Array(wallTriangles.length);
     this.ceilSeenStamps = new Int32Array(ceilingTriangles.length);
@@ -1445,6 +1887,52 @@ export class SbspFloorSampler {
 
   get ceilingTriangleCount(): number {
     return this.ceilingTriangles.length;
+  }
+
+  /**
+   * Returns summary records for all indexed climbable (`surfaceFlags & 0x04`)
+   * wall triangles, useful for ladder validation across maps.
+   */
+  getClimbableSurfaces(): Array<{
+    cx: number;
+    cy: number;
+    cz: number;
+    nx: number;
+    ny: number;
+    nz: number;
+    minZ: number;
+    maxZ: number;
+    source?: string;
+  }> {
+    const out: Array<{
+      cx: number;
+      cy: number;
+      cz: number;
+      nx: number;
+      ny: number;
+      nz: number;
+      minZ: number;
+      maxZ: number;
+      source?: string;
+    }> = [];
+    for (let i = 0; i < this.wallTriangles.length; i++) {
+      const t = this.wallTriangles[i];
+      if (((t.surfaceFlags ?? 0) & SURFACE_FLAG_CLIMBABLE) === 0) {
+        continue;
+      }
+      out.push({
+        cx: (t.ax + t.bx + t.cx) / 3,
+        cy: (t.ay + t.by + t.cy) / 3,
+        cz: (t.az + t.bz + t.cz) / 3,
+        nx: t.nx,
+        ny: t.ny,
+        nz: t.nz,
+        minZ: t.minZ,
+        maxZ: t.maxZ,
+        source: t.source,
+      });
+    }
+    return out;
   }
 
   /**
@@ -2963,48 +3451,121 @@ export class SbspFloorSampler {
   }
 
   /**
-   * Loads and parses the first `sbsp` collision BSP from a Halo CE PC `.map` file.
+   * Loads and parses a `sbsp` collision BSP from a Halo CE PC `.map` file.
+   * When `bspIndex` is omitted on multi-BSP maps, automatically selects the
+   * first BSP whose collision bounds contain `spawnPoints[0]` (falling back to `0`).
    */
-  static fromMapFile(mapPath: string, minNormalZ = DEFAULT_MIN_NORMAL_Z): SbspFloorSampler {
+  static fromMapFile(
+    mapPath: string,
+    minNormalZ = DEFAULT_MIN_NORMAL_Z,
+    bspIndex?: number,
+  ): SbspFloorSampler {
     const buf = fs.readFileSync(mapPath);
-    return SbspFloorSampler.fromBuffer(buf, minNormalZ);
+    return SbspFloorSampler.fromBuffer(buf, minNormalZ, bspIndex);
   }
 
-  static fromBuffer(buf: Buffer, minNormalZ = DEFAULT_MIN_NORMAL_Z): SbspFloorSampler {
-    const indexOffset = buf.readUInt32LE(0x10);
-    const tagArrayBase = buf.readUInt32LE(indexOffset + 0x00);
-    const scenarioDatum = buf.readUInt32LE(indexOffset + 0x04);
-    const tagCount = buf.readUInt32LE(indexOffset + 0x0c);
-    const baseAddr = tagArrayBase - 0x28;
-    const tagPtrToOff = (ptr: number) => ptr - baseAddr + indexOffset;
-
-    const scnrTagIdx = scenarioDatum & 0xffff;
-    const scnrEntry = indexOffset + 0x28 + scnrTagIdx * 0x20;
-    const scnrMetaOff = tagPtrToOff(buf.readUInt32LE(scnrEntry + 0x14));
-
-    // Scenario `structure_bsps` reflexive at offset 0x5A4
-    const bspCount = buf.readUInt32LE(scnrMetaOff + 0x5a4);
-    if (bspCount < 1) {
+  static fromBuffer(
+    buf: Buffer,
+    minNormalZ = DEFAULT_MIN_NORMAL_Z,
+    bspIndex?: number,
+  ): SbspFloorSampler {
+    const ctx = getMapTagContext(buf);
+    if (!ctx) {
       return new SbspFloorSampler([]);
     }
-    const bspOff = tagPtrToOff(buf.readUInt32LE(scnrMetaOff + 0x5a8));
+    const { indexOffset, tagCount, scnrMetaOff, tagPtrToOff } = ctx;
+    const spawnPoints = parseMapSpawnPoints(buf);
+    const physicsConfig = parseMapPhysicsConfig(buf);
+
+    // Scenario `structure_bsps` reflexive at offset 0x5A4 (entry stride 0x20)
+    const bspCount = buf.readUInt32LE(scnrMetaOff + 0x5a4);
+    if (bspCount < 1) {
+      return new SbspFloorSampler([], [], undefined, [], spawnPoints, physicsConfig, null);
+    }
+    const bspTableOff = tagPtrToOff(buf.readUInt32LE(scnrMetaOff + 0x5a8));
+    if (bspTableOff < 0 || bspTableOff + 0x10 > buf.length) {
+      return new SbspFloorSampler([], [], undefined, [], spawnPoints, physicsConfig, null);
+    }
+
+    let selectedBsp = bspIndex !== undefined && bspIndex >= 0 && bspIndex < bspCount ? bspIndex : 0;
+    if (bspIndex === undefined && bspCount > 1 && spawnPoints.length > 0) {
+      const sp0 = spawnPoints[0];
+      for (let b = 0; b < bspCount; b++) {
+        const entryOff = bspTableOff + b * 0x20;
+        if (entryOff + 0x10 > buf.length) break;
+        const fOff = buf.readUInt32LE(entryOff + 0x00);
+        const magic = buf.readUInt32LE(entryOff + 0x08);
+        if (fOff + 4 > buf.length) continue;
+        const ptrFn = (ptr: number) => ptr - magic + fOff;
+        const hdrOff = ptrFn(buf.readUInt32LE(fOff));
+        if (hdrOff < 0 || hdrOff + 0xb8 > buf.length) continue;
+        if (buf.readUInt32LE(hdrOff + 0xb0) < 1) continue;
+        const cOff = ptrFn(buf.readUInt32LE(hdrOff + 0xb4));
+        if (cOff < 0 || cOff + 8 * 12 > buf.length) continue;
+        const vCount = buf.readUInt32LE(cOff + 7 * 12);
+        const vOff = ptrFn(buf.readUInt32LE(cOff + 7 * 12 + 4));
+        if (vCount === 0 || vOff < 0 || vOff + vCount * 16 > buf.length) continue;
+        let minX = Infinity, maxX = -Infinity;
+        let minY = Infinity, maxY = -Infinity;
+        let minZ = Infinity, maxZ = -Infinity;
+        for (let vi = 0; vi < vCount; vi++) {
+          const vo = vOff + vi * 16;
+          const x = buf.readFloatLE(vo);
+          const y = buf.readFloatLE(vo + 4);
+          const z = buf.readFloatLE(vo + 8);
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+          if (z < minZ) minZ = z;
+          if (z > maxZ) maxZ = z;
+        }
+        if (
+          sp0.x >= minX && sp0.x <= maxX &&
+          sp0.y >= minY && sp0.y <= maxY &&
+          sp0.z >= minZ && sp0.z <= maxZ
+        ) {
+          selectedBsp = b;
+          break;
+        }
+      }
+    }
+
+    const bspOff = bspTableOff + selectedBsp * 0x20;
+    if (bspOff < 0 || bspOff + 0x10 > buf.length) {
+      return new SbspFloorSampler([], [], undefined, [], spawnPoints, physicsConfig, null);
+    }
     const sbspFileOff = buf.readUInt32LE(bspOff + 0x00);
     const sbspMagic = buf.readUInt32LE(bspOff + 0x08);
+    if (sbspFileOff + 4 > buf.length) {
+      return new SbspFloorSampler([], [], undefined, [], spawnPoints, physicsConfig, null);
+    }
     const sbspPtrToOff = (ptr: number) => ptr - sbspMagic + sbspFileOff;
 
     const sbspHdrPtr = buf.readUInt32LE(sbspFileOff);
     const sbspHdrOff = sbspPtrToOff(sbspHdrPtr);
+    if (sbspHdrOff < 0 || sbspHdrOff + 0xb8 > buf.length) {
+      return new SbspFloorSampler([], [], undefined, [], spawnPoints, physicsConfig, null);
+    }
 
     // `collision_bsp` reflexive at sbsp header offset 0xB0
     const collCount = buf.readUInt32LE(sbspHdrOff + 0xb0);
     if (collCount < 1) {
-      return new SbspFloorSampler([]);
+      return new SbspFloorSampler([], [], undefined, [], spawnPoints, physicsConfig, null);
     }
     const collOff = sbspPtrToOff(buf.readUInt32LE(sbspHdrOff + 0xb4));
 
     const triangles: FloorTri[] = [];
     const wallTriangles: WallTri[] = [];
     const ceilingTriangles: CeilingTri[] = [];
+    const rawBounds: MapBounds = {
+      minX: Infinity,
+      maxX: -Infinity,
+      minY: Infinity,
+      maxY: -Infinity,
+      minZ: Infinity,
+      maxZ: -Infinity,
+    };
     extractCollisionBsp(
       buf,
       collOff,
@@ -3015,7 +3576,9 @@ export class SbspFloorSampler {
       ceilingTriangles,
       undefined,
       "sbsp",
+      rawBounds,
     );
+    const sbspBounds: MapBounds | null = Number.isFinite(rawBounds.minX) ? rawBounds : null;
 
     const sbspFloorTris = triangles.length;
     const sbspWallTris = wallTriangles.length;
@@ -3041,7 +3604,7 @@ export class SbspFloorSampler {
         const palNodeXforms: Array<Transform3[] | null> = new Array(palCount).fill(null);
         for (let i = 0; i < palCount; i++) {
           const eo = palOff + i * 0x30;
-          if (eo + 0x10 > buf.length) {
+          if (eo < 0 || eo + 0x10 > buf.length) {
             break;
           }
           const scenDatum = buf.readUInt32LE(eo + 0x0c);
@@ -3055,7 +3618,7 @@ export class SbspFloorSampler {
           const scenTagEntry = indexOffset + 0x28 + scenIdx * 0x20;
           palShortNames[i] = readTagShortName(buf, tagPtrToOff(buf.readUInt32LE(scenTagEntry + 0x10)));
           const scenMetaOff = tagPtrToOff(buf.readUInt32LE(scenTagEntry + 0x14));
-          if (scenMetaOff + 0x80 > buf.length) {
+          if (scenMetaOff < 0 || scenMetaOff + 0x80 > buf.length) {
             continue;
           }
           if (readTagId(buf, scenMetaOff + 0x70) !== "coll") {
@@ -3071,7 +3634,7 @@ export class SbspFloorSampler {
           }
           const collTagEntry = indexOffset + 0x28 + collIdx * 0x20;
           const collMetaOff = tagPtrToOff(buf.readUInt32LE(collTagEntry + 0x14));
-          if (collMetaOff + 0x298 <= buf.length) {
+          if (collMetaOff >= 0 && collMetaOff + 0x298 <= buf.length) {
             palCollOffs[i] = collMetaOff;
           }
 
@@ -3083,38 +3646,47 @@ export class SbspFloorSampler {
               if (mod2Idx < tagCount) {
                 const mod2TagEntry = indexOffset + 0x28 + mod2Idx * 0x20;
                 const mod2MetaOff = tagPtrToOff(buf.readUInt32LE(mod2TagEntry + 0x14));
-                if (mod2MetaOff + 0xc0 <= buf.length) {
+                if (mod2MetaOff >= 0 && mod2MetaOff + 0xc0 <= buf.length) {
                   const mNodeCount = buf.readUInt32LE(mod2MetaOff + 0xb8);
                   const mNodePtr = buf.readUInt32LE(mod2MetaOff + 0xbc);
                   if (mNodeCount > 0 && mNodePtr !== 0) {
                     const mNodeOff = tagPtrToOff(mNodePtr);
-                    const localXforms: Transform3[] = [];
-                    const parents: number[] = [];
-                    for (let mn = 0; mn < mNodeCount; mn++) {
-                      const mno = mNodeOff + mn * 0x9c;
-                      if (mno + 0x44 > buf.length) {
-                        break;
+                    if (mNodeOff >= 0) {
+                      const localXforms: Transform3[] = [];
+                      const parents: number[] = [];
+                      for (let mn = 0; mn < mNodeCount; mn++) {
+                        const mno = mNodeOff + mn * 0x9c;
+                        if (mno + 0x44 > buf.length) {
+                          break;
+                        }
+                        const parentIdx = buf.readInt16LE(mno + 0x24);
+                        const ntx = buf.readFloatLE(mno + 0x28);
+                        const nty = buf.readFloatLE(mno + 0x2c);
+                        const ntz = buf.readFloatLE(mno + 0x30);
+                        const nqx = buf.readFloatLE(mno + 0x34);
+                        const nqy = buf.readFloatLE(mno + 0x38);
+                        const nqz = buf.readFloatLE(mno + 0x3c);
+                        const nqw = buf.readFloatLE(mno + 0x40);
+                        const valid =
+                          Number.isFinite(ntx) && Number.isFinite(nty) && Number.isFinite(ntz) &&
+                          Number.isFinite(nqx) && Number.isFinite(nqy) && Number.isFinite(nqz) && Number.isFinite(nqw);
+                        parents.push(parentIdx);
+                        localXforms.push(
+                          valid
+                            ? quaternionToTransform3(ntx, nty, ntz, nqx, nqy, nqz, nqw)
+                            : quaternionToTransform3(0, 0, 0, 0, 0, 0, 1),
+                        );
                       }
-                      const parentIdx = buf.readInt16LE(mno + 0x24);
-                      const ntx = buf.readFloatLE(mno + 0x28);
-                      const nty = buf.readFloatLE(mno + 0x2c);
-                      const ntz = buf.readFloatLE(mno + 0x30);
-                      const nqx = buf.readFloatLE(mno + 0x34);
-                      const nqy = buf.readFloatLE(mno + 0x38);
-                      const nqz = buf.readFloatLE(mno + 0x3c);
-                      const nqw = buf.readFloatLE(mno + 0x40);
-                      parents.push(parentIdx);
-                      localXforms.push(quaternionToTransform3(ntx, nty, ntz, nqx, nqy, nqz, nqw));
+                      const modelXforms: Transform3[] = new Array(localXforms.length);
+                      for (let mn = 0; mn < localXforms.length; mn++) {
+                        const p = parents[mn];
+                        modelXforms[mn] =
+                          p >= 0 && p < mn
+                            ? multiplyTransform3(modelXforms[p], localXforms[mn])
+                            : localXforms[mn];
+                      }
+                      palNodeXforms[i] = modelXforms;
                     }
-                    const modelXforms: Transform3[] = new Array(localXforms.length);
-                    for (let mn = 0; mn < localXforms.length; mn++) {
-                      const p = parents[mn];
-                      modelXforms[mn] =
-                        p >= 0 && p < mn
-                          ? multiplyTransform3(modelXforms[p], localXforms[mn])
-                          : localXforms[mn];
-                    }
-                    palNodeXforms[i] = modelXforms;
                   }
                 }
               }
@@ -3127,91 +3699,107 @@ export class SbspFloorSampler {
         let skippedEmptyColl = 0;
         const loadedSceneryLogs: string[] = [];
 
-        for (let i = 0; i < spCount; i++) {
-          const po = spOff + i * 0x48;
-          if (po + 0x20 > buf.length) {
-            break;
-          }
-          const typeIdx = buf.readInt16LE(po + 0x00);
-          const notPlacedFlags = buf.readUInt16LE(po + 0x04);
-          if ((notPlacedFlags & 1) !== 0 || typeIdx < 0 || typeIdx >= palCount) {
-            skippedNotPlaced++;
-            continue;
-          }
-          const collMetaOff = palCollOffs[typeIdx];
-          if (collMetaOff === null) {
-            skippedMissingColl++;
-            continue;
-          }
-
-          const desiredPerm = buf.readUInt16LE(po + 0x06);
-          const tx = buf.readFloatLE(po + 0x08);
-          const ty = buf.readFloatLE(po + 0x0c);
-          const tz = buf.readFloatLE(po + 0x10);
-          const yaw = buf.readFloatLE(po + 0x14);
-          const pitch = buf.readFloatLE(po + 0x18);
-          const roll = buf.readFloatLE(po + 0x1c);
-          const xform = buildSceneryTransform(tx, ty, tz, yaw, pitch, roll);
-
-          // `coll` nodes reflexive at offset 0x28C (node stride 0x40, `bsps` at +0x34, bsp stride 0x60)
-          const nodeCount = buf.readUInt32LE(collMetaOff + 0x28c);
-          const nodePtr = buf.readUInt32LE(collMetaOff + 0x290);
-          if (nodeCount === 0 || nodePtr === 0) {
-            skippedEmptyColl++;
-            continue;
-          }
-          const nodeOff = tagPtrToOff(nodePtr);
-          const source = `scen:${palShortNames[typeIdx]}[${i}]`;
-          const beforeF = triangles.length;
-          const beforeW = wallTriangles.length;
-          const beforeC = ceilingTriangles.length;
-          let loadedAnyBsp = false;
-          for (let n = 0; n < nodeCount; n++) {
-            const no = nodeOff + n * 0x40;
-            if (no + 0x40 > buf.length) {
+        if (spOff >= 0) {
+          for (let i = 0; i < spCount; i++) {
+            const po = spOff + i * 0x48;
+            if (po + 0x20 > buf.length) {
               break;
             }
-            const nodeBspCount = buf.readUInt32LE(no + 0x34);
-            const nodeBspPtr = buf.readUInt32LE(no + 0x38);
-            if (nodeBspCount === 0 || nodeBspPtr === 0) {
+            const typeIdx = buf.readInt16LE(po + 0x00);
+            const notPlacedFlags = buf.readUInt16LE(po + 0x04);
+            if ((notPlacedFlags & 1) !== 0 || typeIdx < 0 || typeIdx >= palCount) {
+              skippedNotPlaced++;
               continue;
             }
-            const nodeBspOff = tagPtrToOff(nodeBspPtr);
-            const permIdx = desiredPerm < nodeBspCount ? desiredPerm : 0;
-            const bo = nodeBspOff + permIdx * 0x60;
-            if (bo + 0x60 > buf.length) {
+            const collMetaOff = palCollOffs[typeIdx];
+            if (collMetaOff === null) {
+              skippedMissingColl++;
               continue;
             }
-            const nodeXforms = palNodeXforms[typeIdx];
-            const finalXform =
-              nodeXforms && n < nodeXforms.length
-                ? multiplyTransform3(xform, nodeXforms[n])
-                : xform;
-            extractCollisionBsp(
-              buf,
-              bo,
-              tagPtrToOff,
-              minNormalZ,
-              triangles,
-              wallTriangles,
-              ceilingTriangles,
-              finalXform,
-              source,
-            );
-            loadedAnyBsp = true;
-          }
-          if (loadedAnyBsp) {
-            sceneryPlacements++;
-            if (debugColl) {
-              const df = triangles.length - beforeF;
-              const dw = wallTriangles.length - beforeW;
-              const dc = ceilingTriangles.length - beforeC;
-              loadedSceneryLogs.push(
-                `  ${source} pos=(${tx.toFixed(2)},${ty.toFixed(2)},${tz.toFixed(2)}) ypr=(${yaw.toFixed(2)},${pitch.toFixed(2)},${roll.toFixed(2)}) f=${df} w=${dw} c=${dc}`,
+
+            const desiredPerm = buf.readUInt16LE(po + 0x06);
+            const tx = buf.readFloatLE(po + 0x08);
+            const ty = buf.readFloatLE(po + 0x0c);
+            const tz = buf.readFloatLE(po + 0x10);
+            const yaw = buf.readFloatLE(po + 0x14);
+            const pitch = buf.readFloatLE(po + 0x18);
+            const roll = buf.readFloatLE(po + 0x1c);
+            if (
+              !Number.isFinite(tx) || !Number.isFinite(ty) || !Number.isFinite(tz) ||
+              !Number.isFinite(yaw) || !Number.isFinite(pitch) || !Number.isFinite(roll)
+            ) {
+              skippedEmptyColl++;
+              continue;
+            }
+            const xform = buildSceneryTransform(tx, ty, tz, yaw, pitch, roll);
+
+            // `coll` nodes reflexive at offset 0x28C (node stride 0x40, `bsps` at +0x34, bsp stride 0x60)
+            const nodeCount = buf.readUInt32LE(collMetaOff + 0x28c);
+            const nodePtr = buf.readUInt32LE(collMetaOff + 0x290);
+            if (nodeCount === 0 || nodePtr === 0) {
+              skippedEmptyColl++;
+              continue;
+            }
+            const nodeOff = tagPtrToOff(nodePtr);
+            if (nodeOff < 0) {
+              skippedEmptyColl++;
+              continue;
+            }
+            const source = `scen:${palShortNames[typeIdx]}[${i}]`;
+            const beforeF = triangles.length;
+            const beforeW = wallTriangles.length;
+            const beforeC = ceilingTriangles.length;
+            let loadedAnyBsp = false;
+            for (let n = 0; n < nodeCount; n++) {
+              const no = nodeOff + n * 0x40;
+              if (no + 0x40 > buf.length) {
+                break;
+              }
+              const nodeBspCount = buf.readUInt32LE(no + 0x34);
+              const nodeBspPtr = buf.readUInt32LE(no + 0x38);
+              if (nodeBspCount === 0 || nodeBspPtr === 0) {
+                continue;
+              }
+              const nodeBspOff = tagPtrToOff(nodeBspPtr);
+              if (nodeBspOff < 0) {
+                continue;
+              }
+              const permIdx = desiredPerm < nodeBspCount ? desiredPerm : 0;
+              const bo = nodeBspOff + permIdx * 0x60;
+              if (bo + 0x60 > buf.length) {
+                continue;
+              }
+              const nodeXforms = palNodeXforms[typeIdx];
+              const finalXform =
+                nodeXforms && n < nodeXforms.length
+                  ? multiplyTransform3(xform, nodeXforms[n])
+                  : xform;
+              extractCollisionBsp(
+                buf,
+                bo,
+                tagPtrToOff,
+                minNormalZ,
+                triangles,
+                wallTriangles,
+                ceilingTriangles,
+                finalXform,
+                source,
               );
+              loadedAnyBsp = true;
             }
-          } else {
-            skippedEmptyColl++;
+            if (loadedAnyBsp) {
+              sceneryPlacements++;
+              if (debugColl) {
+                const df = triangles.length - beforeF;
+                const dw = wallTriangles.length - beforeW;
+                const dc = ceilingTriangles.length - beforeC;
+                loadedSceneryLogs.push(
+                  `  ${source} pos=(${tx.toFixed(2)},${ty.toFixed(2)},${tz.toFixed(2)}) ypr=(${yaw.toFixed(2)},${pitch.toFixed(2)},${roll.toFixed(2)}) f=${df} w=${dw} c=${dc}`,
+                );
+              }
+            } else {
+              skippedEmptyColl++;
+            }
           }
         }
 
@@ -3226,6 +3814,28 @@ export class SbspFloorSampler {
       }
     }
 
+    let climbableTris = 0;
+    let twoSidedTris = 0;
+    let invisibleTris = 0;
+    for (let i = 0; i < triangles.length; i++) {
+      const f = triangles[i].surfaceFlags ?? 0;
+      if (f & SURFACE_FLAG_CLIMBABLE) climbableTris++;
+      if (f & SURFACE_FLAG_TWO_SIDED) twoSidedTris++;
+      if (f & SURFACE_FLAG_INVISIBLE) invisibleTris++;
+    }
+    for (let i = 0; i < wallTriangles.length; i++) {
+      const f = wallTriangles[i].surfaceFlags ?? 0;
+      if (f & SURFACE_FLAG_CLIMBABLE) climbableTris++;
+      if (f & SURFACE_FLAG_TWO_SIDED) twoSidedTris++;
+      if (f & SURFACE_FLAG_INVISIBLE) invisibleTris++;
+    }
+    for (let i = 0; i < ceilingTriangles.length; i++) {
+      const f = ceilingTriangles[i].surfaceFlags ?? 0;
+      if (f & SURFACE_FLAG_CLIMBABLE) climbableTris++;
+      if (f & SURFACE_FLAG_TWO_SIDED) twoSidedTris++;
+      if (f & SURFACE_FLAG_INVISIBLE) invisibleTris++;
+    }
+
     const stats: BspStats = {
       sbspFloorTris,
       sbspWallTris,
@@ -3234,9 +3844,54 @@ export class SbspFloorSampler {
       sceneryFloorTris: triangles.length - sbspFloorTris,
       sceneryWallTris: wallTriangles.length - sbspWallTris,
       sceneryCeilingTris: ceilingTriangles.length - sbspCeilingTris,
+      climbableTris,
+      twoSidedTris,
+      invisibleTris,
+      sbspBounds,
     };
-    return new SbspFloorSampler(triangles, wallTriangles, stats, ceilingTriangles);
+    return new SbspFloorSampler(
+      triangles,
+      wallTriangles,
+      stats,
+      ceilingTriangles,
+      spawnPoints,
+      physicsConfig,
+      sbspBounds,
+    );
   }
+}
+
+/**
+ * Loads combined map physics data (`SbspFloorSampler`, `scnr+0x354` spawn points,
+ * and `matg`/`bipd` physics config) from a `.map` file.
+ */
+export function loadMapPhysicsData(
+  mapPath: string,
+  minNormalZ = DEFAULT_MIN_NORMAL_Z,
+): MapPhysicsData {
+  const sampler = SbspFloorSampler.fromMapFile(mapPath, minNormalZ);
+  return {
+    sampler,
+    spawnPoints: [...sampler.spawnPoints],
+    physicsConfig: sampler.physicsConfig,
+  };
+}
+
+/**
+ * Attempts to load `MapPhysicsData` from `maps/<mapName>.map`
+ * relative to the repository root (works from both `server/` and repo root).
+ */
+export function tryLoadMapPhysicsData(mapName: string): MapPhysicsData | null {
+  const candidates = [
+    path.resolve(process.cwd(), "maps", `${mapName}.map`),
+    path.resolve(process.cwd(), "..", "maps", `${mapName}.map`),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return loadMapPhysicsData(candidate);
+    }
+  }
+  return null;
 }
 
 /**

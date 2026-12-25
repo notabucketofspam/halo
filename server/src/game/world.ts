@@ -5,9 +5,11 @@
 
 import { CONTROL_FLAG_CROUCH, CONTROL_FLAG_JUMP, type DigitalThrottle, type Vec3 } from "../net/codecs.js";
 import {
-  DEFAULT_BIPED_RADIUS,
+  DEFAULT_BIPED_PHYSICS_CONFIG,
   SURFACE_FLAG_CLIMBABLE,
+  type BipedPhysicsConfig,
   type FloorSample,
+  type MapSpawnPoint,
   type PillHit,
   type SbspFloorSampler,
 } from "./bsp.js";
@@ -63,23 +65,31 @@ export const LOCAL_POS_UPDATE_INTERVAL_TICKS = 15; // 500 ms = 2 Hz (verified in
  * (`0x005629d4..0x00562a6a`) using `cyborg_mp` `bipd` slope thresholds.
  * `dz` is the Z component of the unit movement vector projected onto the ground plane.
  */
-export function computeSlopeSpeedScale(dz: number): number {
-  if (dz <= SLOPE_DOWN_MAX) {
-    return SLOPE_DOWN_SCALE;
+export function computeSlopeSpeedScale(
+  dz: number,
+  cfg: Pick<
+    BipedPhysicsConfig,
+    "slopeDownMax" | "slopeDownStart" | "slopeDownScale" | "slopeUpStart" | "slopeUpMax" | "slopeUpScale"
+  > = DEFAULT_BIPED_PHYSICS_CONFIG,
+): number {
+  if (dz <= cfg.slopeDownMax) {
+    return cfg.slopeDownScale;
   }
-  if (dz < SLOPE_DOWN_START) {
+  if (dz < cfg.slopeDownStart) {
     return (
       1.0 +
-      ((SLOPE_DOWN_SCALE - 1.0) * (dz - SLOPE_DOWN_START)) / (SLOPE_DOWN_MAX - SLOPE_DOWN_START)
+      ((cfg.slopeDownScale - 1.0) * (dz - cfg.slopeDownStart)) /
+        (cfg.slopeDownMax - cfg.slopeDownStart)
     );
   }
-  if (dz >= SLOPE_UP_MAX) {
-    return SLOPE_UP_SCALE;
+  if (dz >= cfg.slopeUpMax) {
+    return cfg.slopeUpScale;
   }
-  if (dz > SLOPE_UP_START) {
+  if (dz > cfg.slopeUpStart) {
     return (
       1.0 +
-      ((SLOPE_UP_SCALE - 1.0) * (dz - SLOPE_UP_START)) / (SLOPE_UP_MAX - SLOPE_UP_START)
+      ((cfg.slopeUpScale - 1.0) * (dz - cfg.slopeUpStart)) /
+        (cfg.slopeUpMax - cfg.slopeUpStart)
     );
   }
   return 1.0;
@@ -146,6 +156,11 @@ export interface PlayerWorldState {
   baselineId: number; // 3-bit
 }
 
+export interface WorldStateOptions {
+  spawnPoints?: readonly MapSpawnPoint[];
+  physicsConfig?: Partial<BipedPhysicsConfig>;
+}
+
 export class WorldState {
   private readonly players = new Map<number, PlayerWorldState>();
   private readonly usedObjectIndices = new Set<number>();
@@ -153,9 +168,67 @@ export class WorldState {
   private readonly slayerScoresA = new Array<number>(16).fill(0);
   private readonly slayerScoresB = new Array<number>(16).fill(0);
   private readonly floorSampler: SbspFloorSampler | null;
+  private readonly spawnPoints: readonly MapSpawnPoint[];
+  private readonly hasMapSpawns: boolean;
+  readonly physics: BipedPhysicsConfig;
+  private readonly groundAccelPerTick: number;
+  private readonly sneakAccelPerTick: number;
+  private readonly airAccelPerTick: number;
+  private readonly softLandingVelocity: number;
+  private readonly hardLandingVelocity: number;
+  private readonly maxFallVelocity: number;
+  private readonly softLandingMaxDurationTicks: number;
+  private readonly hardLandingMaxDurationTicks: number;
 
-  constructor(floorSampler: SbspFloorSampler | null = null) {
+  constructor(floorSampler: SbspFloorSampler | null = null, options: WorldStateOptions = {}) {
     this.floorSampler = floorSampler;
+    const explicitSpawns = options.spawnPoints;
+    const samplerSpawns = floorSampler?.spawnPoints;
+    if (explicitSpawns && explicitSpawns.length > 0) {
+      this.spawnPoints = explicitSpawns;
+      this.hasMapSpawns = true;
+    } else if (samplerSpawns && samplerSpawns.length > 0) {
+      this.spawnPoints = samplerSpawns;
+      this.hasMapSpawns = true;
+    } else {
+      this.spawnPoints = BLOODGULCH_SPAWN_POINTS.map((pt) => ({
+        x: pt.x,
+        y: pt.y,
+        z: pt.z,
+        facing: 0,
+        teamIndex: 0,
+        bspIndex: 0,
+        type0: 0,
+        type1: 0,
+        type2: 0,
+        type3: 0,
+      }));
+      this.hasMapSpawns = false;
+    }
+
+    const baseCfg = floorSampler?.physicsConfig ?? DEFAULT_BIPED_PHYSICS_CONFIG;
+    this.physics = options.physicsConfig ? { ...baseCfg, ...options.physicsConfig } : { ...baseCfg };
+    this.groundAccelPerTick = Math.fround(this.physics.runAccelPerSec * TICK_DT);
+    this.sneakAccelPerTick = Math.fround(this.physics.sneakAccelPerSec * TICK_DT);
+    this.airAccelPerTick = Math.fround(this.physics.airborneAccelPerSec * TICK_DT);
+    this.softLandingVelocity = Math.fround(this.physics.softLandingVelocityPerSec * TICK_DT);
+    this.hardLandingVelocity = Math.fround(this.physics.hardLandingVelocityPerSec * TICK_DT);
+    this.maxFallVelocity = Math.fround(this.physics.maxFallVelocityPerSec * TICK_DT);
+    this.softLandingMaxDurationTicks = Math.fround(
+      Math.fround(this.physics.softLandingMaxDurationSec) * 30.0,
+    );
+    this.hardLandingMaxDurationTicks = Math.fround(
+      Math.fround(this.physics.hardLandingMaxDurationSec) * 30.0,
+    );
+  }
+
+  get spawnPointCount(): number {
+    return this.spawnPoints.length;
+  }
+
+  getSpawnPoint(slotIndex: number): MapSpawnPoint {
+    const idx = ((slotIndex % this.spawnPoints.length) + this.spawnPoints.length) % this.spawnPoints.length;
+    return { ...this.spawnPoints[idx] };
   }
 
   allocateObjectIndex(): number {
@@ -175,7 +248,7 @@ export class WorldState {
   }
 
   getSpawnPosition(slotIndex: number): Vec3 {
-    const pt = BLOODGULCH_SPAWN_POINTS[slotIndex % BLOODGULCH_SPAWN_POINTS.length];
+    const pt = this.getSpawnPoint(slotIndex);
     return { x: pt.x, y: pt.y, z: pt.z };
   }
 
@@ -184,9 +257,16 @@ export class WorldState {
     if (existing) {
       return existing;
     }
-    const spawnPos = this.getSpawnPosition(playerIndex);
+    const spawnPt = this.getSpawnPoint(playerIndex);
+    const spawnPos: Vec3 = { x: spawnPt.x, y: spawnPt.y, z: spawnPt.z };
     const spawnSample = this.floorSampler
-      ? this.floorSampler.sampleFloor(spawnPos.x, spawnPos.y, spawnPos.z)
+      ? this.floorSampler.sampleFloor(
+          spawnPos.x,
+          spawnPos.y,
+          spawnPos.z,
+          undefined,
+          this.physics.maxWalkableNormalZ,
+        )
       : null;
     const state: PlayerWorldState = {
       playerIndex,
@@ -209,7 +289,7 @@ export class WorldState {
       landingDuration: 0,
       jumpTimer: JUMP_COOLDOWN_TICKS + 1,
       wasJumpPressed: false,
-      yaw: 0,
+      yaw: this.hasMapSpawns ? spawnPt.facing : 0,
       pitch: 0,
       digitalThrottle: { forward: false, back: false, left: false, right: false },
       controlFlags: 0,
@@ -294,10 +374,12 @@ export class WorldState {
 
     const onGroundBefore = !p.airborne;
     const crouching = (p.controlFlags & CONTROL_FLAG_CROUCH) !== 0;
+    const cfg = this.physics;
     const startCrouchScale = Math.fround(p.crouchScale);
     const invC = Math.fround(1.0 - startCrouchScale);
     const pillHeight = Math.fround(
-      STANDING_HEIGHT + Math.fround(Math.fround(CROUCH_HEIGHT - STANDING_HEIGHT) * startCrouchScale),
+      cfg.standingHeight +
+        Math.fround(Math.fround(cfg.crouchHeight - cfg.standingHeight) * startCrouchScale),
     );
 
     // Step 2: Desired velocity, acceleration clamp, airborne gravity BEFORE sweep,
@@ -318,16 +400,16 @@ export class WorldState {
     const fwdMaxPerSec =
       fwd > 0
         ? Math.fround(
-            Math.fround(SNEAK_FORWARD_SPEED * startCrouchScale) +
-              Math.fround(RUN_FORWARD_SPEED * invC),
+            Math.fround(cfg.sneakForwardSpeed * startCrouchScale) +
+              Math.fround(cfg.runForwardSpeed * invC),
           )
         : Math.fround(
-            Math.fround(SNEAK_BACKWARD_SPEED * startCrouchScale) +
-              Math.fround(RUN_BACKWARD_SPEED * invC),
+            Math.fround(cfg.sneakBackwardSpeed * startCrouchScale) +
+              Math.fround(cfg.runBackwardSpeed * invC),
           );
     const strafeMaxPerSec = Math.fround(
-      Math.fround(SNEAK_SIDEWAYS_SPEED * startCrouchScale) +
-        Math.fround(RUN_SIDEWAYS_SPEED * invC),
+      Math.fround(cfg.sneakSidewaysSpeed * startCrouchScale) +
+        Math.fround(cfg.runSidewaysSpeed * invC),
     );
 
     const localFwd = Math.fround(Math.fround(fwd * fwdMaxPerSec) * TICK_DT);
@@ -350,10 +432,10 @@ export class WorldState {
     // Ramp velocity toward desired velocity clamped by ground (lerped run/sneak) or air accel.
     const maxAccel = onGroundBefore
       ? Math.fround(
-          Math.fround(SNEAK_ACCEL_PER_TICK * startCrouchScale) +
-            Math.fround(GROUND_ACCEL_PER_TICK * invC),
+          Math.fround(this.sneakAccelPerTick * startCrouchScale) +
+            Math.fround(this.groundAccelPerTick * invC),
         )
-      : AIR_ACCEL_PER_TICK;
+      : this.airAccelPerTick;
 
     if (onGroundBefore && p.groundNz > 0.0001) {
       // Grounded tangent-plane projection & asymmetric slope scaling (FUN_00510ff0).
@@ -372,7 +454,7 @@ export class WorldState {
         dirZ = 0;
       }
 
-      const scaledSpeed = Math.fround(desiredSpeed * Math.fround(computeSlopeSpeedScale(dirZ)));
+      const scaledSpeed = Math.fround(desiredSpeed * Math.fround(computeSlopeSpeedScale(dirZ, cfg)));
       const targetVx = Math.fround(dirX * scaledSpeed);
       const targetVy = Math.fround(dirY * scaledSpeed);
       const targetVz = Math.fround(dirZ * scaledSpeed);
@@ -455,7 +537,7 @@ export class WorldState {
         dirZ = Math.fround(rawZ / rawLen);
       }
 
-      const scaledSpeed = Math.fround(desiredSpeed * Math.fround(computeSlopeSpeedScale(dirZ)));
+      const scaledSpeed = Math.fround(desiredSpeed * Math.fround(computeSlopeSpeedScale(dirZ, cfg)));
       const targetVx = Math.fround(dirX * scaledSpeed);
       const targetVy = Math.fround(dirY * scaledSpeed);
       const targetVz = Math.fround(dirZ * scaledSpeed);
@@ -502,21 +584,21 @@ export class WorldState {
     let deltaCrouchScale = 0;
     if (crouching) {
       const rem = Math.fround(1.0 - startCrouchScale);
-      if (rem <= CROUCH_TRANSITION_PER_TICK) {
+      if (rem <= cfg.crouchTransitionPerTick) {
         nextCrouchScale = 1.0;
         deltaCrouchScale = rem;
       } else {
-        nextCrouchScale = Math.fround(startCrouchScale + CROUCH_TRANSITION_PER_TICK);
-        deltaCrouchScale = CROUCH_TRANSITION_PER_TICK;
+        nextCrouchScale = Math.fround(startCrouchScale + cfg.crouchTransitionPerTick);
+        deltaCrouchScale = cfg.crouchTransitionPerTick;
       }
     } else {
       const rem = Math.fround(-startCrouchScale);
-      if (rem >= -CROUCH_TRANSITION_PER_TICK) {
+      if (rem >= -cfg.crouchTransitionPerTick) {
         nextCrouchScale = 0.0;
         deltaCrouchScale = rem;
       } else {
-        nextCrouchScale = Math.fround(startCrouchScale - CROUCH_TRANSITION_PER_TICK);
-        deltaCrouchScale = Math.fround(-CROUCH_TRANSITION_PER_TICK);
+        nextCrouchScale = Math.fround(startCrouchScale - cfg.crouchTransitionPerTick);
+        deltaCrouchScale = Math.fround(-cfg.crouchTransitionPerTick);
       }
     }
     p.crouchScale = nextCrouchScale;
@@ -524,7 +606,7 @@ export class WorldState {
     // Airborne crouch-jump height offset (local_614 in FUN_0050eff0).
     const local614 =
       p.airborne && Math.abs(deltaCrouchScale) > 0.01
-        ? Math.fround(Math.fround(STANDING_HEIGHT - CROUCH_HEIGHT) * deltaCrouchScale)
+        ? Math.fround(Math.fround(cfg.standingHeight - cfg.crouchHeight) * deltaCrouchScale)
         : 0;
 
     // Step 3: Unified 3D sweep with local614 folded into sweepDisp.z using the
@@ -550,7 +632,7 @@ export class WorldState {
       const pillRes = this.floorSampler.resolvePillCollisionSwept(
         prevPos,
         sweepDisp,
-        DEFAULT_BIPED_RADIUS,
+        cfg.bipedRadius,
         pillHeight,
       );
       lastHits = pillRes.hits;
@@ -587,7 +669,7 @@ export class WorldState {
           if (pushDot > 0.5) {
             continue;
           }
-        } else if (hit.nz < MAX_WALKABLE_NORMAL_Z) {
+        } else if (hit.nz < cfg.maxWalkableNormalZ) {
           continue;
         }
         if (hasMoveDir2D) {
@@ -632,7 +714,7 @@ export class WorldState {
           nextY,
           prevPos.z,
           undefined,
-          MAX_WALKABLE_NORMAL_Z,
+          cfg.maxWalkableNormalZ,
         );
       }
     } else {
@@ -660,22 +742,22 @@ export class WorldState {
         0,
         -(preSweepVx * p.groundNx + preSweepVy * p.groundNy + preSweepVz * p.groundNz),
       );
-      if (impactSpeed >= SOFT_LANDING_VELOCITY) {
-        if (impactSpeed < HARD_LANDING_VELOCITY) {
-          const den = HARD_LANDING_VELOCITY - SOFT_LANDING_VELOCITY;
+      if (impactSpeed >= this.softLandingVelocity) {
+        if (impactSpeed < this.hardLandingVelocity) {
+          const den = this.hardLandingVelocity - this.softLandingVelocity;
           if (den > 0) {
-            const t = Math.min(1, Math.max(0, (impactSpeed - SOFT_LANDING_VELOCITY) / den));
+            const t = Math.min(1, Math.max(0, (impactSpeed - this.softLandingVelocity) / den));
             p.landingType = 0;
             p.landingTimer = 0;
-            p.landingDuration = Math.trunc(SOFT_LANDING_MAX_DURATION_TICKS * t);
+            p.landingDuration = Math.trunc(this.softLandingMaxDurationTicks * t);
           }
         } else {
-          const den = MAX_FALL_VELOCITY - HARD_LANDING_VELOCITY;
+          const den = this.maxFallVelocity - this.hardLandingVelocity;
           if (den > 0) {
-            const t = Math.min(1, Math.max(0, (impactSpeed - HARD_LANDING_VELOCITY) / den));
+            const t = Math.min(1, Math.max(0, (impactSpeed - this.hardLandingVelocity) / den));
             p.landingType = 1;
             p.landingTimer = 0;
-            p.landingDuration = Math.trunc(HARD_LANDING_MAX_DURATION_TICKS * t);
+            p.landingDuration = Math.trunc(this.hardLandingMaxDurationTicks * t);
           }
         }
       }
@@ -697,8 +779,8 @@ export class WorldState {
       if (
         !this.floorSampler.hasStandingHeadroom(
           p.position,
-          DEFAULT_BIPED_RADIUS,
-          STANDING_HEIGHT,
+          cfg.bipedRadius,
+          cfg.standingHeight,
         )
       ) {
         crouchBlocked = true;
@@ -718,8 +800,8 @@ export class WorldState {
       if (jumpPressed && p.jumpTimer > JUMP_COOLDOWN_TICKS) {
         // FUN_00510d10: apply (jumpVel - dot(v, up)) * up along the object's up vector
         // obj+0x80..88 = (0, 0, 1) for a biped — NOT the ground surface normal.
-        if (p.vz < JUMP_VELOCITY_PER_TICK) {
-          p.vz = JUMP_VELOCITY_PER_TICK;
+        if (p.vz < cfg.jumpVelocityPerTick) {
+          p.vz = cfg.jumpVelocityPerTick;
         }
         p.airborne = true;
         p.jumpTimer = 0;
@@ -794,8 +876,8 @@ export class WorldState {
   getPlayerCameraZ(p: PlayerWorldState): number {
     return Math.fround(
       p.position.z +
-        STANDING_CAMERA_HEIGHT * (1 - p.crouchScale) +
-        CROUCHING_CAMERA_HEIGHT * p.crouchScale,
+        this.physics.standingCameraHeight * (1 - p.crouchScale) +
+        this.physics.crouchingCameraHeight * p.crouchScale,
     );
   }
 

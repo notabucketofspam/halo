@@ -47,7 +47,10 @@ describe("Blood Gulch sbsp floor height sampler", () => {
     assert.ok(sampler);
     const world = new WorldState(sampler);
     const p = world.spawnPlayer(0, "Red1", 0);
-    assert.equal(p.floorZ, 1.705);
+    assert.ok(
+      Math.abs(p.floorZ - 1.70473) < 0.001,
+      `expected exact bloodgulch spawn[0] floorZ≈1.70473, got ${p.floorZ}`,
+    );
 
     const prevGroundNz = p.groundNz;
     p.position.x = 90.067;
