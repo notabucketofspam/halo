@@ -2759,4 +2759,94 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
       `expected first airborne tick vz in [-0.015, -0.007], got ${firstAirVz}`,
     );
   });
+
+  it("transitions to airborne when cresting the Blood Gulch base ramp from (100.773, -159.532, 0.134) and lands cleanly at z=1.703", (t) => {
+    const mapPath = "F:\\haloce\\game\\maps\\bloodgulch.map";
+    if (!fs.existsSync(mapPath)) {
+      t.skip(`map file not found: ${mapPath}`);
+      return;
+    }
+
+    const sampler = SbspFloorSampler.fromMapFile(mapPath);
+    const world = new WorldState(sampler);
+    const p = world.spawnPlayer(0, "Chief", 0);
+
+    const startX = 100.773;
+    const startY = -159.532;
+    const startZ = 0.134;
+    const floor = sampler.sampleFloor(startX, startY, startZ);
+    assert.ok(floor !== null, "expected floor sample at base of Blood Gulch ramp");
+
+    p.position = { x: Math.fround(startX), y: Math.fround(startY), z: Math.fround(startZ) };
+    p.prevPosition = { ...p.position };
+    p.floorZ = floor.z;
+    p.groundNx = floor.nx;
+    p.groundNy = floor.ny;
+    p.groundNz = floor.nz;
+    p.vx = 0;
+    p.vy = 0;
+    p.vz = 0;
+    p.airborne = false;
+    p.yaw = Math.PI; // -X up the ramp onto the roof
+    p.digitalThrottle = { forward: true, back: false, left: false, right: false };
+
+    let sawCrestAirborne = false;
+    let landedOnRoof = false;
+    let maxAirZ = -Infinity;
+
+    for (let tick = 1; tick <= 100; tick++) {
+      const prevZ = p.position.z;
+      const wasGround = !p.airborne;
+      world.tick();
+
+      // Detect cresting lift-off onto the roof (above 1.703)
+      if (p.airborne && p.position.z > 1.703) {
+        sawCrestAirborne = true;
+        if (p.position.z > maxAirZ) {
+          maxAirZ = p.position.z;
+        }
+      }
+
+      // After airborne crest hop, verify clean landing on the roof at z = 1.703
+      if (sawCrestAirborne && !p.airborne && Math.abs(p.position.z - 1.703) < 0.005) {
+        landedOnRoof = true;
+      }
+
+      // Never stay grounded (air=0) with zero collision contacts and upward vz > 0
+      // while lifted above the floor (the old rubber-banding bug).
+      if (wasGround && !p.airborne && p.vz > 0.0078125 && p.position.x < 98.5 && Math.abs(p.position.z - 1.703) < 0.005) {
+        const probe = sampler.resolvePillCollision(
+          { x: p.prevPosition.x, y: p.prevPosition.y, z: prevZ },
+          { x: p.vx, y: p.vy, z: p.vz },
+          DEFAULT_BIPED_RADIUS,
+          STANDING_HEIGHT,
+          0.25,
+          true,
+        );
+        assert.ok(
+          probe.hits.length > 0,
+          `tick ${tick}: must not stay air=0 with hits=[] and vz=${p.vz.toFixed(4)} at pos=(${p.position.x.toFixed(3)},${p.position.y.toFixed(3)},${p.position.z.toFixed(3)})`,
+        );
+      }
+
+      if (p.position.x < 97.9 && landedOnRoof) {
+        break;
+      }
+    }
+
+    assert.ok(
+      p.position.x < 97.9,
+      `expected player to walk all the way onto roof (x < 97.9), ended at x=${p.position.x.toFixed(3)}`,
+    );
+    assert.equal(
+      sawCrestAirborne,
+      true,
+      `expected ramp crest to transition to airborne=true above z=1.703 (maxAirZ=${maxAirZ})`,
+    );
+    assert.equal(
+      landedOnRoof,
+      true,
+      `expected player to land back on flat roof at z=1.703, ended at z=${p.position.z.toFixed(3)}`,
+    );
+  });
 });

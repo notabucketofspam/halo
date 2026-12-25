@@ -444,6 +444,7 @@ export class WorldState {
     let clampedToWalkableFloor = false;
     let walkablePillHit: PillHit | null = null;
     let pillHit = false;
+    let liftedOffFloor = false;
 
     if (this.floorSampler) {
       // Before running the 3D capsule sweep, clamp descending airborne sweeps against
@@ -577,6 +578,15 @@ export class WorldState {
         p.floorZ = -Infinity;
       }
       lastFloorSample = sample;
+      if (
+        onGroundBefore &&
+        lastHits.length === 0 &&
+        !supportedOnLedgeEdge &&
+        nextZ > p.floorZ + 1e-4
+      ) {
+        p.position.z = nextZ;
+        liftedOffFloor = true;
+      }
     } else {
       // No floorSampler (infinite flat plane test mode): do not carry the
       // DAT_0056b088 pre-sweep ground-stick bias into persistent velocity.
@@ -636,6 +646,12 @@ export class WorldState {
       p.groundNx = Math.fround(walkablePillHit.nx);
       p.groundNy = Math.fround(walkablePillHit.ny);
       p.groundNz = Math.fround(walkablePillHit.nz);
+    } else if (liftedOffFloor) {
+      // Grounded lift-off (haloceded.exe FUN_00510ff0 sVar12 == 0): when the
+      // sweep returns no walkable contact and the capsule lifted above floorZ
+      // (e.g. cresting a steep ramp with vz > 1/128), transition to airborne
+      // preserving post-sweep pos and vel so gravity lands it cleanly.
+      p.airborne = true;
     } else if (dropBelowPrevZ > 0 && !staysGroundedOnSlope) {
       // First tick walking off a ledge (haloceded.exe FUN_00510ff0 0x00511681):
       // The 0.0078125f (1/128, DAT_0056b088) ground-stick bias along the prior
