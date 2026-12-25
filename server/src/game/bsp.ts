@@ -547,6 +547,8 @@ const WALL_GRID_CELL_SIZE = 4.0;
 const WALL_SLIDE_MAX_ITERATIONS = 3;
 const CEILING_SLIDE_MAX_ITERATIONS = 3;
 const PILL_SLIDE_MAX_ITERATIONS = 4;
+const PILL_MAX_SUBSTEP_DIST = 0.05;
+const PILL_MAX_SUBSTEPS = 16;
 
 interface Tri3Like {
   minX: number;
@@ -1802,9 +1804,6 @@ export class SbspFloorSampler {
     stepUpHeight = DEFAULT_STEP_UP_HEIGHT,
     includeWalkableFloors = stepUpHeight <= 0,
   ): PillCollisionResult {
-    let curX = prevPos.x + sweepDisp.x;
-    let curY = prevPos.y + sweepDisp.y;
-    let curZ = prevPos.z + sweepDisp.z;
     const normals: CeilingNormal[] = [];
     const hits: PillHit[] = [];
 
@@ -1815,9 +1814,9 @@ export class SbspFloorSampler {
       radius <= 0
     ) {
       return {
-        x: curX,
-        y: curY,
-        z: curZ,
+        x: prevPos.x + sweepDisp.x,
+        y: prevPos.y + sweepDisp.y,
+        z: prevPos.z + sweepDisp.z,
         outVx: sweepDisp.x,
         outVy: sweepDisp.y,
         outVz: sweepDisp.z,
@@ -1837,241 +1836,283 @@ export class SbspFloorSampler {
     let hitCeiling = false;
     let primaryCeilingZ = Infinity;
 
-    for (let iter = 0; iter < PILL_SLIDE_MAX_ITERATIONS; iter++) {
-      const stamp = ++this.queryStamp;
-      if (stamp >= 0x7fffffff) {
-        this.seenStamps.fill(0);
-        this.queryStamp = 1;
-      }
-      const cStamp = ++this.ceilQueryStamp;
-      if (cStamp >= 0x7fffffff) {
-        this.ceilSeenStamps.fill(0);
-        this.ceilQueryStamp = 1;
-      }
-      const fStamp = ++this.floorQueryStamp;
-      if (fStamp >= 0x7fffffff) {
-        this.floorSeenStamps.fill(0);
-        this.floorQueryStamp = 1;
-      }
+    const dispLen = Math.hypot(sweepDisp.x, sweepDisp.y, sweepDisp.z);
+    const subSteps =
+      dispLen > PILL_MAX_SUBSTEP_DIST
+        ? Math.min(PILL_MAX_SUBSTEPS, Math.ceil(dispLen / PILL_MAX_SUBSTEP_DIST))
+        : 1;
 
-      const z0 = curZ + footOffset;
-      const z1 = curZ + headOffset;
+    let stepStartX = prevPos.x;
+    let stepStartY = prevPos.y;
+    let stepStartZ = prevPos.z;
+    let curX = prevPos.x;
+    let curY = prevPos.y;
+    let curZ = prevPos.z;
+    let activeVx = sweepDisp.x;
+    let activeVy = sweepDisp.y;
+    let activeVz = sweepDisp.z;
 
-      const minCx = Math.floor((curX - radius) / WALL_GRID_CELL_SIZE);
-      const maxCx = Math.floor((curX + radius) / WALL_GRID_CELL_SIZE);
-      const minCy = Math.floor((curY - radius) / WALL_GRID_CELL_SIZE);
-      const maxCy = Math.floor((curY + radius) / WALL_GRID_CELL_SIZE);
+    for (let step = 0; step < subSteps; step++) {
+      const invSub = 1 / subSteps;
+      curX = stepStartX + activeVx * invSub;
+      curY = stepStartY + activeVy * invSub;
+      curZ = stepStartZ + activeVz * invSub;
+      let stepHit = false;
+      let stepHitInteriorOrWall = false;
 
-      let bestPen = 0;
-      let bestNx = 0;
-      let bestNy = 0;
-      let bestNz = 0;
-      let bestIsCeiling = false;
-      let bestQz = Infinity;
-      let bestSource: string | undefined;
-      let bestIsInterior = false;
-
-      const testCapsuleTri = (t: Tri3Like & { source?: string }, isCeiling: boolean) => {
-        if (
-          curX + radius < t.minX ||
-          curX - radius > t.maxX ||
-          curY + radius < t.minY ||
-          curY - radius > t.maxY ||
-          z1 + radius < t.minZ ||
-          z0 - radius > t.maxZ
-        ) {
-          return;
+      for (let iter = 0; iter < PILL_SLIDE_MAX_ITERATIONS; iter++) {
+        const stamp = ++this.queryStamp;
+        if (stamp >= 0x7fffffff) {
+          this.seenStamps.fill(0);
+          this.queryStamp = 1;
+        }
+        const cStamp = ++this.ceilQueryStamp;
+        if (cStamp >= 0x7fffffff) {
+          this.ceilSeenStamps.fill(0);
+          this.ceilQueryStamp = 1;
+        }
+        const fStamp = ++this.floorQueryStamp;
+        if (fStamp >= 0x7fffffff) {
+          this.floorSeenStamps.fill(0);
+          this.floorQueryStamp = 1;
         }
 
-        const cp = this.closestPointVerticalSegmentToTri(curX, curY, z0, z1, t);
-        if (cp.distSq >= radiusSq) {
-          return;
-        }
+        const z0 = curZ + footOffset;
+        const z1 = curZ + headOffset;
 
-        const segOff = cp.segZ - curZ;
-        const prevSegZ = prevPos.z + segOff;
-        const prevSigned =
-          (prevPos.x - t.ax) * t.nx + (prevPos.y - t.ay) * t.ny + (prevSegZ - t.az) * t.nz;
-        const curSigned =
-          (curX - t.ax) * t.nx + (curY - t.ay) * t.ny + (cp.segZ - t.az) * t.nz;
-        const segToTriDot =
-          (curX - cp.qx) * t.nx + (curY - cp.qy) * t.ny + (cp.segZ - cp.qz) * t.nz;
+        const minCx = Math.floor((curX - radius) / WALL_GRID_CELL_SIZE);
+        const maxCx = Math.floor((curX + radius) / WALL_GRID_CELL_SIZE);
+        const minCy = Math.floor((curY - radius) / WALL_GRID_CELL_SIZE);
+        const maxCy = Math.floor((curY + radius) / WALL_GRID_CELL_SIZE);
 
-        const isFrontToBackCrossing = prevSigned >= -1e-4 && curSigned < 0;
-        // Ignore back-facing contacts (internal/far-side faces of a thin branch or rock)
-        // except genuine front-to-back plane crossings from prevPos.
-        if (!isFrontToBackCrossing && segToTriDot < 0) {
-          return;
-        }
+        let bestPen = 0;
+        let bestNx = 0;
+        let bestNy = 0;
+        let bestNz = 0;
+        let bestIsCeiling = false;
+        let bestQz = Infinity;
+        let bestSource: string | undefined;
+        let bestIsInterior = false;
 
-        const dist = Math.sqrt(cp.distSq);
-        const pen = isFrontToBackCrossing ? radius - curSigned : radius - dist;
-
-        if (pen > bestPen) {
-          let pushNx = t.nx;
-          let pushNy = t.ny;
-          let pushNz = t.nz;
-          // Matching FUN_004ed6d0: use true 3D triangle face normal for interior hits
-          // (and front-to-back crossings); for edge/vertex contacts, push along
-          // normalize(segPt - triPt).
-          if (!isFrontToBackCrossing && !cp.isInterior && dist > 1e-6) {
-            pushNx = (curX - cp.qx) / dist;
-            pushNy = (curY - cp.qy) / dist;
-            pushNz = (cp.segZ - cp.qz) / dist;
+        const testCapsuleTri = (t: Tri3Like & { source?: string }, isCeiling: boolean) => {
+          if (
+            curX + radius < t.minX ||
+            curX - radius > t.maxX ||
+            curY + radius < t.minY ||
+            curY - radius > t.maxY ||
+            z1 + radius < t.minZ ||
+            z0 - radius > t.maxZ
+          ) {
+            return;
           }
-          bestPen = pen;
-          bestNx = pushNx;
-          bestNy = pushNy;
-          bestNz = pushNz;
-          bestIsCeiling = isCeiling;
-          bestQz = isCeiling ? cp.qz : Infinity;
-          bestSource = t.source;
-          bestIsInterior = isFrontToBackCrossing ? true : cp.isInterior;
-        }
-      };
 
-      // 1. Query ceiling/underside triangles (nz < 0).
-      if (this.ceilingTriangles.length > 0) {
-        for (let cx = minCx; cx <= maxCx; cx++) {
-          for (let cy = minCy; cy <= maxCy; cy++) {
-            const bucket = this.ceilingGrid.get(packCellKey(cx, cy));
-            if (!bucket) {
-              continue;
-            }
-            for (let b = 0; b < bucket.length; b++) {
-              const idx = bucket[b];
-              if (this.ceilSeenStamps[idx] === this.ceilQueryStamp) {
-                continue;
-              }
-              this.ceilSeenStamps[idx] = this.ceilQueryStamp;
-              testCapsuleTri(this.ceilingTriangles[idx], true);
-            }
+          const cp = this.closestPointVerticalSegmentToTri(curX, curY, z0, z1, t);
+          if (cp.distSq >= radiusSq) {
+            return;
           }
-        }
-      }
 
-      // 2. Query wall / non-walkable triangles (nz >= 0, nz < cos 45 deg) using the exact
-      //    same 3D capsule segment test (nz < 0 triangles are already in ceilingGrid above).
-      if (this.wallTriangles.length > 0) {
-        for (let cx = minCx; cx <= maxCx; cx++) {
-          for (let cy = minCy; cy <= maxCy; cy++) {
-            const bucket = this.wallGrid.get(packCellKey(cx, cy));
-            if (!bucket) {
-              continue;
+          const segOff = cp.segZ - curZ;
+          const prevSegZ = stepStartZ + segOff;
+          const prevSigned =
+            (stepStartX - t.ax) * t.nx + (stepStartY - t.ay) * t.ny + (prevSegZ - t.az) * t.nz;
+          const curSigned =
+            (curX - t.ax) * t.nx + (curY - t.ay) * t.ny + (cp.segZ - t.az) * t.nz;
+          const segToTriDot =
+            (curX - cp.qx) * t.nx + (curY - cp.qy) * t.ny + (cp.segZ - cp.qz) * t.nz;
+
+          const isFrontToBackCrossing = prevSigned >= -1e-4 && curSigned < 0;
+          // Ignore back-facing contacts (internal/far-side faces of a thin branch or rock)
+          // except genuine front-to-back plane crossings from stepStart.
+          if (!isFrontToBackCrossing && segToTriDot < 0) {
+            return;
+          }
+
+          const dist = Math.sqrt(cp.distSq);
+          const pen = isFrontToBackCrossing ? radius - curSigned : radius - dist;
+
+          if (pen > bestPen) {
+            let pushNx = t.nx;
+            let pushNy = t.ny;
+            let pushNz = t.nz;
+            // Matching FUN_004ed6d0: use true 3D triangle face normal for interior hits
+            // (and front-to-back crossings); for edge/vertex contacts, push along
+            // normalize(segPt - triPt).
+            if (!isFrontToBackCrossing && !cp.isInterior && dist > 1e-6) {
+              pushNx = (curX - cp.qx) / dist;
+              pushNy = (curY - cp.qy) / dist;
+              pushNz = (cp.segZ - cp.qz) / dist;
             }
-            for (let b = 0; b < bucket.length; b++) {
-              const idx = bucket[b];
-              if (this.seenStamps[idx] === this.queryStamp) {
-                continue;
-              }
-              this.seenStamps[idx] = this.queryStamp;
+            bestPen = pen;
+            bestNx = pushNx;
+            bestNy = pushNy;
+            bestNz = pushNz;
+            bestIsCeiling = isCeiling;
+            bestQz = isCeiling ? cp.qz : Infinity;
+            bestSource = t.source;
+            bestIsInterior = isFrontToBackCrossing ? true : cp.isInterior;
+          }
+        };
 
-              const t = this.wallTriangles[idx];
-              if (t.nz < -1e-4) {
-                // Handled in full 3D by ceilingGrid above.
+        // 1. Query ceiling/underside triangles (nz < 0).
+        if (this.ceilingTriangles.length > 0) {
+          for (let cx = minCx; cx <= maxCx; cx++) {
+            for (let cy = minCy; cy <= maxCy; cy++) {
+              const bucket = this.ceilingGrid.get(packCellKey(cx, cy));
+              if (!bucket) {
                 continue;
               }
-              if (stepUpHeight > 0 && t.maxZ <= prevPos.z + stepUpHeight) {
-                // Allow grounded bipeds to step cleanly over low step risers
-                // below stepUpHeight; sampleFloor() snaps z onto the step top.
-                continue;
+              for (let b = 0; b < bucket.length; b++) {
+                const idx = bucket[b];
+                if (this.ceilSeenStamps[idx] === this.ceilQueryStamp) {
+                  continue;
+                }
+                this.ceilSeenStamps[idx] = this.ceilQueryStamp;
+                testCapsuleTri(this.ceilingTriangles[idx], true);
               }
-              testCapsuleTri(t, false);
             }
           }
         }
-      }
 
-      // 3. Query walkable floor triangles (nz >= cos 45 deg) using the exact same
-      //    3D capsule segment test when airborne and not already clamped by the 1D
-      //    floor ray, so descending edges/ledges/stairs where the 1D floor ray
-      //    misses still resolve cleanly onto the walkable surface.
-      if (includeWalkableFloors && this.triangles.length > 0) {
-        for (let cx = minCx; cx <= maxCx; cx++) {
-          for (let cy = minCy; cy <= maxCy; cy++) {
-            const bucket = this.floorGrid.get(packCellKey(cx, cy));
-            if (!bucket) {
-              continue;
-            }
-            for (let b = 0; b < bucket.length; b++) {
-              const idx = bucket[b];
-              if (this.floorSeenStamps[idx] === this.floorQueryStamp) {
+        // 2. Query wall / non-walkable triangles (nz >= 0, nz < cos 45 deg) using the exact
+        //    same 3D capsule segment test (nz < 0 triangles are already in ceilingGrid above).
+        if (this.wallTriangles.length > 0) {
+          for (let cx = minCx; cx <= maxCx; cx++) {
+            for (let cy = minCy; cy <= maxCy; cy++) {
+              const bucket = this.wallGrid.get(packCellKey(cx, cy));
+              if (!bucket) {
                 continue;
               }
-              this.floorSeenStamps[idx] = this.floorQueryStamp;
+              for (let b = 0; b < bucket.length; b++) {
+                const idx = bucket[b];
+                if (this.seenStamps[idx] === this.queryStamp) {
+                  continue;
+                }
+                this.seenStamps[idx] = this.queryStamp;
 
-              const t = this.triangles[idx];
-              if (t.nz < DEFAULT_MAX_WALKABLE_NORMAL_Z) {
-                continue;
+                const t = this.wallTriangles[idx];
+                if (t.nz < -1e-4) {
+                  // Handled in full 3D by ceilingGrid above.
+                  continue;
+                }
+                if (stepUpHeight > 0 && t.maxZ <= prevPos.z + stepUpHeight) {
+                  // Allow grounded bipeds to step cleanly over low step risers
+                  // below stepUpHeight; sampleFloor() snaps z onto the step top.
+                  continue;
+                }
+                testCapsuleTri(t, false);
               }
-              if (
-                curX + radius < t.minX ||
-                curX - radius > t.maxX ||
-                curY + radius < t.minY ||
-                curY - radius > t.maxY
-              ) {
-                continue;
-              }
-              const triMinZ = Math.min(t.az, t.bz, t.cz) - 1e-4;
-              const triMaxZ = Math.max(t.az, t.bz, t.cz) + 1e-4;
-              if (z1 + radius < triMinZ || z0 - radius > triMaxZ) {
-                continue;
-              }
-              const n = computeUpwardUnitNormal(t);
-              const tri3: Tri3Like & { source?: string } = {
-                minX: t.minX,
-                maxX: t.maxX,
-                minY: t.minY,
-                maxY: t.maxY,
-                minZ: triMinZ,
-                maxZ: triMaxZ,
-                nx: n.nx,
-                ny: n.ny,
-                nz: n.nz,
-                ax: t.ax,
-                ay: t.ay,
-                az: t.az,
-                bx: t.bx,
-                by: t.by,
-                bz: t.bz,
-                cx: t.cx,
-                cy: t.cy,
-                cz: t.cz,
-                source: t.source,
-              };
-              testCapsuleTri(tri3, false);
             }
           }
         }
+
+        // 3. Query walkable floor triangles (nz >= cos 45 deg) using the exact same
+        //    3D capsule segment test so grounded downhill sweeps and descending
+        //    edges/ledges/stairs resolve cleanly onto the walkable surface.
+        if (includeWalkableFloors && this.triangles.length > 0) {
+          for (let cx = minCx; cx <= maxCx; cx++) {
+            for (let cy = minCy; cy <= maxCy; cy++) {
+              const bucket = this.floorGrid.get(packCellKey(cx, cy));
+              if (!bucket) {
+                continue;
+              }
+              for (let b = 0; b < bucket.length; b++) {
+                const idx = bucket[b];
+                if (this.floorSeenStamps[idx] === this.floorQueryStamp) {
+                  continue;
+                }
+                this.floorSeenStamps[idx] = this.floorQueryStamp;
+
+                const t = this.triangles[idx];
+                if (t.nz < DEFAULT_MAX_WALKABLE_NORMAL_Z) {
+                  continue;
+                }
+                if (
+                  curX + radius < t.minX ||
+                  curX - radius > t.maxX ||
+                  curY + radius < t.minY ||
+                  curY - radius > t.maxY
+                ) {
+                  continue;
+                }
+                const triMinZ = Math.min(t.az, t.bz, t.cz) - 1e-4;
+                const triMaxZ = Math.max(t.az, t.bz, t.cz) + 1e-4;
+                if (z1 + radius < triMinZ || z0 - radius > triMaxZ) {
+                  continue;
+                }
+                const n = computeUpwardUnitNormal(t);
+                const tri3: Tri3Like & { source?: string } = {
+                  minX: t.minX,
+                  maxX: t.maxX,
+                  minY: t.minY,
+                  maxY: t.maxY,
+                  minZ: triMinZ,
+                  maxZ: triMaxZ,
+                  nx: n.nx,
+                  ny: n.ny,
+                  nz: n.nz,
+                  ax: t.ax,
+                  ay: t.ay,
+                  az: t.az,
+                  bx: t.bx,
+                  by: t.by,
+                  bz: t.bz,
+                  cx: t.cx,
+                  cy: t.cy,
+                  cz: t.cz,
+                  source: t.source,
+                };
+                testCapsuleTri(tri3, false);
+              }
+            }
+          }
+        }
+
+        if (bestPen <= 1e-6) {
+          break;
+        }
+
+        hitAny = true;
+        stepHit = true;
+        if (bestIsInterior || bestNz < DEFAULT_MAX_WALKABLE_NORMAL_Z) {
+          stepHitInteriorOrWall = true;
+        }
+        if (bestIsCeiling && !hitCeiling) {
+          hitCeiling = true;
+          primaryCeilingZ = bestQz;
+        }
+        curX += bestNx * bestPen;
+        curY += bestNy * bestPen;
+        curZ += bestNz * bestPen;
+        normals.push({ nx: bestNx, ny: bestNy, nz: bestNz });
+        hits.push({
+          nx: bestNx,
+          ny: bestNy,
+          nz: bestNz,
+          source: bestSource,
+          isInterior: bestIsInterior,
+        });
       }
 
-      if (bestPen <= 1e-6) {
-        break;
-      }
+      stepStartX = curX;
+      stepStartY = curY;
+      stepStartZ = curZ;
 
-      hitAny = true;
-      if (bestIsCeiling && !hitCeiling) {
-        hitCeiling = true;
-        primaryCeilingZ = bestQz;
+      if (stepHit && stepHitInteriorOrWall && step + 1 < subSteps) {
+        const clippedStep = clipVelocityAgainstPlanes(sweepDisp, normals);
+        activeVx = clippedStep.vx;
+        activeVy = clippedStep.vy;
+        activeVz = clippedStep.vz;
+        if (clippedStep.activePlaneCount === 3) {
+          break;
+        }
       }
-      curX += bestNx * bestPen;
-      curY += bestNy * bestPen;
-      curZ += bestNz * bestPen;
-      normals.push({ nx: bestNx, ny: bestNy, nz: bestNz });
-      hits.push({
-        nx: bestNx,
-        ny: bestNy,
-        nz: bestNz,
-        source: bestSource,
-        isInterior: bestIsInterior,
-      });
     }
 
     if (!hitAny) {
       return {
-        x: curX,
-        y: curY,
-        z: curZ,
+        x: prevPos.x + sweepDisp.x,
+        y: prevPos.y + sweepDisp.y,
+        z: prevPos.z + sweepDisp.z,
         outVx: sweepDisp.x,
         outVy: sweepDisp.y,
         outVz: sweepDisp.z,

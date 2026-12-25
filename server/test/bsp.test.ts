@@ -42,6 +42,7 @@ describe("Blood Gulch sbsp floor height sampler", () => {
     const p = world.spawnPlayer(0, "Red1", 0);
     assert.equal(p.floorZ, 1.705);
 
+    const prevGroundNz = p.groundNz;
     p.position.x = 90.067;
     p.position.y = -172.286;
     world.tick();
@@ -52,8 +53,8 @@ describe("Blood Gulch sbsp floor height sampler", () => {
     assert.equal(p.airborne, true, "expected player to become airborne on first tick off ledge");
     assert.equal(
       p.vz,
-      Math.fround(-p.groundNz * GROUND_STICK_BIAS),
-      "expected 1/128 ground-stick bias along ground normal on first tick off ledge (FUN_00510ff0)",
+      Math.fround(-prevGroundNz * GROUND_STICK_BIAS),
+      "expected 1/128 ground-stick bias along prior ground normal on first tick off ledge (FUN_00510ff0)",
     );
     world.tick();
     assert.ok(p.vz < 0, "expected negative vertical velocity on second tick off ledge");

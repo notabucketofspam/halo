@@ -423,10 +423,18 @@ export class WorldState {
 
     // Step 3: Unified 3D sweep with local614 folded into sweepDisp.z using the
     // start-of-tick pillHeight, then subtract local614 back out of p.vz.
+    // When grounded (onGroundBefore), subtract DAT_0056b088 (0.0078125f = 1/128)
+    // along n_ground BEFORE calling resolvePillCollision (haloceded.exe FUN_00510ff0
+    // 0x00511681). This presses the capsule into walkable slopes on downhill ticks so
+    // it stays grounded cleanly, while naturally carrying -0.0078125 * n_ground into
+    // outVel/outPos when walking off a ledge and hitting nothing.
+    const stickBiasX = onGroundBefore ? Math.fround(p.groundNx * GROUND_STICK_BIAS) : 0;
+    const stickBiasY = onGroundBefore ? Math.fround(p.groundNy * GROUND_STICK_BIAS) : 0;
+    const stickBiasZ = onGroundBefore ? Math.fround(p.groundNz * GROUND_STICK_BIAS) : 0;
     const sweepDisp = {
-      x: p.vx,
-      y: p.vy,
-      z: Math.fround(p.vz + local614),
+      x: Math.fround(p.vx - stickBiasX),
+      y: Math.fround(p.vy - stickBiasY),
+      z: Math.fround(Math.fround(p.vz + local614) - stickBiasZ),
     };
 
     let lastHits: PillHit[] = [];
@@ -434,6 +442,8 @@ export class WorldState {
     let lastFloorSample: FloorSample | null = null;
     let supportedOnLedgeEdge = false;
     let clampedToWalkableFloor = false;
+    let walkablePillHit: PillHit | null = null;
+    let pillHit = false;
 
     if (this.floorSampler) {
       // Before running the 3D capsule sweep, clamp descending airborne sweeps against
@@ -477,25 +487,38 @@ export class WorldState {
         DEFAULT_BIPED_RADIUS,
         pillHeight,
         onGroundBefore ? DEFAULT_STEP_UP_HEIGHT : 0,
-        !onGroundBefore && !clampedToWalkableFloor,
+        !clampedToWalkableFloor,
       );
       lastHits = pillRes.hits;
       pillNormals = pillRes.normals;
+      pillHit = pillRes.hit;
+      for (const hit of lastHits) {
+        if (hit.nz >= MAX_WALKABLE_NORMAL_Z) {
+          if (!walkablePillHit || hit.nz > walkablePillHit.nz) {
+            walkablePillHit = hit;
+          }
+        }
+      }
       const nextX = Math.fround(pillRes.x);
       const nextY = Math.fround(pillRes.y);
       const nextZ = Math.fround(pillRes.z);
 
       if (pillRes.hit) {
-        p.vx = Math.fround(pillRes.outVx);
-        p.vy = Math.fround(pillRes.outVy);
-        p.vz = Math.fround(Math.fround(pillRes.outVz) - local614);
+        const cvx = Math.fround(pillRes.outVx);
+        const cvy = Math.fround(pillRes.outVy);
+        const cvz = Math.fround(Math.fround(pillRes.outVz) - local614);
+        p.vx = Math.abs(cvx) < 1e-7 ? 0 : cvx;
+        p.vy = Math.abs(cvy) < 1e-7 ? 0 : cvy;
+        p.vz = Math.abs(cvz) < 1e-7 ? 0 : cvz;
       } else {
+        p.vx = Math.fround(sweepDisp.x);
+        p.vy = Math.fround(sweepDisp.y);
         p.vz = Math.fround(sweepDisp.z - local614);
       }
 
       p.position.x = nextX;
       p.position.y = nextY;
-      if (p.airborne) {
+      if (p.airborne || walkablePillHit) {
         p.position.z = nextZ;
       }
 
@@ -517,7 +540,12 @@ export class WorldState {
       // smoothly over the edge and tilts the ground normal until n.z < cos 45 deg
       // (horizDist > r * sin 45 deg ~= 0.1414), at which point supportSample is null
       // and the biped detaches to airborne = true.
-      if (onGroundBefore && (!sample || prevPos.z - sample.z > 0.05)) {
+      if (
+        onGroundBefore &&
+        (!sample ||
+          (!walkablePillHit && prevPos.z - sample.z > 0.05) ||
+          prevPos.z - sample.z > Math.max(0.15, Math.abs(p.vz) + 0.05))
+      ) {
         const supportSample = this.floorSampler.sampleWalkableFloorSupport(
           nextX,
           nextY,
@@ -529,11 +557,15 @@ export class WorldState {
         if (supportSample) {
           sample = supportSample;
           supportedOnLedgeEdge = true;
+          p.position.z = Math.fround(supportSample.z);
+          p.groundNx = Math.fround(supportSample.nx);
+          p.groundNy = Math.fround(supportSample.ny);
+          p.groundNz = Math.fround(supportSample.nz);
         }
       }
       if (sample) {
         p.floorZ = sample.z;
-        if (sample.walkable) {
+        if (sample.walkable && !walkablePillHit) {
           p.groundNx = sample.nx;
           p.groundNy = sample.ny;
           p.groundNz = sample.nz;
@@ -545,12 +577,14 @@ export class WorldState {
       }
       lastFloorSample = sample;
     } else {
-      p.position.x = Math.fround(prevPos.x + sweepDisp.x);
-      p.position.y = Math.fround(prevPos.y + sweepDisp.y);
+      // No floorSampler (infinite flat plane test mode): do not carry the
+      // DAT_0056b088 pre-sweep ground-stick bias into persistent velocity.
+      p.position.x = Math.fround(prevPos.x + p.vx);
+      p.position.y = Math.fround(prevPos.y + p.vy);
       if (p.airborne) {
-        p.position.z = Math.fround(prevPos.z + sweepDisp.z);
+        p.position.z = Math.fround(prevPos.z + Math.fround(p.vz + local614));
       }
-      p.vz = Math.fround(sweepDisp.z - local614);
+      p.vz = Math.fround(p.vz);
     }
 
     // Floor clamping / ledge step-off (FUN_00510ff0).
@@ -563,31 +597,26 @@ export class WorldState {
         ? Math.max(0, -(p.vx * p.groundNx + p.vy * p.groundNy) / p.groundNz)
         : 0;
     const staysGroundedOnSlope =
+      walkablePillHit !== null ||
       supportedOnLedgeEdge ||
       (onGroundBefore &&
         p.groundNz >= MAX_WALKABLE_NORMAL_Z &&
         dropBelowPrevZ <= Math.max(0.02, Math.abs(p.vz) + 0.01, slopeStepDown + 0.01));
 
     if (p.airborne) {
-      let walkableHit: PillHit | null = null;
-      for (const hit of lastHits) {
-        if (hit.nz >= MAX_WALKABLE_NORMAL_Z) {
-          if (!walkableHit || hit.nz > walkableHit.nz) {
-            walkableHit = hit;
-          }
-        }
-      }
-      if (walkableHit) {
+      if (walkablePillHit) {
         p.airborne = false;
-        p.groundNx = Math.fround(walkableHit.nx);
-        p.groundNy = Math.fround(walkableHit.ny);
-        p.groundNz = Math.fround(walkableHit.nz);
+        p.groundNx = Math.fround(walkablePillHit.nx);
+        p.groundNy = Math.fround(walkablePillHit.ny);
+        p.groundNz = Math.fround(walkablePillHit.nz);
+        // Keep the clipped slope-tangent velocity; only remove any residual
+        // velocity directed into the walkable contact plane.
         const vn = p.vx * p.groundNx + p.vy * p.groundNy + p.vz * p.groundNz;
         if (vn < 0) {
           p.vx = Math.fround(p.vx - Math.fround(vn * p.groundNx));
           p.vy = Math.fround(p.vy - Math.fround(vn * p.groundNy));
+          p.vz = Math.fround(p.vz - Math.fround(vn * p.groundNz));
         }
-        p.vz = 0;
       } else if (
         p.position.z <= p.floorZ ||
         (clampedToWalkableFloor && p.position.z <= Math.fround(p.floorZ) + 1e-6)
@@ -596,15 +625,23 @@ export class WorldState {
         p.vz = 0;
         p.airborne = false;
       }
+    } else if (walkablePillHit && !supportedOnLedgeEdge) {
+      // Grounded 3D walkable contact resolved by resolvePillCollision:
+      // keep airborne = false, update ground normal from the contact, keep the
+      // clipped tangent velocity (do NOT clobber vz = 0 on slopes), and keep
+      // the 3D capsule resting height nextZ (do NOT snap down to sampleFloor's
+      // 1D z_ray).
+      p.airborne = false;
+      p.groundNx = Math.fround(walkablePillHit.nx);
+      p.groundNy = Math.fround(walkablePillHit.ny);
+      p.groundNz = Math.fround(walkablePillHit.nz);
     } else if (dropBelowPrevZ > 0 && !staysGroundedOnSlope) {
       // First tick walking off a ledge (haloceded.exe FUN_00510ff0 0x00511681):
       // The 0.0078125f (1/128, DAT_0056b088) ground-stick bias along the prior
-      // ground normal carries directly into outVel and outPos when no floor
-      // contact is hit. Gravity (_DAT_005ad5bc) is deferred until the next tick.
+      // ground normal was already subtracted from sweepDisp before the sweep and
+      // carried into p.vx/p.vy/p.vz when no contact was hit.
+      // Gravity (_DAT_005ad5bc) is deferred until the next tick.
       p.airborne = true;
-      p.vx = Math.fround(p.vx - Math.fround(p.groundNx * GROUND_STICK_BIAS));
-      p.vy = Math.fround(p.vy - Math.fround(p.groundNy * GROUND_STICK_BIAS));
-      p.vz = Math.fround(p.vz - Math.fround(p.groundNz * GROUND_STICK_BIAS));
       p.position.z = Math.fround(prevPos.z + p.vz);
     } else {
       p.position.z = Math.fround(p.floorZ);
@@ -615,16 +652,27 @@ export class WorldState {
     // plane normal so velocity slides along cross(n_ground, n_hit) instead of
     // keeping phantom upward vz that starves the 3D maxAccel clamp.
     if (onGroundBefore && !p.airborne && pillNormals.length > 0 && p.groundNz > 0.0001) {
-      const negGround: CeilingNormal = {
-        nx: -p.groundNx,
-        ny: -p.groundNy,
-        nz: -p.groundNz,
-      };
-      const groundedClip = clipVelocityAgainstPlanes(sweepDisp, [...pillNormals, negGround]);
-      p.vx = Math.fround(groundedClip.vx) || 0;
-      p.vy = Math.fround(groundedClip.vy) || 0;
-      p.vz = Math.fround(groundedClip.vz - local614) || 0;
+      const hasNonWalkableHit = pillNormals.some((n) => n.nz < MAX_WALKABLE_NORMAL_Z);
+      if (hasNonWalkableHit) {
+        const negGround: CeilingNormal = {
+          nx: -p.groundNx,
+          ny: -p.groundNy,
+          nz: -p.groundNz,
+        };
+        const groundedClip = clipVelocityAgainstPlanes(sweepDisp, [...pillNormals, negGround]);
+        p.vx = Math.fround(groundedClip.vx) || 0;
+        p.vy = Math.fround(groundedClip.vy) || 0;
+        const clippedVz = Math.fround(groundedClip.vz - local614);
+        p.vz = Math.abs(clippedVz) < 1e-7 ? 0 : clippedVz;
+        if (Number.isFinite(p.floorZ) && p.position.z > p.floorZ && Math.abs(p.groundNz - 1) < 1e-4) {
+          p.position.z = Math.fround(p.floorZ);
+        } else if (Math.abs(p.position.z) < 1e-7 && p.floorZ === 0) {
+          p.position.z = 0;
+        }
+      }
     }
+
+    void pillHit;
 
     // Step 4: Uncrouch headroom check (outputFlags & 4 in FUN_00510ff0).
     // When crouchScale != 0 and crouch is released, verify standing-height clearance

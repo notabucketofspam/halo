@@ -1118,9 +1118,10 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
       assert.ok(Math.abs(p.vx - dirX * expectedSpeed) < 1e-5, `riseSign=${riseSign} vx=${p.vx}`);
       assert.ok(Math.abs(p.vy - dirY * expectedSpeed) < 1e-5, `riseSign=${riseSign} vy=${p.vy}`);
       assert.ok(Math.abs(p.vz - dirZ * expectedSpeed) < 1e-5, `riseSign=${riseSign} vz=${p.vz}`);
+      const capsuleSlopeOffset = DEFAULT_BIPED_RADIUS * (1 / cos30 - 1);
       assert.ok(
-        Math.abs(p.position.z - p.position.x * riseSign * slope) < 1e-5,
-        `riseSign=${riseSign} z=${p.position.z} expected=${p.position.x * riseSign * slope}`,
+        Math.abs(p.position.z - (p.position.x * riseSign * slope + capsuleSlopeOffset)) < 1e-4,
+        `riseSign=${riseSign} z=${p.position.z} expected=${p.position.x * riseSign * slope + capsuleSlopeOffset}`,
       );
     }
   });
@@ -1485,17 +1486,44 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     p.groundNz = topSample.nz;
     p.airborne = false;
 
-    // Standing still for 30 ticks must not fall through or get pushed sideways.
+    // Standing still for 30 ticks must not fall through or slide off the rock top.
+    // On a sloped rock face, the 3D capsule settles to its resting height
+    // (z_ray + r*(1/nz - 1)) along the surface normal on tick 0, then holds steady.
     const rockZAtF32 = sampler.sampleFloor(Math.fround(rx), Math.fround(ry), 6.0, 1.0)?.z ?? topSample.z;
+    const expectedCapsuleZ =
+      rockZAtF32 + DEFAULT_BIPED_RADIUS * (1 / topSample.nz - 1);
+    let settledX = 0;
+    let settledY = 0;
+    let settledZ = 0;
     for (let i = 0; i < 30; i++) {
       world.tick();
       assert.equal(p.airborne, false, `tick ${i}: unexpectedly became airborne on rock top`);
-      assert.equal(p.position.x, Math.fround(rx), `tick ${i}: pushed in X while standing on rock`);
-      assert.equal(p.position.y, Math.fround(ry), `tick ${i}: pushed in Y while standing on rock`);
-      assert.ok(
-        Math.abs(p.position.z - Math.fround(rockZAtF32)) < 1e-5,
-        `tick ${i}: z shifted while standing on rock (${p.position.z} vs ${rockZAtF32})`,
-      );
+      if (i === 0) {
+        settledX = p.position.x;
+        settledY = p.position.y;
+        settledZ = p.position.z;
+        assert.ok(
+          Math.hypot(settledX - rx, settledY - ry) < 0.01,
+          `tick 0: unexpected large lateral shift on rock (${settledX}, ${settledY}) vs (${rx}, ${ry})`,
+        );
+        assert.ok(
+          Math.abs(settledZ - expectedCapsuleZ) < 0.01,
+          `tick 0: z did not settle near capsule height (${settledZ} vs ${expectedCapsuleZ})`,
+        );
+      } else {
+        assert.ok(
+          Math.abs(p.position.x - settledX) < 1e-4,
+          `tick ${i}: pushed in X while standing on rock (${p.position.x} vs ${settledX})`,
+        );
+        assert.ok(
+          Math.abs(p.position.y - settledY) < 1e-4,
+          `tick ${i}: pushed in Y while standing on rock (${p.position.y} vs ${settledY})`,
+        );
+        assert.ok(
+          Math.abs(p.position.z - settledZ) < 1e-4,
+          `tick ${i}: z shifted while standing on rock (${p.position.z} vs ${settledZ})`,
+        );
+      }
     }
 
     // Small walk across the rock top stays supported above the rock origin (z = 3.75).
@@ -2471,7 +2499,11 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
 
     assert.ok(landedTick > 0, "expected player to land back on scen:boulder_crouch[7]");
     assert.equal(p.airborne, false);
-    assert.equal(p.vz, 0);
+    const vn1 = p.vx * p.groundNx + p.vy * p.groundNy + p.vz * p.groundNz;
+    assert.ok(
+      Math.abs(vn1) < 1e-4,
+      `expected landing velocity tangent to boulder slope (dot(v,n)=${vn1})`,
+    );
     assert.ok(
       Math.abs(p.position.x - startX) < 0.05,
       `expected x back on top of boulder (~${startX}), got ${p.position.x}`,
@@ -2538,7 +2570,11 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
       `expected landing on contact tick (~38), got tick=${landedTick}`,
     );
     assert.equal(p.airborne, false);
-    assert.equal(p.vz, 0);
+    const vn2 = p.vx * p.groundNx + p.vy * p.groundNy + p.vz * p.groundNz;
+    assert.ok(
+      Math.abs(vn2) < 1e-4,
+      `expected landing velocity tangent to boulder slope (dot(v,n)=${vn2})`,
+    );
     assert.ok(
       p.groundNz >= Math.fround(0.70710677),
       `expected walkable ground normal (nz >= cos 45 deg), got ${p.groundNz}`,
@@ -2601,7 +2637,11 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
 
     assert.ok(landedTick > 0, "expected player to land back on scen:boulder_crouch[7] edge");
     assert.equal(p.airborne, false);
-    assert.equal(p.vz, 0);
+    const vn3 = p.vx * p.groundNx + p.vy * p.groundNy + p.vz * p.groundNz;
+    assert.ok(
+      Math.abs(vn3) < 1e-4,
+      `expected landing velocity tangent to boulder edge slope (dot(v,n)=${vn3})`,
+    );
     assert.ok(
       minZ > 0.32,
       `expected no tunneling to z=0.297, got minZ=${minZ}`,
@@ -2613,6 +2653,60 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     assert.ok(
       Math.hypot(p.position.x - startX, p.position.y - startY) < 0.05,
       `expected player not to be ejected sideways off the rock, got (${p.position.x}, ${p.position.y})`,
+    );
+  });
+
+  it("walks continuously downhill on Blood Gulch grass slope near (89.0, -147.6) without airborne oscillation", (t) => {
+    const mapPath = "F:\\haloce\\game\\maps\\bloodgulch.map";
+    if (!fs.existsSync(mapPath)) {
+      t.skip(`map file not found: ${mapPath}`);
+      return;
+    }
+
+    const sampler = SbspFloorSampler.fromMapFile(mapPath);
+    const world = new WorldState(sampler);
+    const p = world.spawnPlayer(0, "Chief", 0);
+
+    const startX = 89.0;
+    const startY = -147.6;
+    const slope = sampler.sampleFloor(startX, startY, 0.5, 1.0);
+    assert.ok(slope !== null, "expected floor sample on Blood Gulch grass slope near (89.0, -147.6)");
+    assert.equal(slope.walkable, true);
+    assert.ok(slope.nz < 0.99, `expected sloped terrain (nz < 0.99), got nz=${slope.nz}`);
+
+    // Aim downhill along the horizontal projection of the slope normal (nx, ny).
+    const downhillYaw = Math.atan2(slope.ny, slope.nx);
+    const capsuleZ = slope.z + DEFAULT_BIPED_RADIUS * (1 / slope.nz - 1);
+    p.position = { x: Math.fround(startX), y: Math.fround(startY), z: Math.fround(capsuleZ) };
+    p.floorZ = slope.z;
+    p.groundNx = slope.nx;
+    p.groundNy = slope.ny;
+    p.groundNz = slope.nz;
+    p.vx = 0;
+    p.vy = 0;
+    p.vz = 0;
+    p.airborne = false;
+    p.yaw = downhillYaw;
+    p.digitalThrottle = { forward: true, back: false, left: false, right: false };
+
+    const startZ = p.position.z;
+    for (let tick = 1; tick <= 30; tick++) {
+      world.tick();
+      assert.equal(
+        p.airborne,
+        false,
+        `tick ${tick}: must remain grounded walking downhill (no air=0/air=1 oscillation), z=${p.position.z}, floorZ=${p.floorZ}`,
+      );
+      const vn = p.vx * p.groundNx + p.vy * p.groundNy + p.vz * p.groundNz;
+      assert.ok(
+        Math.abs(vn) < 1e-3,
+        `tick ${tick}: velocity must stay tangent to slope (dot(v, n)=${vn})`,
+      );
+    }
+
+    assert.ok(
+      p.position.z < startZ,
+      `expected player to descend downhill from z=${startZ}, got z=${p.position.z}`,
     );
   });
 });
