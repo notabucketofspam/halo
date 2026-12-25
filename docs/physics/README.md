@@ -13,6 +13,7 @@ This directory contains the consolidated physics specification and numbered diag
 - [03_step_up_stairs_and_slope_contact.md](03_step_up_stairs_and_slope_contact.md) — Emergent lower-hemisphere step-up (`r = 0.2`, max walkable riser `0.0586` wu), complete `bipd` tag audit (`bloodgulch.map` index `147`), and delta vs. `DEFAULT_STEP_UP_HEIGHT` / `DEFAULT_MAX_STEP_UP`.
 - [04_surface_materials_and_friction.md](04_surface_materials_and_friction.md) — Verified no `sbsp`/`coll` material index or `matg+0x194` friction scaling in `FUN_0050eff0`/`FUN_00510ff0`, `bloodgulch.map`/`sidewinder.map` `matg` audit, and steep non-walkable slope sliding (`nz < cos 45°`).
 - [05_landing_fall_damage_and_crouch_camera.md](05_landing_fall_damage_and_crouch_camera.md) — Landing recovery (`obj+0x508`, `obj+0x4d0`, `obj+0x4d1`, `FUN_00510ac0`/`FUN_00510bb0`), fall damage (`FUN_00510510`, `matg+0x18c`), `bipd` camera-height offsets (`0.62` / `0.35`), and `local_614` airborne-only unclamped crouch-shift verification.
+- [06_ladders_and_climbing_volumes.md](06_ladders_and_climbing_volumes.md) — Climbable `sbsp` surface flag (`+0x08` bit `0x04`), multi-map verification (`bloodgulch` = 0, `boardingaction` = 72, `prisoner` = 8, `damnation` = 4), unified ground-plane attach/move/detach in `FUN_00510ff0`.
 
 ## Planned Numbered Diagnostic Docs
 
