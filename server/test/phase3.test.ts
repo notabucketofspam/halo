@@ -22,7 +22,17 @@ import {
   MSG_UNIT_CREATE,
 } from "../src/game/messages.js";
 import {
+  AIR_ACCEL_PER_TICK,
   CROUCH_SPEED_MULT,
+  GRAVITY_PER_TICK_SQ,
+  JUMP_VELOCITY_PER_TICK,
+  RUN_BACKWARD_SPEED,
+  RUN_FORWARD_SPEED,
+  RUN_SIDEWAYS_SPEED,
+  SNEAK_ACCEL_PER_TICK,
+  SNEAK_BACKWARD_SPEED,
+  SNEAK_FORWARD_SPEED,
+  SNEAK_SIDEWAYS_SPEED,
   WALK_SPEED_PER_TICK,
   WorldState,
 } from "../src/game/world.js";
@@ -541,7 +551,7 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     const startX = p.position.x;
     const floorZ = p.floorZ;
 
-    // Crouch + forward
+    // Crouch + forward (first tick starts at crouchScale = 0, then ramps by 1/6)
     world.applyInput(0, {
       updateId: 1,
       yaw: 0,
@@ -550,8 +560,10 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     });
     world.tick();
     assert.ok(
-      Math.abs(p.position.x - (startX + Math.min(WALK_SPEED_PER_TICK * CROUCH_SPEED_MULT, 0.32 / 30))) < 1e-5,
+      Math.abs(p.position.x - (startX + 0.32 / 30)) < 1e-6,
+      `expected first crouch tick delta 0.32/30, got ${p.position.x - startX}`,
     );
+    assert.ok(Math.abs(p.crouchScale - 1 / 6) < 1e-6);
 
     // Jump
     world.applyInput(0, {
@@ -562,12 +574,152 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     world.tick();
     assert.ok(p.position.z > floorZ, `expected jump to raise z above ${floorZ}, got ${p.position.z}`);
 
-    // Settle back to floor
-    for (let i = 0; i < 40; i++) {
+    // Settle back to floor (airtime ~39 ticks for v0=0.07, g=0.0035651792)
+    for (let i = 0; i < 45; i++) {
       world.tick();
     }
     assert.equal(p.position.z, floorZ);
     assert.equal(p.vz, 0);
+  });
+
+  it("matches haloce.exe diagonal speed (FUN_004d7b60 + FUN_00560490)", () => {
+    const world = new WorldState();
+    const p = world.spawnPlayer(0, "Chief", 0);
+
+    // W + A at yaw = 0: unit-circle input (1/sqrt2, 1/sqrt2) scaled independently
+    // by RUN_FORWARD_SPEED (2.25/30) and RUN_SIDEWAYS_SPEED (2.0/30).
+    world.applyInput(0, {
+      updateId: 1,
+      yaw: 0,
+      controlFlags: 0,
+      digitalThrottle: { forward: true, back: false, left: true, right: false },
+    });
+    for (let i = 0; i < 20; i++) {
+      world.tick();
+    }
+
+    const invSqrt2 = Math.SQRT1_2;
+    const expectedVx = (RUN_FORWARD_SPEED / 30) * invSqrt2;
+    const expectedVy = (RUN_SIDEWAYS_SPEED / 30) * invSqrt2;
+    assert.ok(Math.abs(p.vx - expectedVx) < 1e-6, `vx=${p.vx} expected=${expectedVx}`);
+    assert.ok(Math.abs(p.vy - expectedVy) < 1e-6, `vy=${p.vy} expected=${expectedVy}`);
+    const speed = Math.hypot(p.vx, p.vy);
+    assert.ok(speed < WALK_SPEED_PER_TICK, `diagonal speed ${speed} should be < cardinal fwd ${WALK_SPEED_PER_TICK}`);
+
+    // S + D at yaw = 0: (-1/sqrt2, -1/sqrt2) scaled by backward (2.0/30) and sideways (2.0/30).
+    world.applyInput(0, {
+      updateId: 2,
+      yaw: 0,
+      controlFlags: 0,
+      digitalThrottle: { forward: false, back: true, left: false, right: true },
+    });
+    for (let i = 0; i < 30; i++) {
+      world.tick();
+    }
+    const expectedBackVx = -(RUN_BACKWARD_SPEED / 30) * invSqrt2;
+    const expectedRightVy = -(RUN_SIDEWAYS_SPEED / 30) * invSqrt2;
+    assert.ok(Math.abs(p.vx - expectedBackVx) < 1e-6, `back vx=${p.vx} expected=${expectedBackVx}`);
+    assert.ok(Math.abs(p.vy - expectedRightVy) < 1e-6, `right vy=${p.vy} expected=${expectedRightVy}`);
+  });
+
+  it("matches haloce.exe crouch transition ramp and sneak speeds", () => {
+    const world = new WorldState();
+    const p = world.spawnPlayer(0, "Chief", 0);
+
+    // Hold crouch for 6 ticks -> crouchScale reaches 1.0 (bipd+0x4cc = 1/6 per tick)
+    world.applyInput(0, {
+      updateId: 1,
+      yaw: 0,
+      controlFlags: CONTROL_FLAG_CROUCH,
+      digitalThrottle: { forward: false, back: false, left: false, right: false },
+    });
+    for (let i = 0; i < 6; i++) {
+      world.tick();
+    }
+    assert.equal(p.crouchScale, 1.0);
+    assert.equal(CROUCH_SPEED_MULT, 0.9 / 2.25);
+
+    // Crouch-walk forward uses SNEAK_ACCEL_PER_TICK (0.16/30) and caps at 0.90/30
+    world.applyInput(0, {
+      updateId: 2,
+      yaw: 0,
+      controlFlags: CONTROL_FLAG_CROUCH,
+      digitalThrottle: { forward: true, back: false, left: false, right: false },
+    });
+    world.tick();
+    assert.ok(Math.abs(p.vx - SNEAK_ACCEL_PER_TICK) < 1e-6, `first sneak tick vx=${p.vx}`);
+    for (let i = 0; i < 20; i++) {
+      world.tick();
+    }
+    assert.ok(Math.abs(p.vx - SNEAK_FORWARD_SPEED / 30) < 1e-6, `sneak fwd vx=${p.vx}`);
+
+    // Crouch-walk backward caps at -0.65/30
+    world.applyInput(0, {
+      updateId: 3,
+      yaw: 0,
+      controlFlags: CONTROL_FLAG_CROUCH,
+      digitalThrottle: { forward: false, back: true, left: false, right: false },
+    });
+    for (let i = 0; i < 20; i++) {
+      world.tick();
+    }
+    assert.ok(Math.abs(p.vx - -SNEAK_BACKWARD_SPEED / 30) < 1e-6, `sneak back vx=${p.vx}`);
+
+    // Crouch-strafe left caps at +0.60/30
+    world.applyInput(0, {
+      updateId: 4,
+      yaw: 0,
+      controlFlags: CONTROL_FLAG_CROUCH,
+      digitalThrottle: { forward: false, back: false, left: true, right: false },
+    });
+    for (let i = 0; i < 20; i++) {
+      world.tick();
+    }
+    assert.ok(Math.abs(p.vy - SNEAK_SIDEWAYS_SPEED / 30) < 1e-6, `sneak strafe vy=${p.vy}`);
+  });
+
+  it("matches haloce.exe jump impulse, gravity arc, and airborne accel", () => {
+    const world = new WorldState();
+    const p = world.spawnPlayer(0, "Chief", 0);
+    const floorZ = p.floorZ;
+
+    // Trigger jump while stationary
+    world.applyInput(0, {
+      updateId: 1,
+      yaw: 0,
+      controlFlags: CONTROL_FLAG_JUMP,
+      digitalThrottle: { forward: false, back: false, left: false, right: false },
+    });
+    world.tick();
+    assert.equal(p.vz, JUMP_VELOCITY_PER_TICK);
+    assert.ok(Math.abs(p.position.z - (floorZ + JUMP_VELOCITY_PER_TICK)) < 1e-6);
+
+    // Release jump and press forward while airborne: horizontal accel must be AIR_ACCEL_PER_TICK
+    world.applyInput(0, {
+      updateId: 2,
+      yaw: 0,
+      controlFlags: 0,
+      digitalThrottle: { forward: true, back: false, left: false, right: false },
+    });
+    let maxHeight = p.position.z - floorZ;
+    let landingTick = -1;
+    world.tick();
+    assert.ok(Math.abs(p.vx - AIR_ACCEL_PER_TICK) < 1e-6, `air vx=${p.vx} expected=${AIR_ACCEL_PER_TICK}`);
+    assert.ok(Math.abs(p.vz - (JUMP_VELOCITY_PER_TICK - GRAVITY_PER_TICK_SQ)) < 1e-6);
+
+    for (let tick = 3; tick <= 60; tick++) {
+      world.tick();
+      const h = p.position.z - floorZ;
+      if (h > maxHeight) maxHeight = h;
+      if (p.position.z === floorZ && p.vz === 0) {
+        landingTick = tick;
+        break;
+      }
+    }
+
+    // Discrete semi-implicit Euler apex: sum_{k=0}^{19} (v0 - k*g) = 0.722616
+    assert.ok(maxHeight > 0.70 && maxHeight < 0.75, `unexpected jump apex height ${maxHeight}`);
+    assert.ok(landingTick >= 38 && landingTick <= 41, `unexpected landing tick ${landingTick}`);
   });
 
   it("handles updateId=63 thr=W, updateId=0 thr=n/a, updateId=1 thr=n/a, updateId=2 thr=-", () => {

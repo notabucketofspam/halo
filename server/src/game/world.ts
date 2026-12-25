@@ -7,12 +7,29 @@ import { CONTROL_FLAG_CROUCH, CONTROL_FLAG_JUMP, type DigitalThrottle, type Vec3
 import type { SbspFloorSampler } from "./bsp.js";
 import type { DecodedClientInput0d } from "./messages.js";
 
-export const WALK_SPEED_PER_TICK = 0.075; // 2.25 world units/s at 30 Hz
-export const BACK_STRAFE_MULT = 2.0 / 2.25; // ~0.8889 (2.0 world units/s)
-export const CROUCH_SPEED_MULT = 0.5;
-export const GROUND_ACCEL_PER_TICK = 0.32 / 30; // FUN_00560490 local_52c (0.32f) / 30 Hz
-export const JUMP_VELOCITY_PER_TICK = 0.175; // initial vertical impulse per 30 Hz tick
-export const GRAVITY_PER_TICK_SQ = 0.0116; // ~10.4 world units/s^2 at 30 Hz
+// Exact `matg` player_information (`globals\globals`, reflexive +0x170 -> +0x174)
+// values from `maps/bloodgulch.map` consumed by `haloce.exe` `FUN_00560490`:
+export const RUN_FORWARD_SPEED = 2.25; // puVar16[0x0d]
+export const RUN_BACKWARD_SPEED = 2.0; // puVar16[0x0e]
+export const RUN_SIDEWAYS_SPEED = 2.0; // puVar16[0x0f]
+export const RUN_ACCEL_PER_SEC = 0.32; // puVar16[0x10]
+export const SNEAK_FORWARD_SPEED = 0.9; // puVar16[0x11]
+export const SNEAK_BACKWARD_SPEED = 0.65; // puVar16[0x12]
+export const SNEAK_SIDEWAYS_SPEED = 0.6; // puVar16[0x13]
+export const SNEAK_ACCEL_PER_SEC = 0.16; // puVar16[0x14]
+export const AIRBORNE_ACCEL_PER_SEC = 0.035; // puVar16[0x15]
+
+export const WALK_SPEED_PER_TICK = RUN_FORWARD_SPEED / 30; // 0.075 world units/tick
+export const BACK_STRAFE_MULT = RUN_BACKWARD_SPEED / RUN_FORWARD_SPEED; // 2.0 / 2.25
+export const CROUCH_SPEED_MULT = SNEAK_FORWARD_SPEED / RUN_FORWARD_SPEED; // 0.4
+export const GROUND_ACCEL_PER_TICK = RUN_ACCEL_PER_SEC / 30; // 0.32 / 30
+export const SNEAK_ACCEL_PER_TICK = SNEAK_ACCEL_PER_SEC / 30; // 0.16 / 30
+export const AIR_ACCEL_PER_TICK = AIRBORNE_ACCEL_PER_SEC / 30; // 0.035 / 30
+
+// `characters\cyborg_mp\cyborg_mp` biped tag (`maps/bloodgulch.map`, index 147):
+export const CROUCH_TRANSITION_PER_TICK = Math.fround(1 / 6); // bipd+0x4cc = 0x3e2aaaab (0.16666667f)
+export const JUMP_VELOCITY_PER_TICK = 0.07; // bipd+0x3b4 (FUN_005621b0)
+export const GRAVITY_PER_TICK_SQ = 0.0035651792; // haloce.exe DAT_00637be4 (0x3b69a5c8)
 export const TICK_INTERVAL_MS = 33; // ~30 Hz
 export const LOCAL_POS_UPDATE_INTERVAL_TICKS = 15; // 500 ms = 2 Hz (verified in halo_move.pcap)
 
@@ -50,6 +67,7 @@ export interface PlayerWorldState {
   vx: number;
   vy: number;
   vz: number;
+  crouchScale: number; // puVar4[0x143]: 0 = standing, 1 = crouched
   wasJumpPressed: boolean;
   yaw: number;
   pitch: number;
@@ -116,6 +134,7 @@ export class WorldState {
       vx: 0,
       vy: 0,
       vz: 0,
+      crouchScale: 0,
       wasJumpPressed: false,
       yaw: 0,
       pitch: 0,
@@ -190,42 +209,66 @@ export class WorldState {
     // Snapshot tick N - 1 position before integrating tick N.
     p.prevPosition = { x: p.position.x, y: p.position.y, z: p.position.z };
 
-    const fwd = (p.digitalThrottle.forward ? 1 : 0) - (p.digitalThrottle.back ? 1 : 0);
-    const strafe = (p.digitalThrottle.left ? 1 : 0) - (p.digitalThrottle.right ? 1 : 0);
+    const onGroundBefore = p.position.z <= p.floorZ && p.vz <= 0;
+    const crouching = (p.controlFlags & CONTROL_FLAG_CROUCH) !== 0;
 
-    let desiredVx = 0;
-    let desiredVy = 0;
-    if (fwd !== 0 || strafe !== 0) {
-      const cosY = Math.cos(p.yaw);
-      const sinY = Math.sin(p.yaw);
-      // Forward along (cosY, sinY), left strafe along (-sinY, cosY) — matches FUN_00562490
-      const dx = fwd * cosY - strafe * sinY;
-      const dy = fwd * sinY + strafe * cosY;
-      const len = Math.hypot(dx, dy);
-      if (len > 0) {
-        let speed = WALK_SPEED_PER_TICK;
-        if (fwd < 0 || (fwd === 0 && strafe !== 0)) {
-          speed *= BACK_STRAFE_MULT;
-        }
-        if ((p.controlFlags & CONTROL_FLAG_CROUCH) !== 0) {
-          speed *= CROUCH_SPEED_MULT;
-        }
-        desiredVx = (dx / len) * speed;
-        desiredVy = (dy / len) * speed;
-      }
+    // Normalize 4-bit digital_throttle onto the unit circle (matches haloceded FUN_004d7b60).
+    let fwd = (p.digitalThrottle.forward ? 1 : 0) - (p.digitalThrottle.back ? 1 : 0);
+    let strafe = (p.digitalThrottle.left ? 1 : 0) - (p.digitalThrottle.right ? 1 : 0);
+    const thrLen = Math.hypot(fwd, strafe);
+    if (thrLen >= 0.0001) {
+      fwd /= thrLen;
+      strafe /= thrLen;
+    } else {
+      fwd = 0;
+      strafe = 0;
     }
 
-    // Ramp (vx, vy) toward desired velocity clamped by GROUND_ACCEL_PER_TICK (FUN_00562490)
+    // Interpolate run/sneak speeds independently along forward and strafe axes (FUN_00560490).
+    const c = p.crouchScale;
+    const invC = 1.0 - c;
+    const fwdMaxPerSec =
+      fwd > 0
+        ? SNEAK_FORWARD_SPEED * c + RUN_FORWARD_SPEED * invC
+        : SNEAK_BACKWARD_SPEED * c + RUN_BACKWARD_SPEED * invC;
+    const strafeMaxPerSec = SNEAK_SIDEWAYS_SPEED * c + RUN_SIDEWAYS_SPEED * invC;
+
+    const localFwd = fwd * (fwdMaxPerSec / 30);
+    const localStrafe = strafe * (strafeMaxPerSec / 30);
+
+    // Forward along (cosY, sinY), left strafe along (-sinY, cosY) — matches FUN_00562490.
+    const cosY = Math.cos(p.yaw);
+    const sinY = Math.sin(p.yaw);
+    const desiredVx = cosY * localFwd - sinY * localStrafe;
+    const desiredVy = sinY * localFwd + cosY * localStrafe;
+
+    // Ramp (vx, vy) toward desired velocity clamped by ground (lerped run/sneak) or air accel.
+    const maxAccel = onGroundBefore
+      ? SNEAK_ACCEL_PER_TICK * c + GROUND_ACCEL_PER_TICK * invC
+      : AIR_ACCEL_PER_TICK;
     const dvx = desiredVx - p.vx;
     const dvy = desiredVy - p.vy;
     const dvLen = Math.hypot(dvx, dvy);
-    if (dvLen <= GROUND_ACCEL_PER_TICK) {
+    if (dvLen <= maxAccel) {
       p.vx = desiredVx;
       p.vy = desiredVy;
     } else if (dvLen > 0) {
-      const scale = GROUND_ACCEL_PER_TICK / dvLen;
+      const scale = maxAccel / dvLen;
       p.vx += dvx * scale;
       p.vy += dvy * scale;
+    }
+
+    // Ramp crouch transition factor puVar4[0x143] by bipd+0x4cc (1/6) per tick (FUN_00560490).
+    if (crouching) {
+      if (1.0 - p.crouchScale <= CROUCH_TRANSITION_PER_TICK) {
+        p.crouchScale = 1.0;
+      } else {
+        p.crouchScale += CROUCH_TRANSITION_PER_TICK;
+      }
+    } else if (-p.crouchScale >= -CROUCH_TRANSITION_PER_TICK) {
+      p.crouchScale = 0.0;
+    } else {
+      p.crouchScale -= CROUCH_TRANSITION_PER_TICK;
     }
 
     const nextX = p.position.x + p.vx;
@@ -259,21 +302,25 @@ export class WorldState {
 
     const jumpPressed = (p.controlFlags & CONTROL_FLAG_JUMP) !== 0;
     const onGround = p.position.z <= p.floorZ && p.vz <= 0;
-    if (jumpPressed && !p.wasJumpPressed && onGround) {
-      p.vz = JUMP_VELOCITY_PER_TICK;
-    }
-    p.wasJumpPressed = jumpPressed;
-
-    if (!onGround || p.vz > 0) {
-      p.position.z += p.vz;
+    if (!onGround) {
+      // Airborne branch of FUN_00562490: subtract gravity from vz, then integrate z.
       p.vz -= GRAVITY_PER_TICK_SQ;
+      p.position.z += p.vz;
       if (p.position.z <= p.floorZ) {
         p.position.z = p.floorZ;
         p.vz = 0;
       }
     } else {
       p.position.z = p.floorZ;
+      if (jumpPressed && !p.wasJumpPressed) {
+        // FUN_005621b0: set upward velocity to cyborg_mp bipd+0x3b4 (0.07 u/tick).
+        if (p.vz < JUMP_VELOCITY_PER_TICK) {
+          p.vz = JUMP_VELOCITY_PER_TICK;
+        }
+        p.position.z += p.vz;
+      }
     }
+    p.wasJumpPressed = jumpPressed;
 
     p.inputTickCounter += 1;
     p.remoteSeq = (p.remoteSeq + 1) & 0x0f;
