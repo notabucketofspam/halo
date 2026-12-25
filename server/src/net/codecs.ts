@@ -55,9 +55,12 @@ function clampZero(v: number): number {
   return Math.abs(v) < 0.0001 ? 0 : v;
 }
 
+const NORMAL_20_MAX_Q = 0xfffff; // (1 << 20) - 1 = 1048575
+
 /**
- * Encodes a unit normal vector as `fixed_width_normal_8bit` (16 bits: q1, q2 in 0..255).
- * Spherical angles: ang1 = (q1 / 255) * pi, ang2 = (q2 / 255) * 2*pi - pi/2.
+ * Encodes a unit normal vector as `fixed_width_normal_8bit` in standard PC mode
+ * (`[0x00636a08] == 0`, 40 bits: q1 (20b polar/elevation), q2 (20b azimuth) in 0..0xfffff).
+ * Spherical angles: ang1 = (q1 / 0xfffff) * pi, ang2 = (q2 / 0xfffff) * 2*pi - pi/2.
  */
 export function writeNormal8(w: BitWriter, n: Vec3): void {
   const len = Math.hypot(n.x, n.y, n.z);
@@ -72,20 +75,23 @@ export function writeNormal8(w: BitWriter, n: Vec3): void {
     ang2 += 2 * Math.PI;
   }
 
-  const q1 = clamp(Math.round((ang1 / Math.PI) * 255), 0, 255);
-  const q2 = clamp(Math.round(((ang2 + Math.PI / 2) / (2 * Math.PI)) * 255), 0, 255);
-  w.writeUint8(q1);
-  w.writeUint8(q2);
+  const q1 = clamp(Math.floor((ang1 / Math.PI) * NORMAL_20_MAX_Q), 0, NORMAL_20_MAX_Q);
+  const q2 =
+    q1 === 0 || q1 === NORMAL_20_MAX_Q
+      ? 0
+      : clamp(Math.floor(((ang2 + Math.PI / 2) / (2 * Math.PI)) * NORMAL_20_MAX_Q), 0, NORMAL_20_MAX_Q);
+  w.writeBits(q1, 20);
+  w.writeBits(q2, 20);
 }
 
 /**
- * Decodes `fixed_width_normal_8bit` (16 bits) into a unit vector.
+ * Decodes `fixed_width_normal_8bit` in standard PC mode (40 bits: 20b polar + 20b azimuth).
  */
 export function readNormal8(r: BitReader): Vec3 {
-  const q1 = r.readUint8();
-  const q2 = r.readUint8();
-  const ang1 = (q1 / 255.0) * Math.PI;
-  const ang2 = (q2 / 255.0) * 2.0 * Math.PI - Math.PI / 2.0;
+  const q1 = r.readBits(20);
+  const q2 = r.readBits(20);
+  const ang1 = (q1 / NORMAL_20_MAX_Q) * Math.PI;
+  const ang2 = (q2 / NORMAL_20_MAX_Q) * 2.0 * Math.PI - Math.PI / 2.0;
   const sin1 = Math.sin(ang1);
   return {
     x: clampZero(Math.cos(ang2) * sin1),

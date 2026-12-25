@@ -43,17 +43,30 @@ import {
 } from "../src/net/codecs.js";
 
 describe("Phase 3: Bitstream Field Codecs", () => {
-  it("round-trips fixed_width_normal_8bit (16b)", () => {
+  it("round-trips fixed_width_normal_8bit (40b PC mode: 20b+20b)", () => {
     const src = { x: 0.6, y: 0.8, z: 0.0 };
     const w = new BitWriter();
     writeNormal8(w, src);
-    assert.equal(w.bitLength, 16);
+    assert.equal(w.bitLength, 40);
 
     const r = new BitReader(w.toBuffer());
     const dst = readNormal8(r);
-    assert.ok(Math.abs(dst.x - src.x) < 0.03, `x=${dst.x}`);
-    assert.ok(Math.abs(dst.y - src.y) < 0.03, `y=${dst.y}`);
-    assert.ok(Math.abs(dst.z - src.z) < 0.03, `z=${dst.z}`);
+    assert.ok(Math.abs(dst.x - src.x) < 0.001, `x=${dst.x}`);
+    assert.ok(Math.abs(dst.y - src.y) < 0.001, `y=${dst.y}`);
+    assert.ok(Math.abs(dst.z - src.z) < 0.001, `z=${dst.z}`);
+
+    // Verify up = (0, 0, 1) encodes to 40 zero bits (matches haloceded.exe frame 16)
+    const wUp = new BitWriter();
+    writeNormal8(wUp, { x: 0, y: 0, z: 1 });
+    const rUp = new BitReader(wUp.toBuffer());
+    assert.equal(rUp.readBits(20), 0);
+    assert.equal(rUp.readBits(20), 0);
+
+    // Verify forward = (1, 0, 0) has low 20 bits = 0x7ffff (elevation = pi/2)
+    const wFwd = new BitWriter();
+    writeNormal8(wFwd, { x: 1, y: 0, z: 0 });
+    const rFwd = new BitReader(wFwd.toBuffer());
+    assert.equal(rFwd.readBits(20), 0x7ffff);
   });
 
   it("round-trips translational_velocity (48b)", () => {
