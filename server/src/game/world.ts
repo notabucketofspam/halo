@@ -465,8 +465,6 @@ export class WorldState {
       // and largest -(dot(vel, n)); fallback to highest nz when moveDir2D is zero.
       const moveLen2D = Math.hypot(horizVx, horizVy);
       const hasMoveDir2D = moveLen2D >= 0.0001;
-      const moveDirX = hasMoveDir2D ? horizVx / moveLen2D : 0;
-      const moveDirY = hasMoveDir2D ? horizVy / moveLen2D : 0;
 
       let bestWalkable: PillHit | null = null;
       let bestScore = -Infinity;
@@ -475,12 +473,6 @@ export class WorldState {
           continue;
         }
         if (hasMoveDir2D) {
-          const nLen2D = Math.hypot(hit.nx, hit.ny);
-          const dot2D =
-            nLen2D >= 0.0001 ? (moveDirX * hit.nx + moveDirY * hit.ny) / nLen2D : 0;
-          if (dot2D > 0.5) {
-            continue;
-          }
           const score = -(p.vx * hit.nx + p.vy * hit.ny + p.vz * hit.nz);
           if (!bestWalkable || score > bestScore) {
             bestWalkable = hit;

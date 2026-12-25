@@ -1355,10 +1355,10 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
         ax: -5, ay: -5, az: 0, bx: 5, by: 5, bz: 0, cx: -5, cy: 5, cz: 0,
       },
     ];
-    // Low ledge (z in [0, 0.2]) at x = 0.5 should NOT block grounded movement.
+    // Low ledge (z in [0, 0.15], below r=0.20 lower-hemisphere roll-up threshold) at x = 0.5 should NOT block grounded movement.
     const lowLedge: WallTri[] = [
-      makeWallTri(0.5, -5, 0, 0.5, 5, 0, 0.5, 5, 0.2, -1, 0, 0)!,
-      makeWallTri(0.5, -5, 0, 0.5, 5, 0.2, 0.5, -5, 0.2, -1, 0, 0)!,
+      makeWallTri(0.5, -5, 0, 0.5, 5, 0, 0.5, 5, 0.15, -1, 0, 0)!,
+      makeWallTri(0.5, -5, 0, 0.5, 5, 0.15, 0.5, -5, 0.15, -1, 0, 0)!,
     ];
     const ledgeWorld = new WorldState(new SbspFloorSampler(flatFloor, lowLedge));
     const lp = ledgeWorld.spawnPlayer(0, "Chief", 0);
@@ -2815,12 +2815,11 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
       // Never stay grounded (air=0) with zero collision contacts and upward vz > 0
       // while lifted above the floor (the old rubber-banding bug).
       if (wasGround && !p.airborne && p.vz > 0.0078125 && p.position.x < 98.5 && Math.abs(p.position.z - 1.703) < 0.005) {
-        const probe = sampler.resolvePillCollision(
+        const probe = sampler.resolvePillCollisionSwept(
           { x: p.prevPosition.x, y: p.prevPosition.y, z: prevZ },
           { x: p.vx, y: p.vy, z: p.vz },
           DEFAULT_BIPED_RADIUS,
           STANDING_HEIGHT,
-          0.25,
           true,
         );
         assert.ok(
