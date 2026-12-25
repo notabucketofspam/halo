@@ -4,8 +4,8 @@
 **Target:** Halo: Combat Evolved PC Retail / Dedicated Server (`haloce.exe` / `haloceded.exe`, build 1.0.10 / `bloodgulch.map`)  
 **Scope:** 30 Hz biped simulation tick order, `0x23` reconciliation loop, runtime globals and struct offsets, `matg`/`cyborg_mp` tag constants, per-tick movement/slope/jump/crouch rules, `sbsp` + `scnr`/`scen`/`coll` collision geometry, and known parity gaps.
 
-> **Companion Spec:** See [HALO_CE_NETWORK_SPEC.md](HALO_CE_NETWORK_SPEC.md) for GT2 transport, bitstream codecs (`0x0d`, `0x15`, `0x23`, `0x26`, `0x29`), and wire framing.  
-> **Primary Implementation & Tests:** [world.ts](../server/src/game/world.ts), [bsp.ts](../server/src/game/bsp.ts), [messages.ts](../server/src/game/messages.ts), [phase3.test.ts](../server/test/phase3.test.ts), [bsp.test.ts](../server/test/bsp.test.ts).
+> **Companion Spec:** See [HALO_CE_NETWORK_SPEC.md](../network/HALO_CE_NETWORK_SPEC.md) for GT2 transport, bitstream codecs (`0x0d`, `0x15`, `0x23`, `0x26`, `0x29`), and wire framing.  
+> **Primary Implementation & Tests:** [world.ts](../../server/src/game/world.ts), [bsp.ts](../../server/src/game/bsp.ts), [messages.ts](../../server/src/game/messages.ts), [phase3.test.ts](../../server/test/phase3.test.ts), [bsp.test.ts](../../server/test/bsp.test.ts).
 
 ---
 
@@ -36,7 +36,7 @@ flowchart TD
 ```
 
 - **Input Packing:** `FUN_0045c0f0` → `FUN_00477130` → `FUN_00566eb0` packs local player input into the action ring buffer and wire message `0x0d`.
-- **Client Movement Gate:** Normal-tick local player movement (`FUN_00476c30` → `FUN_00566eb0`) is gated behind `FUN_00475c90`, which returns `0` while `DAT_00692ea0` remains `-1`. Only the `0x26` handler (`FUN_004dd160`) calls `FUN_00476070` to insert the update and advance `DAT_00692ea0` to `update_id` (see [17_server_updates_26_and_23.md](17_server_updates_26_and_23.md)).
+- **Client Movement Gate:** Normal-tick local player movement (`FUN_00476c30` → `FUN_00566eb0`) is gated behind `FUN_00475c90`, which returns `0` while `DAT_00692ea0` remains `-1`. Only the `0x26` handler (`FUN_004dd160`) calls `FUN_00476070` to insert the update and advance `DAT_00692ea0` to `update_id` (see [17_server_updates_26_and_23.md](../network/17_server_updates_26_and_23.md)).
 - **Biped Physics Pipeline:** Object update dispatches `FUN_00565a70` / `FUN_0055c560` → `FUN_00560490` (throttle unpacking, crouch ramp, desired speed/accel) → `FUN_00562490` (slope projection, velocity ramp, position integration, gravity, floor/wall/ceiling collision via `FUN_0050a8c0` + `FUN_0050a0c0`) → `FUN_00562150` (jump cooldown timer and held-jump check) → `FUN_005621b0` (jump takeoff velocity assignment).
 - **Critical Ordering:** Gravity (`vz -= _DAT_005ad5bc`), 3D swept pill collision resolution (`FUN_004f08f0` + `FUN_004f00f0`), `local_614` subtraction, floor clamping, and uncrouch headroom checking (`outputFlags & 4`) in `FUN_00510ff0` / `FUN_00562490` run **before** `FUN_00510cb0` / `FUN_00562150` → `FUN_00510d10` / `FUN_005621b0`.
 
@@ -123,7 +123,7 @@ flowchart TD
 
 ### 3.1 `matg` (`globals\globals`, `player_information` reflexive `+0x170` → `+0x174`)
 
-Consumed by `haloce.exe` `FUN_00560490` and mirrored in [world.ts](../server/src/game/world.ts):
+Consumed by `haloce.exe` `FUN_00560490` and mirrored in [world.ts](../../server/src/game/world.ts):
 
 | Reflexive Field | Name | Value | Per-Tick Equivalent (`÷ 30`) |
 | --- | --- | --- | --- |
@@ -171,7 +171,7 @@ Consumed by `haloce.exe` `FUN_00560490` and mirrored in [world.ts](../server/src
 
 ## 4. Per-Tick Biped Physics Rules & Order of Operations
 
-Matches `WorldState.stepPlayer` in [world.ts](../server/src/game/world.ts) and verified against `haloceded.exe` (`FUN_0050eff0` → `FUN_00510ff0` → `FUN_004f08f0`/`FUN_004f00f0` → `FUN_00510cb0`/`FUN_00510d10`) and `captures/halo_move.pcap`. All per-tick constants, `TICK_DT = Math.fround(1 / 30)`, `vx/vy/vz`, `position`, and `crouchScale` updates are wrapped with `Math.fround()` for IEEE-754 float32 parity.
+Matches `WorldState.stepPlayer` in [world.ts](../../server/src/game/world.ts) and verified against `haloceded.exe` (`FUN_0050eff0` → `FUN_00510ff0` → `FUN_004f08f0`/`FUN_004f00f0` → `FUN_00510cb0`/`FUN_00510d10`) and `captures/halo_move.pcap`. All per-tick constants, `TICK_DT = Math.fround(1 / 30)`, `vx/vy/vz`, `position`, and `crouchScale` updates are wrapped with `Math.fround()` for IEEE-754 float32 parity.
 
 1. **Start-of-Tick Snapshot (`FUN_0050eff0`):**
    - Store `prevPosition = position` (tick `N - 1`) and `onGroundBefore = !airborne`.
@@ -245,7 +245,7 @@ Matches `WorldState.stepPlayer` in [world.ts](../server/src/game/world.ts) and v
 
 ## 5. World Collision Geometry (`sbsp` + `scnr`/`scen`/`coll`) & Slide Response
 
-Implemented in [bsp.ts](../server/src/game/bsp.ts) (`SbspFloorSampler`).
+Implemented in [bsp.ts](../../server/src/game/bsp.ts) (`SbspFloorSampler`).
 
 ### 5.1 `.map` Navigation & Tag Pointer Resolution
 

@@ -1,6 +1,6 @@
 # 37 — Verbatim HUD String Extraction (`ui\multiplayer_game_text`)
 
-This document maps every `event_id` from [36_event_18_enum_table.md](../docs/36_event_18_enum_table.md) to its **exact verbatim UTF-16LE string** extracted from `"ui\\multiplayer_game_text"` using `extract_ustr_tag("maps/bloodgulch.map")` in [maps.py](../tools/halo_net/maps.py).
+This document maps every `event_id` from [36_event_18_enum_table.md](36_event_18_enum_table.md) to its **exact verbatim UTF-16LE string** extracted from `"ui\\multiplayer_game_text"` using `extract_ustr_tag("maps/bloodgulch.map")` in [maps.py](../../tools/halo_net/maps.py).
 
 > Note: In Halo CE PC retail maps, `"ui\\multiplayer_game_text"` is an indexed `ustr` entry (`data_va = 0x5`) in `maps/bloodgulch.map`'s tag table, resolved through the sibling resource file `maps/loc.map` (194 total strings, `0x00`–`0xc1`).
 
