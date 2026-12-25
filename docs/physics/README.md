@@ -12,6 +12,7 @@ This directory contains the consolidated physics specification and numbered diag
 - [02_analytical_swept_toi_and_solver.md](02_analytical_swept_toi_and_solver.md) — Analytical swept TOI (`FUN_004ee4f0`), iterative 3D slide solver (`FUN_004f00f0`), and ledge/bevel fallback & grounded selection (`FUN_00510ff0` `0x005117b0..0x005120a8`).
 - [03_step_up_stairs_and_slope_contact.md](03_step_up_stairs_and_slope_contact.md) — Emergent lower-hemisphere step-up (`r = 0.2`, max walkable riser `0.0586` wu), complete `bipd` tag audit (`bloodgulch.map` index `147`), and delta vs. `DEFAULT_STEP_UP_HEIGHT` / `DEFAULT_MAX_STEP_UP`.
 - [04_surface_materials_and_friction.md](04_surface_materials_and_friction.md) — Verified no `sbsp`/`coll` material index or `matg+0x194` friction scaling in `FUN_0050eff0`/`FUN_00510ff0`, `bloodgulch.map`/`sidewinder.map` `matg` audit, and steep non-walkable slope sliding (`nz < cos 45°`).
+- [05_landing_fall_damage_and_crouch_camera.md](05_landing_fall_damage_and_crouch_camera.md) — Landing recovery (`obj+0x508`, `obj+0x4d0`, `obj+0x4d1`, `FUN_00510ac0`/`FUN_00510bb0`), fall damage (`FUN_00510510`, `matg+0x18c`), `bipd` camera-height offsets (`0.62` / `0.35`), and `local_614` airborne-only unclamped crouch-shift verification.
 
 ## Planned Numbered Diagnostic Docs
 

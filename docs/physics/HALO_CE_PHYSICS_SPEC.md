@@ -113,7 +113,10 @@ flowchart TD
 | `+0x218` | `uint32` | Player handle | Back-reference datum handle to owning player slot. |
 | `+0x278..0x284` | `float[3]` | Throttle | Unpacked movement throttle vector. |
 | `+0x4cc` | `uint32` | Biped flags | Bit `0` (`0x01`) = airborne. |
+| `+0x4d0` | `int8` | `landing_timer` | Ticks elapsed since landing; reset to `0` in `FUN_00510ac0`, incremented in `FUN_00510bb0`. |
+| `+0x4d1` | `int8` | `landing_duration` | Recovery duration in ticks (`FUN_00510ac0`); ends recovery when `+0x4d0 >= +0x4d1`. |
 | `+0x504` | `int8/uint8` | `jumpTimer` | Grounded ticks since last jump takeoff (capped at `0x7f` = `127`). Incremented only while grounded in `FUN_00562150`; reset to `0` in `FUN_005621b0`. |
+| `+0x508` | `int16` | `landing_type` (`puVar4[0x142]`) | `-1` = none, `0` = soft landing, `1` = hard landing (sets `param_1[0x12] = 1.0f` in `FUN_0050eff0`, zeroing desired horizontal speed). |
 | `+0x50c` | `float` | `crouchScale` (`puVar4[0x143]`) | `0.0` = standing, `1.0` = fully crouched; stepped linearly by `bipd+0x4cc` (`1/6`) per tick. |
 | `+0x514..0x520` | `float[3]` | Ground surface normal | Active walkable ground contact normal — distinct from `+0x80..0x88` `up`. |
 
@@ -144,6 +147,12 @@ Consumed by `haloce.exe` `FUN_00560490` and mirrored in [world.ts](../../server/
 | `bipd+0x364` | `0x3fa00000` | `1.25` | Downhill max speed multiplier (`SLOPE_DOWN_SCALE`) |
 | `bipd+0x370` | `0x3f266666` | `0.65` | Uphill min speed multiplier (`SLOPE_UP_SCALE`) |
 | `bipd+0x3b4` | `0x3d8f5c29` | `0.07` | Jump upward velocity per tick (`JUMP_VELOCITY_PER_TICK`) |
+| `bipd+0x3dc` | `0x3fc00000` | `1.5` | `soft_landing_velocity` (wu/s; `0.05` wu/tick) |
+| `bipd+0x3e0` | `0x40a00000` | `5.0` | `hard_landing_velocity` (wu/s; `0.16666667` wu/tick) |
+| `bipd+0x3e4` | `0x41000000` | `8.0` | `maximum_fall_velocity` (wu/s; `0.26666667` wu/tick) |
+| `bipd+0x400` | `0x3f1eb852` | `0.62` | `standing_camera_height` (wu) |
+| `bipd+0x404` | `0x3eb33333` | `0.35` | `crouching_camera_height` (wu) |
+| `bipd+0x408` | `0x3e4ccccd` | `0.2` | `crouch_transition_time` (seconds; `6` ticks at 30 Hz) |
 | `bipd+0x424` | `0x3f333333` | `0.7` | Standing collision height (`STANDING_HEIGHT`) |
 | `bipd+0x428` | `0x3f000000` | `0.5` | Crouched collision height (`CROUCH_HEIGHT`) |
 | `bipd+0x42c` | `0x3e4ccccd` | `0.2` | Collision cylinder/pill radius (`DEFAULT_BIPED_RADIUS`) |
@@ -329,9 +338,9 @@ Biped collision volume: radius `r = 0.2` (`bipd+0x42c`), height `h = 0.7 * (1 - 
 
 - **Exact Analytical Swept TOI (Documented, Not Yet Implemented in `server/`):** `FUN_004ee4f0` / `FUN_004f00f0` / `0x005117b0` are now fully reversed in [02_analytical_swept_toi_and_solver.md](02_analytical_swept_toi_and_solver.md) (16 max bounces, 3 active planes, `dot(n, disp) < -0.0001f`, `0x005117b0` ledge dot `<= 0.053333335f` with `-0.033333335f` velocity nudge). `resolvePillCollision` still uses adaptive sub-stepping (`|sweepDisp| > 0.05`) rather than the closed-form analytical capsule-vs-primitive TOI solver.
 - **Empirical Step-Up Constants (Verified Absent in Retail, Not Yet Removed from `server/`):** Reversed in [03_step_up_stairs_and_slope_contact.md](03_step_up_stairs_and_slope_contact.md). `haloceded.exe` has **no** explicit step-up lift, stair-riser ignore filter, separate vertical floor raycast, or `bipd` step-height tag field; stepping onto low ledges emerges purely from the `r = 0.2` lower hemisphere hitting the top edge in `FUN_004edf00` and sliding upward in `FUN_004f00f0`. `DEFAULT_STEP_UP_HEIGHT` (`0.25`) and `DEFAULT_MAX_STEP_UP` (`0.65`) remain in `server/` as empirical approximations pending removal alongside analytical swept TOI.
-- **Landing Recovery & Fall-Damage Thresholds:** Verify whether `haloceded.exe` applies any horizontal landing friction/slowdown or hard-landing velocity thresholds (`bipd` fall-damage / stun behavior) on high drops.
+- **Landing Recovery & Fall-Damage Thresholds (Documented, Not Yet Implemented in `server/`):** Reversed in [05_landing_fall_damage_and_crouch_camera.md](05_landing_fall_damage_and_crouch_camera.md). `FUN_00510ac0` sets `obj+0x508` (`0` = soft, `1` = hard) using `bipd+0x3dc/0x3e0/0x3e4` (`1.5 / 5.0 / 8.0` wu/s); hard landing zeroes desired horizontal speed (`param_1[0x12] = 1.0f`) until `obj+0x4d0 >= obj+0x4d1` in `FUN_00510bb0`. `FUN_00510510` reads `matg+0x18c` (`fd+0x8c = 0.3430028`, `fd+0x90 = 0.1462569`, `fd+0x94 = 0.2068385` wu/tick).
 - **Ladders & Climbing Volumes:** Biped ladder-attach, climb speed, and detach physics (e.g., Blood Gulch base ladders, Boarding Action) are not yet reversed or implemented.
-- **Crouch/Camera & Edge-Case Solver Constants:** Exact `bipd` standing/crouched camera-height offsets (needed for weapon/raycast parity), `local_614` clamping near ceilings/floors during partial crouch transitions, and exact `FUN_004f00f0` / `FUN_00510ff0` iteration caps and `0x005117b0` bevel-edge fallback thresholds.
+- **Crouch/Camera & Edge-Case Solver Constants:** `bipd+0x400/0x404` camera heights (`0.62` / `0.35` wu) and `local_614` (`> 0.01`, airborne-only, unclamped) are now verified in [05_landing_fall_damage_and_crouch_camera.md](05_landing_fall_damage_and_crouch_camera.md). Camera height is not yet exposed/used in `server/`.
 - **Static World Geometry Only:** No dynamic/moving objects, `bipd`-vs-`bipd` collision/pushing, elevators/devices/machinery, teleporters, water/physics volumes, or BSP/portal PVS acceleration.
 - **Unimplemented Gameplay Physics:** Vehicles (`0x05`, `0x09`, `0x1e`, `0x24`, `0x28`, `0x2a`), weapons/projectiles/grenades (`0x03`, `0x1f`, `0x20`), melee/damage/knockback/fall damage (`0x0b`, `0x0c`), death/respawn state machine, dynamic `player+0x6c` speed multipliers (flag/oddball/overshield), and server-side `0x26` input-queue replay / lag compensation.
 - **Remaining Minor Repo Drift:**
