@@ -2928,4 +2928,126 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
 
     assert.equal(sawTreeHit, true, "expected test trajectory to contact scen:tree_desert_dead[20]");
   });
+
+  it("does not skip low scen: wall triangles below stepUpHeight (prevents clipping boulder_crouch[7])", () => {
+    // Construct a low scenery rock wall spanning z=[-0.1, 0.2] (maxZ <= prevPos.z + 0.25).
+    const lowRockWall = makeWallTri(
+      1.0,
+      -1.0,
+      -0.1,
+      1.0,
+      1.0,
+      -0.1,
+      1.0,
+      1.0,
+      0.2,
+      1.0,
+      0.0,
+      0.0,
+      "scen:boulder_crouch[7]",
+    );
+    const lowRockWall2 = makeWallTri(
+      1.0,
+      -1.0,
+      -0.1,
+      1.0,
+      1.0,
+      0.2,
+      1.0,
+      -1.0,
+      0.2,
+      1.0,
+      0.0,
+      0.0,
+      "scen:boulder_crouch[7]",
+    );
+    assert.ok(lowRockWall && lowRockWall2);
+    const sampler = new SbspFloorSampler([], [lowRockWall, lowRockWall2]);
+
+    // Walk -X into the rock at z=0 with default stepUpHeight=0.25 (maxZ 0.2 <= 0.25).
+    const res = sampler.resolvePillCollision(
+      { x: 1.22, y: 0, z: 0 },
+      { x: -0.075, y: 0, z: 0 },
+      DEFAULT_BIPED_RADIUS,
+      STANDING_HEIGHT,
+      0.25,
+      false,
+    );
+    assert.equal(res.hit, true, "expected collision with low scen: rock wall below stepUpHeight");
+    assert.ok(
+      res.hits.some((h) => h.source === "scen:boulder_crouch[7]"),
+      "expected hit source scen:boulder_crouch[7]",
+    );
+    assert.ok(
+      res.x >= 1.2 - 1e-4,
+      `expected player blocked outside rock wall (x >= 1.2), got x=${res.x}`,
+    );
+
+    // Also verify against the real bloodgulch.map scen:boulder_crouch[7] if present.
+    const mapPath = fs.existsSync("maps/bloodgulch.map")
+      ? "maps/bloodgulch.map"
+      : fs.existsSync("../maps/bloodgulch.map")
+        ? "../maps/bloodgulch.map"
+        : "F:\\haloce\\game\\maps\\bloodgulch.map";
+    if (fs.existsSync(mapPath)) {
+      const bg = SbspFloorSampler.fromMapFile(mapPath);
+      // Sweep -X right across the low north-east side face of scen:boulder_crouch[7]
+      // (surf[14..20] have maxZ in [-0.04, 0.13], well below prevPos.z + 0.25).
+      const bgRes = bg.resolvePillCollision(
+        { x: 86.35, y: -149.62, z: 0.05 },
+        { x: -0.25, y: 0, z: 0 },
+        DEFAULT_BIPED_RADIUS,
+        STANDING_HEIGHT,
+        0.25,
+        true,
+      );
+      assert.equal(bgRes.hit, true, "expected collision with bloodgulch scen:boulder_crouch[7]");
+      assert.ok(
+        bgRes.hits.some((h) => h.source === "scen:boulder_crouch[7]"),
+        `expected hit on scen:boulder_crouch[7], got hits=${JSON.stringify(bgRes.hits)}`,
+      );
+    }
+  });
+
+  it("does not trigger a 3-plane stop on two nearly-coplanar walkable floor planes + one wall (tick=1017)", () => {
+    const norm = (x: number, y: number, z: number) => {
+      const l = Math.hypot(x, y, z);
+      return { nx: x / l, ny: y / l, nz: z / l };
+    };
+    const floor1 = norm(-0.25, -0.03, 0.97);
+    const floor2 = norm(-0.13, -0.06, 0.99);
+    const wall = norm(0.17, 0.94, 0.30);
+    // Moving -X slightly into both the terrain seam and the boulder wall.
+    const disp = { x: -0.07, y: -0.02, z: -0.025 };
+
+    // Order 1: [wall, floor1, floor2]
+    const r1 = clipVelocityAgainstPlanes(disp, [wall, floor1, floor2]);
+    assert.ok(r1.activePlaneCount < 3, `expected activePlaneCount < 3, got ${r1.activePlaneCount}`);
+    assert.ok(
+      Math.hypot(r1.vx, r1.vy, r1.vz) > 0.01,
+      `expected non-zero slide velocity, got (${r1.vx}, ${r1.vy}, ${r1.vz})`,
+    );
+
+    // Order 2: [floor1, floor2, wall]
+    const r2 = clipVelocityAgainstPlanes(disp, [floor1, floor2, wall]);
+    assert.ok(r2.activePlaneCount < 3, `expected activePlaneCount < 3, got ${r2.activePlaneCount}`);
+    assert.ok(
+      Math.hypot(r2.vx, r2.vy, r2.vz) > 0.01,
+      `expected non-zero slide velocity, got (${r2.vx}, ${r2.vy}, ${r2.vz})`,
+    );
+
+    // Sanity: a true 3-plane corner (1 floor + 2 orthogonal walls) still stops.
+    const r3 = clipVelocityAgainstPlanes(
+      { x: -0.07, y: -0.07, z: -0.05 },
+      [
+        { nx: 0, ny: 0, nz: 1 },
+        { nx: 1, ny: 0, nz: 0 },
+        { nx: 0, ny: 1, nz: 0 },
+      ],
+    );
+    assert.equal(r3.activePlaneCount, 3);
+    assert.equal(r3.vx, 0);
+    assert.equal(r3.vy, 0);
+    assert.equal(r3.vz, 0);
+  });
 });

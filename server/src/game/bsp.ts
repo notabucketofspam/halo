@@ -161,11 +161,16 @@ export function clipVelocityAgainstPlanes(
 
   for (let i = 0; i < normals.length; i++) {
     const n = normals[i];
-    // Skip duplicate / nearly parallel planes.
+    // Skip duplicate / nearly parallel planes, and treat nearly-coplanar walkable
+    // floor planes across smooth terrain seams (dot > 0.98) as a single plane so
+    // they cannot pair with each other or a wall to trigger a spurious 3-plane stop.
     let dup = false;
+    const nWalkable = n.nz >= DEFAULT_MAX_WALKABLE_NORMAL_Z;
     for (let j = 0; j < active.length; j++) {
       const a = active[j];
-      if (a.nx * n.nx + a.ny * n.ny + a.nz * n.nz > 0.999) {
+      const dot = a.nx * n.nx + a.ny * n.ny + a.nz * n.nz;
+      const aWalkable = a.nz >= DEFAULT_MAX_WALKABLE_NORMAL_Z;
+      if (dot > 0.999 || (aWalkable && nWalkable && dot > 0.98)) {
         dup = true;
         break;
       }
@@ -1994,9 +1999,14 @@ export class SbspFloorSampler {
                   // Handled in full 3D by ceilingGrid above.
                   continue;
                 }
-                if (stepUpHeight > 0 && t.maxZ <= prevPos.z + stepUpHeight) {
-                  // Allow grounded bipeds to step cleanly over low step risers
+                if (
+                  stepUpHeight > 0 &&
+                  !t.source?.startsWith("scen:") &&
+                  t.maxZ <= prevPos.z + stepUpHeight
+                ) {
+                  // Allow grounded bipeds to step cleanly over low sbsp step risers
                   // below stepUpHeight; sampleFloor() snaps z onto the step top.
+                  // Never skip scenery obstacles (e.g. low rocks like boulder_crouch).
                   continue;
                 }
                 testCapsuleTri(t, false);
