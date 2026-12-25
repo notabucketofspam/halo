@@ -24,8 +24,10 @@ import {
 } from "../src/game/messages.js";
 import {
   DEFAULT_BIPED_RADIUS,
+  makeCeilingTri,
   makeWallTri,
   SbspFloorSampler,
+  type CeilingTri,
   type WallTri,
 } from "../src/game/bsp.js";
 import {
@@ -1423,5 +1425,137 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     assert.ok(topBoulder !== null, "expected floor sample on top of boulder[0]");
     assert.equal(topBoulder.walkable, true);
     assert.ok(topBoulder.z > 0.5 && topBoulder.z < 1.0, `unexpected boulder top z=${topBoulder.z}`);
+  });
+
+  it("holds steady standing and walking on top of a Blood Gulch rock", (t) => {
+    const mapPath = "F:\\haloce\\game\\maps\\bloodgulch.map";
+    if (!fs.existsSync(mapPath)) {
+      t.skip(`map file not found: ${mapPath}`);
+      return;
+    }
+
+    const sampler = SbspFloorSampler.fromMapFile(mapPath);
+    const rx = 94.55;
+    const ry = -97.67;
+    const topSample = sampler.sampleFloor(rx, ry, 6.0, 1.0);
+    assert.ok(topSample !== null && topSample.walkable);
+
+    const world = new WorldState(sampler);
+    const p = world.spawnPlayer(0, "Chief", 0);
+    p.position = { x: rx, y: ry, z: topSample.z };
+    p.floorZ = topSample.z;
+    p.groundNx = topSample.nx;
+    p.groundNy = topSample.ny;
+    p.groundNz = topSample.nz;
+    p.airborne = false;
+
+    // Standing still for 30 ticks must not fall through or get pushed sideways.
+    for (let i = 0; i < 30; i++) {
+      world.tick();
+      assert.equal(p.airborne, false, `tick ${i}: unexpectedly became airborne on rock top`);
+      assert.equal(p.position.x, rx, `tick ${i}: pushed in X while standing on rock`);
+      assert.equal(p.position.y, ry, `tick ${i}: pushed in Y while standing on rock`);
+      assert.equal(p.position.z, topSample.z, `tick ${i}: z shifted while standing on rock`);
+    }
+
+    // Small walk across the rock top stays supported above the rock origin (z = 3.75).
+    p.yaw = 0;
+    p.digitalThrottle = { forward: true, back: false, left: false, right: false };
+    for (let i = 0; i < 5; i++) {
+      world.tick();
+      assert.ok(p.position.z > 4.5, `walk tick ${i}: dropped off rock top to z=${p.position.z}`);
+    }
+  });
+
+  it("stops upward jump against a low ceiling and clips vz", () => {
+    const flatFloor = [
+      {
+        minX: -5, maxX: 5, minY: -5, maxY: 5, nx: 0, ny: 0, nz: 1,
+        ax: -5, ay: -5, az: 0, bx: 5, by: -5, bz: 0, cx: 5, cy: 5, cz: 0,
+      },
+      {
+        minX: -5, maxX: 5, minY: -5, maxY: 5, nx: 0, ny: 0, nz: 1,
+        ax: -5, ay: -5, az: 0, bx: 5, by: 5, bz: 0, cx: -5, cy: 5, cz: 0,
+      },
+    ];
+    // Flat ceiling at z = 1.0 (only 0.30 clearance above STANDING_HEIGHT = 0.70).
+    const ceilingZ = 1.0;
+    const ceilings: CeilingTri[] = [
+      makeCeilingTri(-5, -5, ceilingZ, 5, 5, ceilingZ, 5, -5, ceilingZ, 0, 0, -1)!,
+      makeCeilingTri(-5, -5, ceilingZ, -5, 5, ceilingZ, 5, 5, ceilingZ, 0, 0, -1)!,
+    ];
+
+    const world = new WorldState(new SbspFloorSampler(flatFloor, [], undefined, ceilings));
+    const p = world.spawnPlayer(0, "Chief", 0);
+    p.position = { x: 0, y: 0, z: 0 };
+    p.floorZ = 0;
+    p.groundNx = 0;
+    p.groundNy = 0;
+    p.groundNz = 1;
+    p.airborne = false;
+
+    world.applyInput(0, { updateId: 1, controlFlags: CONTROL_FLAG_JUMP });
+    world.tick();
+    assert.equal(p.airborne, true);
+
+    world.applyInput(0, { updateId: 2, controlFlags: 0 });
+    let hitCeiling = false;
+    for (let i = 0; i < 30; i++) {
+      world.tick();
+      assert.ok(
+        p.position.z <= ceilingZ - STANDING_HEIGHT + 1e-6,
+        `tick ${i}: penetrated ceiling at z=${p.position.z} (limit=${ceilingZ - STANDING_HEIGHT})`,
+      );
+      if (Math.abs(p.position.z - (ceilingZ - STANDING_HEIGHT)) < 1e-5) {
+        hitCeiling = true;
+        assert.ok(p.vz <= 0, `expected vz <= 0 on ceiling hit, got ${p.vz}`);
+      }
+    }
+    assert.equal(hitCeiling, true, "expected player jump to collide with low ceiling");
+  });
+
+  it("stops upward jump against a Blood Gulch tree branch underside", (t) => {
+    const mapPath = "F:\\haloce\\game\\maps\\bloodgulch.map";
+    if (!fs.existsSync(mapPath)) {
+      t.skip(`map file not found: ${mapPath}`);
+      return;
+    }
+
+    const sampler = SbspFloorSampler.fromMapFile(mapPath);
+    assert.ok(sampler.stats.sbspCeilingTris > 0);
+    assert.ok(sampler.stats.sceneryCeilingTris > 0);
+
+    // Under tree_desert_whitebark[19] branch underside at (39.59, -96.76), ceilZ ~ 1.876, nz ~ -0.817.
+    const x = 39.59;
+    const y = -96.76;
+    const startZ = 1.0;
+    const sweep = sampler.resolveCeilingCollision(
+      { x, y, z: startZ },
+      { x, y, z: startZ + 1.5 },
+      DEFAULT_BIPED_RADIUS,
+      STANDING_HEIGHT,
+    );
+    assert.equal(sweep.hit, true, "expected tree branch underside ceiling hit");
+    assert.ok(sweep.nz <= -0.5);
+
+    const world = new WorldState(sampler);
+    const p = world.spawnPlayer(0, "Chief", 0);
+    p.position = { x, y, z: startZ };
+    p.floorZ = 0;
+    p.airborne = true;
+    p.vz = JUMP_VELOCITY_PER_TICK;
+    let hitBranch = false;
+    for (let i = 0; i < 30; i++) {
+      world.tick();
+      assert.ok(
+        p.position.z <= sweep.ceilingZ - STANDING_HEIGHT + 1e-6,
+        `tick ${i}: penetrated tree branch at z=${p.position.z} (limit=${sweep.ceilingZ - STANDING_HEIGHT})`,
+      );
+      if (Math.abs(p.position.z - (sweep.ceilingZ - STANDING_HEIGHT)) < 1e-4) {
+        hitBranch = true;
+        assert.ok(p.vz <= 0, `expected vz <= 0 on branch underside hit, got ${p.vz}`);
+      }
+    }
+    assert.equal(hitBranch, true, "expected player jump to stop against Blood Gulch tree branch");
   });
 });

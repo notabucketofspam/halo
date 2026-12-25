@@ -461,11 +461,30 @@ export class WorldState {
 
     if (p.airborne) {
       // Airborne branch of FUN_00562490: subtract gravity from vz, then integrate z.
+      const prevZ = p.position.z;
       p.vz -= GRAVITY_PER_TICK_SQ;
       p.position.z += p.vz;
       // Airborne crouch-jump height offset (local_614 in FUN_00560490).
       if (Math.abs(deltaCrouchScale) > 0.01) {
         p.position.z += (STANDING_HEIGHT - CROUCH_HEIGHT) * deltaCrouchScale;
+      }
+      if (this.floorSampler && p.position.z > prevZ) {
+        const capsuleHeight = STANDING_HEIGHT * (1 - p.crouchScale) + CROUCH_HEIGHT * p.crouchScale;
+        const ceilRes = this.floorSampler.resolveCeilingCollision(
+          { x: p.position.x, y: p.position.y, z: prevZ },
+          p.position,
+          DEFAULT_BIPED_RADIUS,
+          capsuleHeight,
+        );
+        if (ceilRes.hit) {
+          p.position.z = ceilRes.z;
+          const vn = p.vx * ceilRes.nx + p.vy * ceilRes.ny + p.vz * ceilRes.nz;
+          if (vn < 0) {
+            p.vz = Math.min(0, p.vz - vn * ceilRes.nz);
+          } else {
+            p.vz = Math.min(0, p.vz);
+          }
+        }
       }
       if (p.position.z <= p.floorZ) {
         p.position.z = p.floorZ;

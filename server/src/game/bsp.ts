@@ -66,6 +66,81 @@ export interface WallNormal {
   ny: number;
 }
 
+export interface CeilingTri {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  minZ: number;
+  maxZ: number;
+  nx: number;
+  ny: number;
+  nz: number;
+  ax: number;
+  ay: number;
+  az: number;
+  bx: number;
+  by: number;
+  bz: number;
+  cx: number;
+  cy: number;
+  cz: number;
+}
+
+export interface CeilingCollisionResult {
+  z: number;
+  hit: boolean;
+  ceilingZ: number;
+  nx: number;
+  ny: number;
+  nz: number;
+}
+
+export function makeCeilingTri(
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number,
+  cx: number,
+  cy: number,
+  cz: number,
+  nx: number,
+  ny: number,
+  nz: number,
+): CeilingTri | null {
+  const nLen = Math.hypot(nx, ny, nz);
+  if (nLen > 1e-6) {
+    nx /= nLen;
+    ny /= nLen;
+    nz /= nLen;
+  }
+  if (nz >= 0) {
+    return null;
+  }
+  return {
+    minX: Math.min(ax, bx, cx) - 1e-4,
+    maxX: Math.max(ax, bx, cx) + 1e-4,
+    minY: Math.min(ay, by, cy) - 1e-4,
+    maxY: Math.max(ay, by, cy) + 1e-4,
+    minZ: Math.min(az, bz, cz) - 1e-4,
+    maxZ: Math.max(az, bz, cz) + 1e-4,
+    nx,
+    ny,
+    nz,
+    ax,
+    ay,
+    az,
+    bx,
+    by,
+    bz,
+    cx,
+    cy,
+    cz,
+  };
+}
+
 export interface WallCollisionResult {
   x: number;
   y: number;
@@ -323,6 +398,7 @@ export const DEFAULT_BIPED_RADIUS = Math.fround(0.2); // cyborg_mp.bipd+0x42c co
 export const DEFAULT_STANDING_HEIGHT = Math.fround(0.7); // cyborg_mp.bipd+0x424 standing collision height
 export const DEFAULT_GROUND_EPSILON = 0.03; // prevent 0x23 from embedding foot cylinder
 export const DEFAULT_STEP_UP_HEIGHT = 0.25; // horizontal wall test ignores ledges below step-up height
+export const DEFAULT_CEILING_MAX_NORMAL_Z = -0.5; // undersides & ceilings (includes flat nz <= -0.95 and tree branches)
 const DEFAULT_MAX_STEP_UP = 0.65; // Halo CE biped step-up height margin
 const WALL_GRID_CELL_SIZE = 4.0;
 const WALL_SLIDE_MAX_ITERATIONS = 3;
@@ -397,6 +473,7 @@ function extractCollisionBsp(
   minNormalZ: number,
   triangles: FloorTri[],
   wallTriangles: WallTri[],
+  ceilingTriangles: CeilingTri[],
   transform?: Transform3,
 ): void {
   const pOff = ptrToOff(buf.readUInt32LE(collOff + 1 * 12 + 4));
@@ -459,8 +536,9 @@ function extractCollisionBsp(
       nz /= nLen;
     }
     const isFloorCandidate = nz >= minNormalZ;
-    const isWallCandidate = nz < DEFAULT_MAX_WALKABLE_NORMAL_Z && nz > -0.95;
-    if (!isFloorCandidate && !isWallCandidate) {
+    const isCeilingCandidate = nz <= DEFAULT_CEILING_MAX_NORMAL_Z;
+    const isWallCandidate = nz < DEFAULT_MAX_WALKABLE_NORMAL_Z && nz > DEFAULT_CEILING_MAX_NORMAL_Z;
+    if (!isFloorCandidate && !isWallCandidate && !isCeilingCandidate) {
       continue;
     }
 
@@ -492,6 +570,9 @@ function extractCollisionBsp(
 
     if (loop.length < 3) {
       continue;
+    }
+    if (flipped) {
+      loop.reverse();
     }
     const ia = loop[0];
     const ax = vx[ia];
@@ -532,6 +613,12 @@ function extractCollisionBsp(
           wallTriangles.push(wt);
         }
       }
+      if (isCeilingCandidate) {
+        const ct = makeCeilingTri(ax, ay, az, bx, by, bz, cx, cy, cz, nx, ny, nz);
+        if (ct) {
+          ceilingTriangles.push(ct);
+        }
+      }
     }
   }
 }
@@ -539,18 +626,24 @@ function extractCollisionBsp(
 export interface BspStats {
   sbspFloorTris: number;
   sbspWallTris: number;
+  sbspCeilingTris: number;
   sceneryPlacements: number;
   sceneryFloorTris: number;
   sceneryWallTris: number;
+  sceneryCeilingTris: number;
 }
 
 export class SbspFloorSampler {
   private readonly triangles: readonly FloorTri[];
   private readonly wallTriangles: readonly WallTri[];
+  private readonly ceilingTriangles: readonly CeilingTri[];
   readonly stats: BspStats;
   private readonly wallGrid = new Map<number, number[]>();
+  private readonly ceilingGrid = new Map<number, number[]>();
   private readonly seenStamps: Int32Array;
   private queryStamp = 0;
+  private readonly ceilSeenStamps: Int32Array;
+  private ceilQueryStamp = 0;
   private readonly polyOut: Point3[] = Array.from({ length: 8 }, () => ({ x: 0, y: 0, z: 0 }));
   private readonly polyScratch: Point3[] = Array.from({ length: 8 }, () => ({ x: 0, y: 0, z: 0 }));
 
@@ -558,17 +651,22 @@ export class SbspFloorSampler {
     triangles: readonly FloorTri[],
     wallTriangles: readonly WallTri[] = [],
     stats?: BspStats,
+    ceilingTriangles: readonly CeilingTri[] = [],
   ) {
     this.triangles = triangles;
     this.wallTriangles = wallTriangles;
+    this.ceilingTriangles = ceilingTriangles;
     this.stats = stats ?? {
       sbspFloorTris: triangles.length,
       sbspWallTris: wallTriangles.length,
+      sbspCeilingTris: ceilingTriangles.length,
       sceneryPlacements: 0,
       sceneryFloorTris: 0,
       sceneryWallTris: 0,
+      sceneryCeilingTris: 0,
     };
     this.seenStamps = new Int32Array(wallTriangles.length);
+    this.ceilSeenStamps = new Int32Array(ceilingTriangles.length);
 
     for (let i = 0; i < wallTriangles.length; i++) {
       const t = wallTriangles[i];
@@ -588,6 +686,25 @@ export class SbspFloorSampler {
         }
       }
     }
+
+    for (let i = 0; i < ceilingTriangles.length; i++) {
+      const t = ceilingTriangles[i];
+      const minCx = Math.floor(t.minX / WALL_GRID_CELL_SIZE);
+      const maxCx = Math.floor(t.maxX / WALL_GRID_CELL_SIZE);
+      const minCy = Math.floor(t.minY / WALL_GRID_CELL_SIZE);
+      const maxCy = Math.floor(t.maxY / WALL_GRID_CELL_SIZE);
+      for (let cx = minCx; cx <= maxCx; cx++) {
+        for (let cy = minCy; cy <= maxCy; cy++) {
+          const key = packCellKey(cx, cy);
+          let bucket = this.ceilingGrid.get(key);
+          if (!bucket) {
+            bucket = [];
+            this.ceilingGrid.set(key, bucket);
+          }
+          bucket.push(i);
+        }
+      }
+    }
   }
 
   get triangleCount(): number {
@@ -596,6 +713,10 @@ export class SbspFloorSampler {
 
   get wallTriangleCount(): number {
     return this.wallTriangles.length;
+  }
+
+  get ceilingTriangleCount(): number {
+    return this.ceilingTriangles.length;
   }
 
   /**
@@ -862,6 +983,126 @@ export class SbspFloorSampler {
   }
 
   /**
+   * Resolves upward ceiling/underside collisions by sweeping the player's top
+   * head plane from `prevPos.z + height` to `nextPos.z + height` over the
+   * `radius` footprint against indexed ceiling/underside triangles (`nz <= -0.5`).
+   */
+  resolveCeilingCollision(
+    prevPos: { x: number; y: number; z: number },
+    nextPos: { x: number; y: number; z: number },
+    radius = DEFAULT_BIPED_RADIUS,
+    height = DEFAULT_STANDING_HEIGHT,
+  ): CeilingCollisionResult {
+    const prevHeadZ = prevPos.z + height;
+    const nextHeadZ = nextPos.z + height;
+    if (this.ceilingTriangles.length === 0 || nextHeadZ <= prevHeadZ) {
+      return { z: nextPos.z, hit: false, ceilingZ: Infinity, nx: 0, ny: 0, nz: -1 };
+    }
+
+    const sweepMinZ = prevHeadZ - 0.05;
+    const sweepMaxZ = nextHeadZ + 1e-4;
+    const stamp = ++this.ceilQueryStamp;
+    if (stamp >= 0x7fffffff) {
+      this.ceilSeenStamps.fill(0);
+      this.ceilQueryStamp = 1;
+    }
+
+    const minCx = Math.floor((nextPos.x - radius) / WALL_GRID_CELL_SIZE);
+    const maxCx = Math.floor((nextPos.x + radius) / WALL_GRID_CELL_SIZE);
+    const minCy = Math.floor((nextPos.y - radius) / WALL_GRID_CELL_SIZE);
+    const maxCy = Math.floor((nextPos.y + radius) / WALL_GRID_CELL_SIZE);
+
+    const offsets: Array<[number, number]> = [[0, 0]];
+    if (radius > 0) {
+      for (let i = 0; i < 8; i++) {
+        const angle = (i * Math.PI) / 4;
+        offsets.push([Math.cos(angle) * radius, Math.sin(angle) * radius]);
+      }
+    }
+
+    let bestCeilingZ = Infinity;
+    let bestNx = 0;
+    let bestNy = 0;
+    let bestNz = -1;
+
+    for (let cx = minCx; cx <= maxCx; cx++) {
+      for (let cy = minCy; cy <= maxCy; cy++) {
+        const bucket = this.ceilingGrid.get(packCellKey(cx, cy));
+        if (!bucket) {
+          continue;
+        }
+        for (let b = 0; b < bucket.length; b++) {
+          const idx = bucket[b];
+          if (this.ceilSeenStamps[idx] === this.ceilQueryStamp) {
+            continue;
+          }
+          this.ceilSeenStamps[idx] = this.ceilQueryStamp;
+
+          const t = this.ceilingTriangles[idx];
+          if (
+            nextPos.x + radius < t.minX ||
+            nextPos.x - radius > t.maxX ||
+            nextPos.y + radius < t.minY ||
+            nextPos.y - radius > t.maxY ||
+            sweepMaxZ < t.minZ ||
+            sweepMinZ > t.maxZ
+          ) {
+            continue;
+          }
+
+          const v0x = t.cx - t.ax;
+          const v0y = t.cy - t.ay;
+          const v1x = t.bx - t.ax;
+          const v1y = t.by - t.ay;
+          const dot00 = v0x * v0x + v0y * v0y;
+          const dot01 = v0x * v1x + v0y * v1y;
+          const dot11 = v1x * v1x + v1y * v1y;
+          const inv = dot00 * dot11 - dot01 * dot01;
+          if (Math.abs(inv) < 1e-12) {
+            continue;
+          }
+
+          for (let s = 0; s < offsets.length; s++) {
+            const sx = nextPos.x + offsets[s][0];
+            const sy = nextPos.y + offsets[s][1];
+            if (sx < t.minX || sx > t.maxX || sy < t.minY || sy > t.maxY) {
+              continue;
+            }
+            const v2x = sx - t.ax;
+            const v2y = sy - t.ay;
+            const dot02 = v0x * v2x + v0y * v2y;
+            const dot12 = v1x * v2x + v1y * v2y;
+            const u = (dot11 * dot02 - dot01 * dot12) / inv;
+            const v = (dot00 * dot12 - dot01 * dot02) / inv;
+            if (u >= -1e-5 && v >= -1e-5 && u + v <= 1 + 1e-5) {
+              const w = 1 - u - v;
+              const cz = w * t.az + v * t.bz + u * t.cz;
+              if (cz >= sweepMinZ && cz <= sweepMaxZ && cz < bestCeilingZ) {
+                bestCeilingZ = cz;
+                bestNx = t.nx;
+                bestNy = t.ny;
+                bestNz = t.nz;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (bestCeilingZ === Infinity) {
+      return { z: nextPos.z, hit: false, ceilingZ: Infinity, nx: 0, ny: 0, nz: -1 };
+    }
+    return {
+      z: Math.min(nextPos.z, bestCeilingZ - height),
+      hit: true,
+      ceilingZ: bestCeilingZ,
+      nx: bestNx,
+      ny: bestNy,
+      nz: bestNz,
+    };
+  }
+
+  /**
    * Loads and parses the first `sbsp` collision BSP from a Halo CE PC `.map` file.
    */
   static fromMapFile(mapPath: string, minNormalZ = DEFAULT_MIN_NORMAL_Z): SbspFloorSampler {
@@ -903,10 +1144,20 @@ export class SbspFloorSampler {
 
     const triangles: FloorTri[] = [];
     const wallTriangles: WallTri[] = [];
-    extractCollisionBsp(buf, collOff, sbspPtrToOff, minNormalZ, triangles, wallTriangles);
+    const ceilingTriangles: CeilingTri[] = [];
+    extractCollisionBsp(
+      buf,
+      collOff,
+      sbspPtrToOff,
+      minNormalZ,
+      triangles,
+      wallTriangles,
+      ceilingTriangles,
+    );
 
     const sbspFloorTris = triangles.length;
     const sbspWallTris = wallTriangles.length;
+    const sbspCeilingTris = ceilingTriangles.length;
     let sceneryPlacements = 0;
 
     // Parse `scnr` scenery placements (0x210, stride 0x48) and palette (0x21C, stride 0x30)
@@ -1007,7 +1258,16 @@ export class SbspFloorSampler {
             if (bo + 0x60 > buf.length) {
               continue;
             }
-            extractCollisionBsp(buf, bo, tagPtrToOff, minNormalZ, triangles, wallTriangles, xform);
+            extractCollisionBsp(
+              buf,
+              bo,
+              tagPtrToOff,
+              minNormalZ,
+              triangles,
+              wallTriangles,
+              ceilingTriangles,
+              xform,
+            );
             loadedAnyBsp = true;
           }
           if (loadedAnyBsp) {
@@ -1020,11 +1280,13 @@ export class SbspFloorSampler {
     const stats: BspStats = {
       sbspFloorTris,
       sbspWallTris,
+      sbspCeilingTris,
       sceneryPlacements,
       sceneryFloorTris: triangles.length - sbspFloorTris,
       sceneryWallTris: wallTriangles.length - sbspWallTris,
+      sceneryCeilingTris: ceilingTriangles.length - sbspCeilingTris,
     };
-    return new SbspFloorSampler(triangles, wallTriangles, stats);
+    return new SbspFloorSampler(triangles, wallTriangles, stats, ceilingTriangles);
   }
 }
 
