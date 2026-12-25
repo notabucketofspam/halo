@@ -592,31 +592,36 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     assert.equal(pos23.z, Math.fround(p.prevPosition.z));
   });
 
-  it("encodes 0x26 as 13 bytes (hf=0) with element_count (4b), update_id (6b), baseline_id (3b), and 65-bit body", () => {
-    const pkt0 = encodeRemotePlayerActionUpdate26(0, 0, 0);
-    assert.equal(pkt0.length, 13);
-    const h0 = parseBitstreamHeader(pkt0);
-    assert.ok(h0);
-    assert.equal(h0.frameLength, pkt0.length);
-    assert.equal(h0.outerMode, 1);
-    assert.equal(h0.headerFlag, 0);
-    assert.equal(h0.messageType, MSG_REMOTE_PLAYER_ACTION_UPDATE);
-    assert.equal(h0.reader.readBits(4), 0); // element_count
-    assert.equal(h0.reader.readBits(6), 0); // update_id
-    assert.equal(h0.reader.readBits(3), 0); // baseline_id
-    assert.equal(h0.reader.bitsRemaining, 72); // 65 body bits + 7 padding bits
-
-    const pkt1 = encodeRemotePlayerActionUpdate26(1, 0, 0);
+  it("encodes 0x26 as 13 bytes (hf=0) with updateTickCount at byte[4] >> 3 and live action fields", () => {
+    const pkt1 = encodeRemotePlayerActionUpdate26(0, 0, 0, {
+      updateTickCount: 1,
+      controlFlags: CONTROL_FLAG_JUMP,
+      digitalThrottle: { forward: true, back: false, left: false, right: false },
+    });
     assert.equal(pkt1.length, 13);
+    assert.equal(pkt1[4], 0x08);
+    assert.equal(pkt1[4] >> 3, 1);
+
     const h1 = parseBitstreamHeader(pkt1);
     assert.ok(h1);
     assert.equal(h1.frameLength, pkt1.length);
     assert.equal(h1.outerMode, 1);
     assert.equal(h1.headerFlag, 0);
     assert.equal(h1.messageType, MSG_REMOTE_PLAYER_ACTION_UPDATE);
-    assert.equal(h1.reader.readBits(4), 0); // element_count must stay 0!
-    assert.equal(h1.reader.readBits(6), 1); // update_id = 1
-    assert.equal(h1.reader.readBits(3), 0); // baseline_id = 0
-    assert.equal(h1.reader.bitsRemaining, 72);
+    assert.equal(h1.reader.readBits(4), 0); // element_count
+    assert.equal(h1.reader.readBits(6), 0); // update_id
+    assert.equal(h1.reader.readBits(3), 0); // baseline_id
+    assert.equal(h1.reader.readBits(3), 0); // alignment pad before byte[4] >> 3
+    assert.equal(h1.reader.readBits(5), 1); // update_tick_count
+    assert.equal(readControlFlags(h1.reader), CONTROL_FLAG_JUMP);
+
+    const pkt4 = encodeRemotePlayerActionUpdate26(4, 0, 0, {
+      updateTickCount: 4,
+      controlFlags: CONTROL_FLAG_CROUCH,
+      digitalThrottle: { forward: true, back: false, left: false, right: false },
+    });
+    assert.equal(pkt4.length, 13);
+    assert.equal(pkt4[4], 0x20);
+    assert.equal(pkt4[4] >> 3, 4);
   });
 });

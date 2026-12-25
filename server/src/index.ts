@@ -170,6 +170,7 @@ const MOTD_TEXT = "Welcome to Clean-Room Halo CE TS Server";
 let serverState = 0; // 0 = loading, 1 = active
 let protocolParamsCounter = 0;
 let actionUpdate26Seq = 0;
+let actionTickCount = 1;
 const slots: (ClientSlot | null)[] = Array.from({ length: MAX_SLOTS }, () => null);
 const peers = new Map<string, Gt2PeerSession>();
 const pendingChallenges = new Map<string, Buffer>();
@@ -543,7 +544,18 @@ function handleChannel0GamePayload(peer: Gt2PeerSession, payload: Buffer): void 
     );
     // Send initial reliable 0x26 baseline so FUN_004dd160 / FUN_00476070 advances DAT_00692ea0.
     if (cli.snapshotSteps >= 7) {
-      peer.sendReliablePayload(encodeRemotePlayerActionUpdate26(0, 0, 0));
+      actionTickCount = 1;
+      peer.sendReliablePayload(
+        encodeRemotePlayerActionUpdate26(0, 0, 0, {
+          updateTickCount: actionTickCount,
+          controlFlags: spawned.controlFlags,
+          aimNormal: world.aimNormal(spawned),
+          digitalThrottle: spawned.digitalThrottle,
+          weaponIndex: spawned.weaponIndex,
+          grenadeIndex: spawned.grenadeIndex,
+        }),
+      );
+      actionTickCount = (actionTickCount + 1) & 0x1f;
     }
   }
 }
@@ -724,7 +736,14 @@ const simTimer = setInterval(() => {
     // Emit 30 Hz unreliable 0x26 to keep DAT_00692ea0 advancing in haloce.exe.
     if (cli.snapshotSteps >= 7) {
       peer.sendUnreliablePayload(
-        encodeRemotePlayerActionUpdate26(actionUpdate26Seq, 0, 0),
+        encodeRemotePlayerActionUpdate26(actionUpdate26Seq, 0, 0, {
+          updateTickCount: actionTickCount,
+          controlFlags: self.controlFlags,
+          aimNormal: world.aimNormal(self),
+          digitalThrottle: self.digitalThrottle,
+          weaponIndex: self.weaponIndex,
+          grenadeIndex: self.grenadeIndex,
+        }),
       );
     }
 
@@ -750,6 +769,7 @@ const simTimer = setInterval(() => {
     }
   }
   actionUpdate26Seq = (actionUpdate26Seq + 1) & 0x3f;
+  actionTickCount = (actionTickCount + 1) & 0x1f;
 }, TICK_INTERVAL_MS);
 simTimer.unref?.();
 

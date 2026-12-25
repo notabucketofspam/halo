@@ -218,34 +218,48 @@ export function encodeMotd36(text: string): Buffer {
 // Channel 2 State Serializers
 // ---------------------------------------------------------------------------
 
+export interface RemotePlayerActionUpdate26Body {
+  updateTickCount?: number; // 5b (placed at bits 35..39, byte[4] >> 3)
+  controlFlags?: number; // 10b
+  aimNormal?: Vec3; // fixed_width_normal_8bit (40b PC mode)
+  digitalThrottle?: DigitalThrottle; // 4b
+  flag1?: number; // 1b
+  weaponIndex?: number; // 3b
+  grenadeIndex?: number; // 2b
+}
+
 /**
  * `0x26` (Remote Player Action Update, descriptor `0x005aabe8`).
  * Header (after 7-bit base header): `element_count` (4b, max 16),
  * `update_id` (6b), `baseline_id` (3b).
  *
  * When `header_flag = 0`, all 7 body fields (65 bits total) are always serialized
- * even when `element_count = 0` (matching `haloceded.exe` frame 19, 13 bytes / 97 bits):
- *   update_tick_count (5b) + control_flags (10b) + fixed_width_normal_8bit (40b) +
- *   digital_throttle (4b) + fixed_width_1bit (1b) + fixed_width_weapon_index (3b) +
- *   fixed_width_grenade_index (2b).
+ * even when `element_count = 0` (matching `haloceded.exe` frame 19, 13 bytes).
+ * `update_tick_count` (5b) lands at bits 35..39 (`byte[4] >> 3`), matching
+ * `haloceded.exe` (`0x08` for 1 in f=19; `0x20, 0x28, 0x30, 0x38` for 4..7 in f=101..108).
  */
 export function encodeRemotePlayerActionUpdate26(
   updateId: number,
   baselineId = 0,
   elementCount = 0,
+  body: RemotePlayerActionUpdate26Body = {},
 ): Buffer {
   return frameBitstreamPacket(MSG_REMOTE_PLAYER_ACTION_UPDATE, 0, (w) => {
     w.writeBits(elementCount & 0xf, 4);
     w.writeBits(updateId & 0x3f, 6);
     w.writeBits(baselineId & 0x7, 3);
-    // 65-bit body (all 7 fields present for header_flag = 0)
-    w.writeBits(0, 5); // update_tick_count
-    writeControlFlags(w, 0); // control_flags (10b)
-    writeNormal8(w, { x: 1, y: 0, z: 0 }); // fixed_width_normal_8bit (40b PC mode)
-    w.writeBits(0, 4); // digital_throttle (4b: all zero)
-    w.writeBit(0); // fixed_width_1bit
-    w.writeBits(0x7, 3); // fixed_width_weapon_index (-1 -> 0b111)
-    w.writeBits(0x3, 2); // fixed_width_grenade_index (-1 -> 0b11)
+    w.writeBits(0, 3); // align update_tick_count to bits 35..39 (byte[4] >> 3)
+    w.writeBits((body.updateTickCount ?? 0) & 0x1f, 5);
+    writeControlFlags(w, body.controlFlags ?? 0);
+    writeNormal8(w, body.aimNormal ?? { x: 1, y: 0, z: 0 });
+    if (body.digitalThrottle) {
+      writeDigitalThrottle(w, body.digitalThrottle);
+    } else {
+      w.writeBits(0, 4);
+    }
+    w.writeBit((body.flag1 ?? 0) & 1);
+    w.writeBits((body.weaponIndex ?? 0) & 0x7, 3);
+    w.writeBits((body.grenadeIndex ?? 0) & 0x3, 2);
   });
 }
 
