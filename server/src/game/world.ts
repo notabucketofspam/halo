@@ -14,6 +14,7 @@ export const GROUND_ACCEL_PER_TICK = 0.32 / 30; // FUN_00560490 local_52c (0.32f
 export const JUMP_VELOCITY_PER_TICK = 0.175; // initial vertical impulse per 30 Hz tick
 export const GRAVITY_PER_TICK_SQ = 0.0116; // ~10.4 world units/s^2 at 30 Hz
 export const TICK_INTERVAL_MS = 33; // ~30 Hz
+export const LOCAL_POS_UPDATE_INTERVAL_TICKS = 15; // 500 ms = 2 Hz (verified in halo_move.pcap)
 
 /**
  * Real `player_starting_locations` extracted from `maps/bloodgulch.map`
@@ -57,8 +58,11 @@ export interface PlayerWorldState {
   weaponIndex: number;
   grenadeIndex: number;
   updateTickCount: number;
-  localSeq: number; // 5-bit
-  updateId: number; // 6-bit
+  localSeq: number; // 5-bit (incremented only when 0x23 is emitted)
+  updateId: number; // 6-bit (most recent 0x0d updateId = N)
+  prevUpdateId: number; // 6-bit (previous tick's updateId = N - 1)
+  prevPosition: Vec3; // authoritative position from tick N - 1
+  inputTickCounter: number; // processed 0x0d tick counter
   remoteSeq: number; // 4-bit
   baselineId: number; // 3-bit
 }
@@ -122,6 +126,9 @@ export class WorldState {
       updateTickCount: 0,
       localSeq: 0,
       updateId: 0,
+      prevUpdateId: 0,
+      prevPosition: { x: spawnPos.x, y: spawnPos.y, z: spawnPos.z },
+      inputTickCounter: 0,
       remoteSeq: 0,
       baselineId: 0,
     };
@@ -156,6 +163,7 @@ export class WorldState {
     if (!p) {
       return;
     }
+    p.prevUpdateId = p.updateId;
     p.updateId = input.updateId & 0x3f;
     if (input.updateTickCount !== undefined) p.updateTickCount = input.updateTickCount;
     if (input.controlFlags !== undefined) p.controlFlags = input.controlFlags;
@@ -178,6 +186,9 @@ export class WorldState {
     if (!p) {
       return undefined;
     }
+
+    // Snapshot tick N - 1 position before integrating tick N.
+    p.prevPosition = { x: p.position.x, y: p.position.y, z: p.position.z };
 
     const fwd = (p.digitalThrottle.forward ? 1 : 0) - (p.digitalThrottle.back ? 1 : 0);
     const strafe = (p.digitalThrottle.left ? 1 : 0) - (p.digitalThrottle.right ? 1 : 0);
@@ -264,9 +275,35 @@ export class WorldState {
       p.position.z = p.floorZ;
     }
 
-    p.localSeq = (p.localSeq + 1) & 0x1f;
+    p.inputTickCounter += 1;
     p.remoteSeq = (p.remoteSeq + 1) & 0x0f;
     return p;
+  }
+
+  /**
+   * Emits a `0x23` local-player position update once every 15 processed `0x0d` ticks
+   * (500 ms = 2 Hz), advancing the 5-bit `localSeq` only when a packet is sent and
+   * carrying tick `N - 1` state (`prevUpdateId`, `prevPosition`).
+   */
+  consumeLocalPos23Update(
+    playerIndex: number,
+  ): { localSeq: number; updateId: number; position: Vec3 } | null {
+    const p = this.players.get(playerIndex);
+    if (!p) {
+      return null;
+    }
+    if (
+      p.inputTickCounter === 0 ||
+      p.inputTickCounter % LOCAL_POS_UPDATE_INTERVAL_TICKS !== 0
+    ) {
+      return null;
+    }
+    p.localSeq = (p.localSeq + 1) & 0x1f;
+    return {
+      localSeq: p.localSeq,
+      updateId: p.prevUpdateId,
+      position: { x: p.prevPosition.x, y: p.prevPosition.y, z: p.prevPosition.z },
+    };
   }
 
   /**

@@ -465,20 +465,41 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
       `y mismatch: ${p.position.y}`,
     );
     assert.equal(p.position.z, startZ);
-    assert.equal(p.localSeq, 3);
+    assert.equal(p.localSeq, 0);
     assert.equal(p.updateId, 12);
+    assert.equal(p.prevUpdateId, 11);
+    assert.equal(world.consumeLocalPos23Update(0), null);
 
-    // Verify 0x23 packet emits updated coordinates, localSeq, and echoed updateId
-    const pkt23 = encodeLocalPlayerPos23(p.localSeq, p.updateId, p.position);
+    // Advance to tick 15 to verify 0x23 cadence (once every 15 ticks) with N-1 state
+    for (let i = 4; i <= 15; i++) {
+      const updateId = 10 + i - 1;
+      world.applyInput(0, { updateId });
+      world.tick();
+      if (i < 15) {
+        assert.equal(world.consumeLocalPos23Update(0), null);
+      }
+    }
+    const pos23Update = world.consumeLocalPos23Update(0);
+    assert.ok(pos23Update !== null);
+    assert.equal(pos23Update.localSeq, 1);
+    assert.equal(pos23Update.updateId, 23); // N - 1 (last 0x0d was 24)
+    assert.deepEqual(pos23Update.position, p.prevPosition);
+
+    // Verify 0x23 packet encodes the N - 1 coordinates, localSeq, and prevUpdateId
+    const pkt23 = encodeLocalPlayerPos23(
+      pos23Update.localSeq,
+      pos23Update.updateId,
+      pos23Update.position,
+    );
     const h23 = parseBitstreamHeader(pkt23);
     assert.ok(h23);
     assert.equal(h23.messageType, MSG_LOCAL_PLAYER_POS);
-    assert.equal(h23.reader.readBits(5), 3);
-    assert.equal(h23.reader.readBits(6), 12);
+    assert.equal(h23.reader.readBits(5), 1);
+    assert.equal(h23.reader.readBits(6), 23);
     const pos23 = readPoint3d(h23.reader);
-    assert.equal(pos23.x, Math.fround(p.position.x));
-    assert.equal(pos23.y, Math.fround(p.position.y));
-    assert.equal(pos23.z, Math.fround(p.position.z));
+    assert.equal(pos23.x, Math.fround(pos23Update.position.x));
+    assert.equal(pos23.y, Math.fround(pos23Update.position.y));
+    assert.equal(pos23.z, Math.fround(pos23Update.position.z));
   });
 
   it("handles jump and crouch without freezing position", () => {
@@ -553,18 +574,19 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
       `expected x=${expectedX}, got ${p.position.x}`,
     );
     assert.equal(p.position.y, startY);
-    assert.equal(p.localSeq, 4);
+    assert.equal(p.localSeq, 0);
     assert.equal(p.updateId, 2);
+    assert.equal(p.prevUpdateId, 1);
 
-    const pkt23 = encodeLocalPlayerPos23(p.localSeq, p.updateId, p.position);
+    const pkt23 = encodeLocalPlayerPos23(p.localSeq, p.prevUpdateId, p.prevPosition);
     const h23 = parseBitstreamHeader(pkt23);
     assert.ok(h23);
     assert.equal(h23.messageType, MSG_LOCAL_PLAYER_POS);
-    assert.equal(h23.reader.readBits(5), 4);
-    assert.equal(h23.reader.readBits(6), 2);
+    assert.equal(h23.reader.readBits(5), 0);
+    assert.equal(h23.reader.readBits(6), 1);
     const pos23 = readPoint3d(h23.reader);
-    assert.equal(pos23.x, Math.fround(p.position.x));
-    assert.equal(pos23.y, Math.fround(p.position.y));
-    assert.equal(pos23.z, Math.fround(p.position.z));
+    assert.equal(pos23.x, Math.fround(p.prevPosition.x));
+    assert.equal(pos23.y, Math.fround(p.prevPosition.y));
+    assert.equal(pos23.z, Math.fround(p.prevPosition.z));
   });
 });

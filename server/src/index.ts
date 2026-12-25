@@ -340,17 +340,20 @@ function handleBitstreamGamePayload(peer: Gt2PeerSession, payload: Buffer): void
     world.applyInput(slot.index, input);
     const self = world.stepPlayer(slot.index);
     if (self && cli.snapshotSteps >= 7) {
-      if (cli.verbose) {
-        const thr =
-          `${self.digitalThrottle.forward ? "W" : ""}${self.digitalThrottle.back ? "S" : ""}${self.digitalThrottle.left ? "A" : ""}${self.digitalThrottle.right ? "D" : ""}` ||
-          "-";
-        console.log(
-          `[0x23 ->] ${peer.id} slot=${slot.index} localSeq=${self.localSeq} updateId=${self.updateId} pos=(${self.position.x.toFixed(3)},${self.position.y.toFixed(3)},${self.position.z.toFixed(3)}) thr=${thr}`,
+      const pos23 = world.consumeLocalPos23Update(slot.index);
+      if (pos23) {
+        if (cli.verbose) {
+          const thr =
+            `${self.digitalThrottle.forward ? "W" : ""}${self.digitalThrottle.back ? "S" : ""}${self.digitalThrottle.left ? "A" : ""}${self.digitalThrottle.right ? "D" : ""}` ||
+            "-";
+          console.log(
+            `[0x23 ->] ${peer.id} slot=${slot.index} localSeq=${pos23.localSeq} updateId=${pos23.updateId} pos=(${pos23.position.x.toFixed(3)},${pos23.position.y.toFixed(3)},${pos23.position.z.toFixed(3)}) thr=${thr}`,
+          );
+        }
+        peer.sendUnreliablePayload(
+          encodeLocalPlayerPos23(pos23.localSeq, pos23.updateId, pos23.position),
         );
       }
-      peer.sendUnreliablePayload(
-        encodeLocalPlayerPos23(self.localSeq, self.updateId, self.position),
-      );
     }
     return;
   }
