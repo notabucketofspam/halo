@@ -4,7 +4,8 @@
 **Target:** Halo: Combat Evolved PC Retail / Dedicated Server (`haloceded.exe`, build 1.0.10 / protocol version `0x261` map format)  
 **Scope:** End-to-end wire protocol covering UDP transport demultiplexing, GameSpy discovery and CD-key authentication, session lifecycle, bitstream codecs, all 57 bitstream messages (`0x00`–`0x38`), and minimum viable client/server checklists.
 
-> **Convention:** All normative text uses neutral specification terminology. Binary virtual addresses and reverse-engineering trace references are consolidated in [Appendix A: Cross-References & Source Documents](#appendix-a-cross-references--source-documents).
+> **Convention:** All normative text uses neutral specification terminology. Binary virtual addresses and reverse-engineering trace references are consolidated in [Appendix A: Cross-References & Source Documents](#appendix-a-cross-references--source-documents).  
+> **Companion Spec:** See [HALO_CE_PHYSICS_SPEC.md](HALO_CE_PHYSICS_SPEC.md) for biped movement, physics integration, `0x23` reconciliation details, tag constants, and world collision geometry.
 
 ---
 
