@@ -4,7 +4,7 @@
  */
 
 import { CONTROL_FLAG_CROUCH, CONTROL_FLAG_JUMP, type DigitalThrottle, type Vec3 } from "../net/codecs.js";
-import { DEFAULT_BIPED_RADIUS, type SbspFloorSampler } from "./bsp.js";
+import { DEFAULT_BIPED_RADIUS, DEFAULT_STEP_UP_HEIGHT, type SbspFloorSampler } from "./bsp.js";
 import type { DecodedClientInput0d } from "./messages.js";
 
 // Exact `matg` player_information (`globals\globals`, reflexive +0x170 -> +0x174)
@@ -363,10 +363,32 @@ export class WorldState {
     }
     const deltaCrouchScale = p.crouchScale - prevCrouchScale;
 
-    const nextX = p.position.x + p.vx;
-    const nextY = p.position.y + p.vy;
+    let nextX = p.position.x + p.vx;
+    let nextY = p.position.y + p.vy;
 
     if (this.floorSampler) {
+      // Resolve horizontal wall/steep-face collision for both grounded and airborne movement.
+      const capsuleHeight = STANDING_HEIGHT * (1 - p.crouchScale) + CROUCH_HEIGHT * p.crouchScale;
+      const wallRes = this.floorSampler.resolveWallCollision(
+        p.position,
+        { x: nextX, y: nextY, z: p.position.z },
+        DEFAULT_BIPED_RADIUS,
+        capsuleHeight,
+        DEFAULT_STEP_UP_HEIGHT,
+      );
+      if (wallRes.hit) {
+        nextX = wallRes.x;
+        nextY = wallRes.y;
+        // Clip horizontal velocity along each hit wall normal (v = v - dot(v, n) * n).
+        for (const n of wallRes.normals) {
+          const dot = p.vx * n.nx + p.vy * n.ny;
+          if (dot < 0) {
+            p.vx -= dot * n.nx;
+            p.vy -= dot * n.ny;
+          }
+        }
+      }
+
       let sample = this.floorSampler.sampleFloor(
         nextX,
         nextY,

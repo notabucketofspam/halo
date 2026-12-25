@@ -21,7 +21,12 @@ import {
   MSG_REMOTE_PLAYER_STATE,
   MSG_UNIT_CREATE,
 } from "../src/game/messages.js";
-import { SbspFloorSampler } from "../src/game/bsp.js";
+import {
+  DEFAULT_BIPED_RADIUS,
+  makeWallTri,
+  SbspFloorSampler,
+  type WallTri,
+} from "../src/game/bsp.js";
 import {
   AIR_ACCEL_PER_TICK,
   computeSlopeSpeedScale,
@@ -1180,5 +1185,196 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     assert.equal(p.vz, -GRAVITY_PER_TICK_SQ);
     assert.equal(p.position.z, 2 - GRAVITY_PER_TICK_SQ);
     assert.equal(p.vx, dropVx);
+  });
+
+  it("stops at biped radius when walking straight into a vertical wall (no clipping)", () => {
+    const flatFloor = [
+      {
+        minX: -5, maxX: 5, minY: -5, maxY: 5, nx: 0, ny: 0, nz: 1,
+        ax: -5, ay: -5, az: 0, bx: 5, by: -5, bz: 0, cx: 5, cy: 5, cz: 0,
+      },
+      {
+        minX: -5, maxX: 5, minY: -5, maxY: 5, nx: 0, ny: 0, nz: 1,
+        ax: -5, ay: -5, az: 0, bx: 5, by: 5, bz: 0, cx: -5, cy: 5, cz: 0,
+      },
+    ];
+    // Vertical wall at x = 1.0 facing -X, spanning y in [-5, 5], z in [0, 3].
+    const wallX = 1.0;
+    const walls: WallTri[] = [
+      makeWallTri(wallX, -5, 0, wallX, 5, 0, wallX, 5, 3, -1, 0, 0)!,
+      makeWallTri(wallX, -5, 0, wallX, 5, 3, wallX, -5, 3, -1, 0, 0)!,
+    ];
+
+    const world = new WorldState(new SbspFloorSampler(flatFloor, walls));
+    const p = world.spawnPlayer(0, "Chief", 0);
+    p.position = { x: 0.0, y: 0.0, z: 0.0 };
+    p.floorZ = 0;
+    p.groundNx = 0;
+    p.groundNy = 0;
+    p.groundNz = 1;
+    p.yaw = 0; // +X straight into wall
+    p.digitalThrottle = { forward: true, back: false, left: false, right: false };
+
+    for (let i = 0; i < 40; i++) {
+      world.tick();
+      assert.ok(
+        p.position.x <= wallX - DEFAULT_BIPED_RADIUS + 1e-6,
+        `tick ${i}: clipped into wall at x=${p.position.x}`,
+      );
+    }
+    assert.ok(
+      Math.abs(p.position.x - (wallX - DEFAULT_BIPED_RADIUS)) < 1e-5,
+      `expected x=${wallX - DEFAULT_BIPED_RADIUS}, got ${p.position.x}`,
+    );
+    assert.ok(Math.abs(p.vx) < 1e-6, `expected vx clipped to 0, got ${p.vx}`);
+    assert.equal(p.position.y, 0);
+  });
+
+  it("slides smoothly along a vertical wall when walking diagonally into it", () => {
+    const flatFloor = [
+      {
+        minX: -5, maxX: 5, minY: -5, maxY: 5, nx: 0, ny: 0, nz: 1,
+        ax: -5, ay: -5, az: 0, bx: 5, by: -5, bz: 0, cx: 5, cy: 5, cz: 0,
+      },
+      {
+        minX: -5, maxX: 5, minY: -5, maxY: 5, nx: 0, ny: 0, nz: 1,
+        ax: -5, ay: -5, az: 0, bx: 5, by: 5, bz: 0, cx: -5, cy: 5, cz: 0,
+      },
+    ];
+    // Vertical wall at x = 1.0 facing -X.
+    const wallX = 1.0;
+    const walls: WallTri[] = [
+      makeWallTri(wallX, -5, 0, wallX, 5, 0, wallX, 5, 3, -1, 0, 0)!,
+      makeWallTri(wallX, -5, 0, wallX, 5, 3, wallX, -5, 3, -1, 0, 0)!,
+    ];
+
+    const world = new WorldState(new SbspFloorSampler(flatFloor, walls));
+    const p = world.spawnPlayer(0, "Chief", 0);
+    p.position = { x: 0.7, y: 0.0, z: 0.0 };
+    p.floorZ = 0;
+    p.groundNx = 0;
+    p.groundNy = 0;
+    p.groundNz = 1;
+    p.yaw = Math.PI / 4; // +45° diagonal into wall (+X, +Y)
+    p.digitalThrottle = { forward: true, back: false, left: false, right: false };
+
+    for (let i = 0; i < 30; i++) {
+      world.tick();
+      assert.ok(
+        p.position.x <= wallX - DEFAULT_BIPED_RADIUS + 1e-6,
+        `tick ${i}: clipped into wall at x=${p.position.x}`,
+      );
+    }
+    assert.ok(
+      Math.abs(p.position.x - (wallX - DEFAULT_BIPED_RADIUS)) < 1e-5,
+      `expected x=${wallX - DEFAULT_BIPED_RADIUS}, got ${p.position.x}`,
+    );
+    assert.ok(Math.abs(p.vx) < 1e-6, `expected vx clipped to 0, got ${p.vx}`);
+    assert.ok(p.position.y > 1.0, `expected smooth +Y slide along wall, got y=${p.position.y}`);
+    assert.ok(p.vy > 0.04, `expected positive +Y slide velocity, got vy=${p.vy}`);
+  });
+
+  it("stops cleanly in a 90-degree corner without tunneling", () => {
+    const flatFloor = [
+      {
+        minX: -5, maxX: 5, minY: -5, maxY: 5, nx: 0, ny: 0, nz: 1,
+        ax: -5, ay: -5, az: 0, bx: 5, by: -5, bz: 0, cx: 5, cy: 5, cz: 0,
+      },
+      {
+        minX: -5, maxX: 5, minY: -5, maxY: 5, nx: 0, ny: 0, nz: 1,
+        ax: -5, ay: -5, az: 0, bx: 5, by: 5, bz: 0, cx: -5, cy: 5, cz: 0,
+      },
+    ];
+    // Corner formed by x = 1.0 (normal -X) and y = 1.0 (normal -Y).
+    const cornerX = 1.0;
+    const cornerY = 1.0;
+    const walls: WallTri[] = [
+      makeWallTri(cornerX, -5, 0, cornerX, 5, 0, cornerX, 5, 3, -1, 0, 0)!,
+      makeWallTri(cornerX, -5, 0, cornerX, 5, 3, cornerX, -5, 3, -1, 0, 0)!,
+      makeWallTri(-5, cornerY, 0, 5, cornerY, 0, 5, cornerY, 3, 0, -1, 0)!,
+      makeWallTri(-5, cornerY, 0, 5, cornerY, 3, -5, cornerY, 3, 0, -1, 0)!,
+    ];
+
+    const world = new WorldState(new SbspFloorSampler(flatFloor, walls));
+    const p = world.spawnPlayer(0, "Chief", 0);
+    p.position = { x: 0.4, y: 0.4, z: 0.0 };
+    p.floorZ = 0;
+    p.groundNx = 0;
+    p.groundNy = 0;
+    p.groundNz = 1;
+    p.yaw = Math.PI / 4; // +45° straight into the 90° corner
+    p.digitalThrottle = { forward: true, back: false, left: false, right: false };
+
+    for (let i = 0; i < 40; i++) {
+      world.tick();
+      assert.ok(
+        p.position.x <= cornerX - DEFAULT_BIPED_RADIUS + 1e-6 &&
+          p.position.y <= cornerY - DEFAULT_BIPED_RADIUS + 1e-6,
+        `tick ${i}: tunneled into corner (${p.position.x}, ${p.position.y})`,
+      );
+    }
+    assert.ok(
+      Math.abs(p.position.x - (cornerX - DEFAULT_BIPED_RADIUS)) < 1e-5,
+      `expected x=${cornerX - DEFAULT_BIPED_RADIUS}, got ${p.position.x}`,
+    );
+    assert.ok(
+      Math.abs(p.position.y - (cornerY - DEFAULT_BIPED_RADIUS)) < 1e-5,
+      `expected y=${cornerY - DEFAULT_BIPED_RADIUS}, got ${p.position.y}`,
+    );
+    assert.ok(Math.abs(p.vx) < 1e-6 && Math.abs(p.vy) < 1e-6, `expected velocity zeroed, got (${p.vx}, ${p.vy})`);
+  });
+
+  it("ignores low step-up ledges below stepUpHeight and blocks airborne wall jumps", () => {
+    const flatFloor = [
+      {
+        minX: -5, maxX: 5, minY: -5, maxY: 5, nx: 0, ny: 0, nz: 1,
+        ax: -5, ay: -5, az: 0, bx: 5, by: -5, bz: 0, cx: 5, cy: 5, cz: 0,
+      },
+      {
+        minX: -5, maxX: 5, minY: -5, maxY: 5, nx: 0, ny: 0, nz: 1,
+        ax: -5, ay: -5, az: 0, bx: 5, by: 5, bz: 0, cx: -5, cy: 5, cz: 0,
+      },
+    ];
+    // Low ledge (z in [0, 0.2]) at x = 0.5 should NOT block grounded movement.
+    const lowLedge: WallTri[] = [
+      makeWallTri(0.5, -5, 0, 0.5, 5, 0, 0.5, 5, 0.2, -1, 0, 0)!,
+      makeWallTri(0.5, -5, 0, 0.5, 5, 0.2, 0.5, -5, 0.2, -1, 0, 0)!,
+    ];
+    const ledgeWorld = new WorldState(new SbspFloorSampler(flatFloor, lowLedge));
+    const lp = ledgeWorld.spawnPlayer(0, "Chief", 0);
+    lp.position = { x: 0.0, y: 0.0, z: 0.0 };
+    lp.floorZ = 0;
+    lp.groundNx = 0;
+    lp.groundNy = 0;
+    lp.groundNz = 1;
+    lp.yaw = 0;
+    lp.digitalThrottle = { forward: true, back: false, left: false, right: false };
+    for (let i = 0; i < 20; i++) {
+      ledgeWorld.tick();
+    }
+    assert.ok(lp.position.x > 0.5, `expected player to step past low ledge, got x=${lp.position.x}`);
+
+    // Tall wall at x = 1.0 should still block an airborne player jumping into it.
+    const tallWall: WallTri[] = [
+      makeWallTri(1.0, -5, 0, 1.0, 5, 0, 1.0, 5, 3, -1, 0, 0)!,
+      makeWallTri(1.0, -5, 0, 1.0, 5, 3, 1.0, -5, 3, -1, 0, 0)!,
+    ];
+    const airWorld = new WorldState(new SbspFloorSampler(flatFloor, tallWall));
+    const ap = airWorld.spawnPlayer(0, "Chief", 0);
+    ap.position = { x: 0.7, y: 0.0, z: 0.5 };
+    ap.floorZ = 0;
+    ap.airborne = true;
+    ap.vx = 0.075;
+    ap.vy = 0;
+    ap.vz = 0.03;
+    ap.yaw = 0;
+    ap.digitalThrottle = { forward: true, back: false, left: false, right: false };
+    for (let i = 0; i < 15; i++) {
+      airWorld.tick();
+      assert.ok(
+        ap.position.x <= 1.0 - DEFAULT_BIPED_RADIUS + 1e-6,
+        `airborne tick ${i}: clipped into wall at x=${ap.position.x}`,
+      );
+    }
   });
 });

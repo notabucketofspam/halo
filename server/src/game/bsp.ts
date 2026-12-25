@@ -38,6 +38,242 @@ export interface FloorSample {
   walkable: boolean;
 }
 
+export interface WallTri {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  minZ: number;
+  maxZ: number;
+  nx: number;
+  ny: number;
+  nz: number;
+  hnx: number;
+  hny: number;
+  ax: number;
+  ay: number;
+  az: number;
+  bx: number;
+  by: number;
+  bz: number;
+  cx: number;
+  cy: number;
+  cz: number;
+}
+
+export interface WallNormal {
+  nx: number;
+  ny: number;
+}
+
+export interface WallCollisionResult {
+  x: number;
+  y: number;
+  z: number;
+  hit: boolean;
+  normals: WallNormal[];
+}
+
+export function makeWallTri(
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number,
+  cx: number,
+  cy: number,
+  cz: number,
+  nx: number,
+  ny: number,
+  nz: number,
+): WallTri | null {
+  const nLen = Math.hypot(nx, ny, nz);
+  if (nLen > 1e-6) {
+    nx /= nLen;
+    ny /= nLen;
+    nz /= nLen;
+  }
+  const hLen = Math.hypot(nx, ny);
+  if (hLen < 1e-4) {
+    return null;
+  }
+  return {
+    minX: Math.min(ax, bx, cx) - 1e-4,
+    maxX: Math.max(ax, bx, cx) + 1e-4,
+    minY: Math.min(ay, by, cy) - 1e-4,
+    maxY: Math.max(ay, by, cy) + 1e-4,
+    minZ: Math.min(az, bz, cz) - 1e-4,
+    maxZ: Math.max(az, bz, cz) + 1e-4,
+    nx,
+    ny,
+    nz,
+    hnx: nx / hLen,
+    hny: ny / hLen,
+    ax,
+    ay,
+    az,
+    bx,
+    by,
+    bz,
+    cx,
+    cy,
+    cz,
+  };
+}
+
+interface Point3 {
+  x: number;
+  y: number;
+  z: number;
+}
+
+/**
+ * Clips a triangle against the horizontal slab `minZ <= z <= maxZ` using
+ * Sutherland-Hodgman clipping. Returns 0 vertices when the triangle lies
+ * completely above `maxZ` or completely below `minZ`.
+ */
+function clipTriToZSlab(
+  t: WallTri,
+  minZ: number,
+  maxZ: number,
+  out: Point3[],
+  scratch: Point3[],
+): number {
+  let inLen = 3;
+  scratch[0].x = t.ax;
+  scratch[0].y = t.ay;
+  scratch[0].z = t.az;
+  scratch[1].x = t.bx;
+  scratch[1].y = t.by;
+  scratch[1].z = t.bz;
+  scratch[2].x = t.cx;
+  scratch[2].y = t.cy;
+  scratch[2].z = t.cz;
+
+  // Clip against z >= minZ (scratch -> out)
+  let outLen = 0;
+  for (let i = 0; i < inLen; i++) {
+    const a = scratch[i];
+    const b = scratch[(i + 1) % inLen];
+    const aIn = a.z >= minZ;
+    const bIn = b.z >= minZ;
+    if (aIn) {
+      out[outLen].x = a.x;
+      out[outLen].y = a.y;
+      out[outLen].z = a.z;
+      outLen++;
+    }
+    if (aIn !== bIn) {
+      const dz = b.z - a.z;
+      const frac = Math.abs(dz) > 1e-9 ? (minZ - a.z) / dz : 0;
+      out[outLen].x = a.x + (b.x - a.x) * frac;
+      out[outLen].y = a.y + (b.y - a.y) * frac;
+      out[outLen].z = minZ;
+      outLen++;
+    }
+  }
+  if (outLen === 0) {
+    return 0;
+  }
+
+  // Copy out -> scratch for second plane clip
+  for (let i = 0; i < outLen; i++) {
+    scratch[i].x = out[i].x;
+    scratch[i].y = out[i].y;
+    scratch[i].z = out[i].z;
+  }
+  inLen = outLen;
+
+  // Clip against z <= maxZ (scratch -> out)
+  outLen = 0;
+  for (let i = 0; i < inLen; i++) {
+    const a = scratch[i];
+    const b = scratch[(i + 1) % inLen];
+    const aIn = a.z <= maxZ;
+    const bIn = b.z <= maxZ;
+    if (aIn) {
+      out[outLen].x = a.x;
+      out[outLen].y = a.y;
+      out[outLen].z = a.z;
+      outLen++;
+    }
+    if (aIn !== bIn) {
+      const dz = b.z - a.z;
+      const frac = Math.abs(dz) > 1e-9 ? (maxZ - a.z) / dz : 0;
+      out[outLen].x = a.x + (b.x - a.x) * frac;
+      out[outLen].y = a.y + (b.y - a.y) * frac;
+      out[outLen].z = maxZ;
+      outLen++;
+    }
+  }
+  return outLen;
+}
+
+/**
+ * Closest point on the 2D XY projection of a convex polygon `poly[0..count-1]`
+ * to `(px, py)`. Works for both non-degenerate polygons (steep faces) and
+ * collinear polygons (vertical walls).
+ */
+function closestPointOnPolyXY(
+  poly: readonly Point3[],
+  count: number,
+  px: number,
+  py: number,
+): { qx: number; qy: number; distSq: number } {
+  let bestDistSq = Infinity;
+  let bestQx = poly[0].x;
+  let bestQy = poly[0].y;
+
+  let posCount = 0;
+  let negCount = 0;
+
+  for (let i = 0; i < count; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % count];
+    const ex = b.x - a.x;
+    const ey = b.y - a.y;
+    const apx = px - a.x;
+    const apy = py - a.y;
+
+    const cross = ex * apy - ey * apx;
+    if (cross > 1e-6) posCount++;
+    else if (cross < -1e-6) negCount++;
+
+    const lenSq = ex * ex + ey * ey;
+    let qx: number;
+    let qy: number;
+    if (lenSq < 1e-12) {
+      qx = a.x;
+      qy = a.y;
+    } else {
+      let t = (apx * ex + apy * ey) / lenSq;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+      qx = a.x + ex * t;
+      qy = a.y + ey * t;
+    }
+    const dx = px - qx;
+    const dy = py - qy;
+    const dSq = dx * dx + dy * dy;
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq;
+      bestQx = qx;
+      bestQy = qy;
+    }
+  }
+
+  // Strictly inside non-degenerate convex projection
+  if (count >= 3 && (posCount === count || negCount === count)) {
+    return { qx: px, qy: py, distSq: 0 };
+  }
+  return { qx: bestQx, qy: bestQy, distSq: bestDistSq };
+}
+
+function packCellKey(cx: number, cy: number): number {
+  return (cx + 32768) * 65536 + (cy + 32768);
+}
+
 function computeUpwardUnitNormal(t: FloorTri): { nx: number; ny: number; nz: number } {
   if (t.nx !== undefined && t.ny !== undefined) {
     let nx = t.nx;
@@ -84,18 +320,56 @@ export interface FootprintSampleOptions {
 const DEFAULT_MIN_NORMAL_Z = 0.25;
 export const DEFAULT_MAX_WALKABLE_NORMAL_Z = Math.fround(0.70710677); // cyborg_mp.bipd+0x4d0 (cos 45 deg)
 export const DEFAULT_BIPED_RADIUS = Math.fround(0.2); // cyborg_mp.bipd+0x42c collision radius
+export const DEFAULT_STANDING_HEIGHT = Math.fround(0.7); // cyborg_mp.bipd+0x424 standing collision height
 export const DEFAULT_GROUND_EPSILON = 0.03; // prevent 0x23 from embedding foot cylinder
+export const DEFAULT_STEP_UP_HEIGHT = 0.25; // horizontal wall test ignores ledges below step-up height
 const DEFAULT_MAX_STEP_UP = 0.65; // Halo CE biped step-up height margin
+const WALL_GRID_CELL_SIZE = 4.0;
+const WALL_SLIDE_MAX_ITERATIONS = 3;
 
 export class SbspFloorSampler {
   private readonly triangles: readonly FloorTri[];
+  private readonly wallTriangles: readonly WallTri[];
+  private readonly wallGrid = new Map<number, number[]>();
+  private readonly seenStamps: Int32Array;
+  private queryStamp = 0;
+  private readonly polyOut: Point3[] = Array.from({ length: 8 }, () => ({ x: 0, y: 0, z: 0 }));
+  private readonly polyScratch: Point3[] = Array.from({ length: 8 }, () => ({ x: 0, y: 0, z: 0 }));
 
-  constructor(triangles: readonly FloorTri[]) {
+  constructor(
+    triangles: readonly FloorTri[],
+    wallTriangles: readonly WallTri[] = [],
+  ) {
     this.triangles = triangles;
+    this.wallTriangles = wallTriangles;
+    this.seenStamps = new Int32Array(wallTriangles.length);
+
+    for (let i = 0; i < wallTriangles.length; i++) {
+      const t = wallTriangles[i];
+      const minCx = Math.floor(t.minX / WALL_GRID_CELL_SIZE);
+      const maxCx = Math.floor(t.maxX / WALL_GRID_CELL_SIZE);
+      const minCy = Math.floor(t.minY / WALL_GRID_CELL_SIZE);
+      const maxCy = Math.floor(t.maxY / WALL_GRID_CELL_SIZE);
+      for (let cx = minCx; cx <= maxCx; cx++) {
+        for (let cy = minCy; cy <= maxCy; cy++) {
+          const key = packCellKey(cx, cy);
+          let bucket = this.wallGrid.get(key);
+          if (!bucket) {
+            bucket = [];
+            this.wallGrid.set(key, bucket);
+          }
+          bucket.push(i);
+        }
+      }
+    }
   }
 
   get triangleCount(): number {
     return this.triangles.length;
+  }
+
+  get wallTriangleCount(): number {
+    return this.wallTriangles.length;
   }
 
   /**
@@ -217,6 +491,151 @@ export class SbspFloorSampler {
   }
 
   /**
+   * Resolves horizontal wall/steep-face collisions for a vertical cylinder
+   * spanning `[nextPos.z + stepUpHeight, nextPos.z + height]` with the given
+   * `radius` (default `cyborg_mp.bipd+0x42c` = `0.2`).
+   *
+   * Performs up to 3 deepest-penetration slide iterations against the 2D XY
+   * spatial grid so walking diagonally into a wall slides cleanly and corners
+   * stop without tunneling.
+   */
+  resolveWallCollision(
+    prevPos: { x: number; y: number; z: number },
+    nextPos: { x: number; y: number; z: number },
+    radius = DEFAULT_BIPED_RADIUS,
+    height = DEFAULT_STANDING_HEIGHT,
+    stepUpHeight = DEFAULT_STEP_UP_HEIGHT,
+  ): WallCollisionResult {
+    let curX = nextPos.x;
+    let curY = nextPos.y;
+    const cylMinZ = nextPos.z + stepUpHeight;
+    const cylMaxZ = nextPos.z + height;
+    const normals: WallNormal[] = [];
+
+    if (this.wallTriangles.length === 0 || cylMaxZ <= cylMinZ || radius <= 0) {
+      return { x: curX, y: curY, z: nextPos.z, hit: false, normals };
+    }
+
+    const radiusSq = radius * radius;
+    const midZ = (cylMinZ + cylMaxZ) * 0.5;
+    let hitAny = false;
+
+    for (let iter = 0; iter < WALL_SLIDE_MAX_ITERATIONS; iter++) {
+      const stamp = ++this.queryStamp;
+      if (stamp >= 0x7fffffff) {
+        this.seenStamps.fill(0);
+        this.queryStamp = 1;
+      }
+
+      const minCx = Math.floor((curX - radius) / WALL_GRID_CELL_SIZE);
+      const maxCx = Math.floor((curX + radius) / WALL_GRID_CELL_SIZE);
+      const minCy = Math.floor((curY - radius) / WALL_GRID_CELL_SIZE);
+      const maxCy = Math.floor((curY + radius) / WALL_GRID_CELL_SIZE);
+
+      let bestPen = 0;
+      let bestNx = 0;
+      let bestNy = 0;
+
+      for (let cx = minCx; cx <= maxCx; cx++) {
+        for (let cy = minCy; cy <= maxCy; cy++) {
+          const bucket = this.wallGrid.get(packCellKey(cx, cy));
+          if (!bucket) {
+            continue;
+          }
+          for (let b = 0; b < bucket.length; b++) {
+            const idx = bucket[b];
+            if (this.seenStamps[idx] === this.queryStamp) {
+              continue;
+            }
+            this.seenStamps[idx] = this.queryStamp;
+
+            const t = this.wallTriangles[idx];
+            if (
+              curX + radius < t.minX ||
+              curX - radius > t.maxX ||
+              curY + radius < t.minY ||
+              curY - radius > t.maxY ||
+              cylMaxZ <= t.minZ ||
+              cylMinZ >= t.maxZ
+            ) {
+              continue;
+            }
+
+            const polyLen = clipTriToZSlab(t, cylMinZ, cylMaxZ, this.polyOut, this.polyScratch);
+            if (polyLen === 0) {
+              continue;
+            }
+
+            const closest = closestPointOnPolyXY(this.polyOut, polyLen, curX, curY);
+            if (closest.distSq >= radiusSq) {
+              continue;
+            }
+
+            const d = Math.sqrt(closest.distSq);
+            const prevDist =
+              (prevPos.x - t.ax) * t.nx + (prevPos.y - t.ay) * t.ny + (midZ - t.az) * t.nz;
+            const curDist =
+              (curX - t.ax) * t.nx + (curY - t.ay) * t.ny + (midZ - t.az) * t.nz;
+
+            let pushNx = t.hnx;
+            let pushNy = t.hny;
+            let pen: number;
+
+            if (prevDist >= -1e-4 && curDist < 0) {
+              // Crossed from front side of the wall plane to the back: push fully out.
+              pen = radius + d;
+            } else if (prevDist < -1e-4 && curDist > 0) {
+              // Crossed from back side of the wall plane to the front: push back along flipped normal.
+              pushNx = -t.hnx;
+              pushNy = -t.hny;
+              pen = radius + d;
+            } else if (d > 1e-6) {
+              const dx = (curX - closest.qx) / d;
+              const dy = (curY - closest.qy) / d;
+              const align = dx * t.hnx + dy * t.hny;
+              if (align > 0.999) {
+                pushNx = t.hnx;
+                pushNy = t.hny;
+              } else if (align < -0.999) {
+                pushNx = -t.hnx;
+                pushNy = -t.hny;
+              } else {
+                pushNx = dx;
+                pushNy = dy;
+              }
+              pen = radius - d;
+            } else {
+              // Center lies directly on the surface projection.
+              if (prevDist < -1e-4) {
+                pushNx = -t.hnx;
+                pushNy = -t.hny;
+              }
+              pen = radius;
+            }
+
+            if (pen > bestPen) {
+              bestPen = pen;
+              bestNx = pushNx;
+              bestNy = pushNy;
+            }
+          }
+        }
+      }
+
+      if (bestPen <= 1e-6) {
+        break;
+      }
+
+      hitAny = true;
+      curX += bestNx * bestPen;
+      curY += bestNy * bestPen;
+      normals.push({ nx: bestNx, ny: bestNy });
+    }
+
+    return { x: curX, y: curY, z: nextPos.z, hit: hitAny, normals };
+  }
+
+  /**
    * Loads and parses the first `sbsp` collision BSP from a Halo CE PC `.map` file.
    */
   static fromMapFile(mapPath: string, minNormalZ = DEFAULT_MIN_NORMAL_Z): SbspFloorSampler {
@@ -275,6 +694,7 @@ export class SbspFloorSampler {
     }
 
     const triangles: FloorTri[] = [];
+    const wallTriangles: WallTri[] = [];
     for (let s = 0; s < sCount; s++) {
       const so = sOff + s * 12;
       const rawPlane = buf.readInt32LE(so);
@@ -289,14 +709,16 @@ export class SbspFloorSampler {
         ny = -ny;
         nz = -nz;
       }
-      if (nz < minNormalZ) {
-        continue;
-      }
       const nLen = Math.hypot(nx, ny, nz);
       if (nLen > 1e-6) {
         nx /= nLen;
         ny /= nLen;
         nz /= nLen;
+      }
+      const isFloorCandidate = nz >= minNormalZ;
+      const isWallCandidate = nz < DEFAULT_MAX_WALKABLE_NORMAL_Z && nz > -0.95;
+      if (!isFloorCandidate && !isWallCandidate) {
+        continue;
       }
 
       const firstEdge = buf.readInt32LE(so + 4);
@@ -341,28 +763,36 @@ export class SbspFloorSampler {
         const cx = vx[ic];
         const cy = vy[ic];
         const cz = vz[ic];
-        triangles.push({
-          minX: Math.min(ax, bx, cx) - 1e-4,
-          maxX: Math.max(ax, bx, cx) + 1e-4,
-          minY: Math.min(ay, by, cy) - 1e-4,
-          maxY: Math.max(ay, by, cy) + 1e-4,
-          nx,
-          ny,
-          nz,
-          ax,
-          ay,
-          az,
-          bx,
-          by,
-          bz,
-          cx,
-          cy,
-          cz,
-        });
+        if (isFloorCandidate) {
+          triangles.push({
+            minX: Math.min(ax, bx, cx) - 1e-4,
+            maxX: Math.max(ax, bx, cx) + 1e-4,
+            minY: Math.min(ay, by, cy) - 1e-4,
+            maxY: Math.max(ay, by, cy) + 1e-4,
+            nx,
+            ny,
+            nz,
+            ax,
+            ay,
+            az,
+            bx,
+            by,
+            bz,
+            cx,
+            cy,
+            cz,
+          });
+        }
+        if (isWallCandidate) {
+          const wt = makeWallTri(ax, ay, az, bx, by, bz, cx, cy, cz, nx, ny, nz);
+          if (wt) {
+            wallTriangles.push(wt);
+          }
+        }
       }
     }
 
-    return new SbspFloorSampler(triangles);
+    return new SbspFloorSampler(triangles, wallTriangles);
   }
 }
 
