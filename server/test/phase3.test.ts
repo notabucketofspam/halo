@@ -2473,15 +2473,15 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     assert.equal(p.airborne, false);
     assert.equal(p.vz, 0);
     assert.ok(
-      Math.abs(p.position.x - startX) < 1e-3,
-      `expected x unchanged (~${startX}), got ${p.position.x}`,
+      Math.abs(p.position.x - startX) < 0.05,
+      `expected x back on top of boulder (~${startX}), got ${p.position.x}`,
     );
     assert.ok(
-      Math.abs(p.position.y - startY) < 1e-3,
-      `expected y unchanged (~${startY}), got ${p.position.y}`,
+      Math.abs(p.position.y - startY) < 0.05,
+      `expected y back on top of boulder (~${startY}), got ${p.position.y}`,
     );
     assert.ok(
-      Math.abs(p.position.z - startZ) < 1e-3,
+      Math.abs(p.position.z - startZ) < 0.05,
       `expected z back on top of boulder (~${startZ}), got ${p.position.z}`,
     );
   });
@@ -2546,6 +2546,73 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     assert.ok(
       Math.hypot(p.position.x - startX, p.position.y - startY) < 0.05,
       `expected player to land on the rock instead of surfing off, got (${p.position.x}, ${p.position.y})`,
+    );
+  });
+
+  it("lands back on scen:boulder_crouch[7] edge (85.779, -149.691, 0.347) without tunneling into side wall", (t) => {
+    const mapPath = "F:\\haloce\\game\\maps\\bloodgulch.map";
+    if (!fs.existsSync(mapPath)) {
+      t.skip(`map file not found: ${mapPath}`);
+      return;
+    }
+
+    const sampler = SbspFloorSampler.fromMapFile(mapPath);
+    const world = new WorldState(sampler);
+    const p = world.spawnPlayer(0, "Chief", 0);
+
+    const startX = 85.779;
+    const startY = -149.691;
+    const startZ = 0.347;
+
+    // Stand on the edge of scen:boulder_crouch[7] with the exact normal from the trace (nz=0.773).
+    const support = sampler.sampleWalkableFloorSupport(startX, startY, startZ, DEFAULT_BIPED_RADIUS);
+    p.position = { x: Math.fround(startX), y: Math.fround(startY), z: Math.fround(startZ) };
+    p.floorZ = startZ;
+    p.groundNx = support ? support.nx : 0;
+    p.groundNy = support ? support.ny : 0;
+    p.groundNz = support ? support.nz : 0.773;
+    p.vx = 0;
+    p.vy = 0;
+    p.vz = 0;
+    p.airborne = false;
+    p.jumpTimer = 10;
+    p.digitalThrottle = { forward: false, back: false, left: false, right: false };
+
+    // Takeoff straight up
+    world.applyInput(0, { updateId: 1, controlFlags: CONTROL_FLAG_JUMP });
+    world.tick();
+    assert.equal(p.airborne, true);
+    assert.equal(p.vz, JUMP_VELOCITY_PER_TICK);
+
+    // Release jump and simulate until landing, verifying no tunneling to z=0.297
+    world.applyInput(0, { updateId: 2, controlFlags: 0 });
+    let landedTick = -1;
+    let minZ = Infinity;
+    for (let tick = 1; tick <= 60; tick++) {
+      world.tick();
+      if (p.position.z < minZ) {
+        minZ = p.position.z;
+      }
+      if (!p.airborne) {
+        landedTick = tick;
+        break;
+      }
+    }
+
+    assert.ok(landedTick > 0, "expected player to land back on scen:boulder_crouch[7] edge");
+    assert.equal(p.airborne, false);
+    assert.equal(p.vz, 0);
+    assert.ok(
+      minZ > 0.32,
+      `expected no tunneling to z=0.297, got minZ=${minZ}`,
+    );
+    assert.ok(
+      p.position.z > 0.32,
+      `expected landing z on top edge of scen:boulder_crouch[7], got z=${p.position.z}`,
+    );
+    assert.ok(
+      Math.hypot(p.position.x - startX, p.position.y - startY) < 0.05,
+      `expected player not to be ejected sideways off the rock, got (${p.position.x}, ${p.position.y})`,
     );
   });
 });

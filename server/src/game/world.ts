@@ -436,10 +436,11 @@ export class WorldState {
     let clampedToWalkableFloor = false;
 
     if (this.floorSampler) {
-      // Before running the 3D capsule sweep (which only tests wallGrid + ceilingGrid,
-      // not walkable floorTris), clamp descending airborne sweeps against any walkable
-      // floor crossed during this tick so the pill lands on top instead of sinking
-      // inside a rock/boulder and getting shoved sideways by its side walls.
+      // Before running the 3D capsule sweep, clamp descending airborne sweeps against
+      // any walkable floor crossed directly beneath the biped during this tick so the
+      // pill lands on top instead of sinking inside a rock/boulder and getting shoved
+      // sideways by its side walls. When the 1D ray misses (e.g. a rock edge),
+      // resolvePillCollision tests walkable floorTris in 3D via floorGrid.
       if (p.airborne && sweepDisp.z < 0) {
         const destX = Math.fround(prevPos.x + sweepDisp.x);
         const destY = Math.fround(prevPos.y + sweepDisp.y);
@@ -476,6 +477,7 @@ export class WorldState {
         DEFAULT_BIPED_RADIUS,
         pillHeight,
         onGroundBefore ? DEFAULT_STEP_UP_HEIGHT : 0,
+        !onGroundBefore && !clampedToWalkableFloor,
       );
       lastHits = pillRes.hits;
       pillNormals = pillRes.normals;

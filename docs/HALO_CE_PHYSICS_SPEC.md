@@ -275,7 +275,7 @@ Implemented in [bsp.ts](../server/src/game/bsp.ts) (`SbspFloorSampler`).
 
 *(The band `0.25 <= nz < 0.70710677` is intentionally indexed as both a non-walkable floor sample and a wall face; the band `-0.5 < nz < 0` is indexed into `ceilingGrid` so it is always resolved in 3D.)*
 
-- **Spatial Grid:** Walls and ceilings are indexed in separate 2D XY uniform grids (`WALL_GRID_CELL_SIZE = 4.0`) with monotonic integer stamp deduplication (`seenStamps` / `ceilSeenStamps`).
+- **Spatial Grid:** Floors (`floorGrid`), walls (`wallGrid`), and ceilings (`ceilingGrid`) are indexed in separate 2D XY uniform grids (`WALL_GRID_CELL_SIZE = 4.0`) with monotonic integer stamp deduplication (`floorSeenStamps` / `seenStamps` / `ceilSeenStamps`).
 
 ### 5.4 Biped Pill/Capsule Queries & 3D Slide Response
 
@@ -288,7 +288,7 @@ Biped collision volume: radius `r = 0.2` (`bipd+0x42c`), height `h = 0.7 * (1 - 
 - **Unified 3D Capsule Resolution (`resolvePillCollision`):**
   - Invoked every tick by `WorldState.stepPlayer` with start-of-tick `pillHeight`, `sweepDisp = (vx, vy, vz + local614)`, and no `z > prevZ` gating.
   - Represents the biped strictly as the 3D capsule segment `A = (x, y, z + r)` to `B = (x, y, z + pillHeight - r)` with `r = 0.2` (matching `haloceded.exe` `FUN_0050c300`: lower sphere at `z + 0.2`, upper sphere at `z + 0.5` standing / `z + 0.3` crouched).
-  - Queries **both** `ceilingGrid` (`nz < 0`) and `wallGrid` (`nz >= 0`, `nz < cos 45°`) in the **same** deepest-penetration iteration loop using `closestPointVerticalSegmentToTri` against `[z + r, z + pillHeight - r]` (no 2D Z-slab cylinder test and no `nz = 0` normal flattening).
+  - Queries **`ceilingGrid` (`nz < 0`), `wallGrid` (`nz >= 0`, `nz < cos 45°`), and walkable `floorGrid` (`nz >= cos 45°`)** in the **same** deepest-penetration iteration loop using `closestPointVerticalSegmentToTri` against `[z + r, z + pillHeight - r]` (no 2D Z-slab cylinder test and no `nz = 0` normal flattening). Testing walkable `floorTris` prevents the capsule from tunneling through walkable rock edges/ledges/stairs when `sampleFloor()`'s 1D point ray misses.
   - Grounded calls pass `stepUpHeight = DEFAULT_STEP_UP_HEIGHT` (`0.25`) to ignore low step risers (`t.maxZ <= prevPos.z + stepUpHeight`) so `sampleFloor()` lifts the biped onto low steps cleanly; airborne calls pass `0`.
   - Matching `haloceded.exe` `FUN_004ed6d0`, uses the true 3D triangle face normal `(nx, ny, nz)` for interior surface hits (`isInterior === true`) and front-to-back plane crossings, and uses `normalize(segPt - triPt)` for edge/vertex contacts (`isInterior === false`). Back-facing contacts where `dot(segPt - triPt, triNormal) < 0` are ignored (except genuine front-to-back crossings from `prevPos`) so internal/far-side faces of thin branches or rocks cannot pull the player inward.
   - Clips `sweepDisp` via `clipVelocityAgainstPlanes` matching `FUN_004f00f0`: 1-plane slide `v - (v·n)n`, 2-plane crease projection along `cross(n0, n1)`, and 3-plane complete stop `(0, 0, 0)`. When staying grounded after hitting a sloped surface, `world.ts` pairs hit normals with `-n_ground` to prevent phantom upward `vz`.
@@ -309,10 +309,11 @@ Biped collision volume: radius `r = 0.2` (`bipd+0x42c`), height `h = 0.7 * (1 - 
 - ✅ **Steep-Slope Velocity Sliding:** Removed the legacy velocity zeroing/revert when `sampleFloor` hits a non-walkable triangle (`nz < cos 45°`) above `prevPos.z + 0.05`. `sampleFloor` only suppresses snapping `z` up onto non-walkable faces while `resolvePillCollision` + grounded crease clipping handle smooth 3D tangential sliding.
 - ✅ **Exact Ledge Step-Off & Fall Trajectory (`FUN_00510ff0` `0x00511681..0x00511df0`):** Replaced the 8-point `sampleFloorFootprint` ring ledge check with `sampleWalkableFloorSupport` (exact 2D closest-point-to-triangle distance `<= 0.2` at any angle). On the step-off tick, the `0.0078125f` (`1/128`, `DAT_0056b088`) ground-stick bias along `n_ground` now carries into `outVel` and `outPos.z`, with gravity deferred until the next tick. Verified no airborne terminal velocity / air drag clamp exists in `FUN_00510ff0`.
 
+- ✅ **Floor Spatial Indexing & Unified Floor/Wall/Ceiling 3D Capsule Resolution:** All `floorTris` are now indexed in `floorGrid` (`WALL_GRID_CELL_SIZE = 4.0`) with monotonic stamp deduplication (`floorSeenStamps`), eliminating the linear scan in `sampleFloor()` and `sampleWalkableFloorSupport()`. Walkable `floorTris` (`nz >= cos 45°`) are now tested inside `resolvePillCollision`'s unified 3D capsule loop alongside `wallGrid` and `ceilingGrid`, resolving edge/ledge/stair contacts via the `FUN_004ed6d0` normal rule so descending onto a rock edge where the 1D ray misses lands cleanly instead of tunneling into the steep side wall underneath.
+
 ### Remaining Open Work
 
 - **Continuous Swept TOI (Anti-Tunneling):** `resolvePillCollision` currently performs iterative discrete depenetration at `prevPos + sweepDisp` with front/back plane-crossing checks rather than exact swept time-of-impact (`t ∈ [0, 1]`) ray/capsule casting matching `FUN_004ee4f0` at extreme velocities.
-- **Floor Spatial Indexing:** `sampleFloor` linearly scans all floor triangles; unlike walls and ceilings, floors are not yet placed in a 2D XY spatial grid.
 - **Empirical Step-Up Constants:** `DEFAULT_STEP_UP_HEIGHT` (`0.25`) and `DEFAULT_MAX_STEP_UP` (`0.65`) are empirical server values; exact `bipd` step-up tag offsets and stair-smoothing rules have not been confirmed from `haloce.exe`.
 - **Static World Geometry Only:** No dynamic/moving objects, `bipd`-vs-`bipd` collision/pushing, elevators/devices/machinery, teleporters, water/physics volumes, or BSP/portal PVS acceleration.
 - **Unimplemented Gameplay Physics:** Vehicles (`0x05`, `0x09`, `0x1e`, `0x24`, `0x28`, `0x2a`), weapons/projectiles/grenades (`0x03`, `0x1f`, `0x20`), melee/damage/knockback/fall damage (`0x0b`, `0x0c`), death/respawn state machine, dynamic `player+0x6c` speed multipliers (flag/oddball/overshield), and server-side `0x26` input-queue replay / lag compensation.

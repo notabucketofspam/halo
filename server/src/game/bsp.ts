@@ -997,10 +997,13 @@ export class SbspFloorSampler {
   readonly stats: BspStats;
   private readonly wallGrid = new Map<number, number[]>();
   private readonly ceilingGrid = new Map<number, number[]>();
+  private readonly floorGrid = new Map<number, number[]>();
   private readonly seenStamps: Int32Array;
   private queryStamp = 0;
   private readonly ceilSeenStamps: Int32Array;
   private ceilQueryStamp = 0;
+  private readonly floorSeenStamps: Int32Array;
+  private floorQueryStamp = 0;
   private readonly polyOut: Point3[] = Array.from({ length: 8 }, () => ({ x: 0, y: 0, z: 0 }));
   private readonly polyScratch: Point3[] = Array.from({ length: 8 }, () => ({ x: 0, y: 0, z: 0 }));
 
@@ -1024,6 +1027,26 @@ export class SbspFloorSampler {
     };
     this.seenStamps = new Int32Array(wallTriangles.length);
     this.ceilSeenStamps = new Int32Array(ceilingTriangles.length);
+    this.floorSeenStamps = new Int32Array(triangles.length);
+
+    for (let i = 0; i < triangles.length; i++) {
+      const t = triangles[i];
+      const minCx = Math.floor(t.minX / WALL_GRID_CELL_SIZE);
+      const maxCx = Math.floor(t.maxX / WALL_GRID_CELL_SIZE);
+      const minCy = Math.floor(t.minY / WALL_GRID_CELL_SIZE);
+      const maxCy = Math.floor(t.maxY / WALL_GRID_CELL_SIZE);
+      for (let cx = minCx; cx <= maxCx; cx++) {
+        for (let cy = minCy; cy <= maxCy; cy++) {
+          const key = packCellKey(cx, cy);
+          let bucket = this.floorGrid.get(key);
+          if (!bucket) {
+            bucket = [];
+            this.floorGrid.set(key, bucket);
+          }
+          bucket.push(i);
+        }
+      }
+    }
 
     for (let i = 0; i < wallTriangles.length; i++) {
       const t = wallTriangles[i];
@@ -1092,8 +1115,15 @@ export class SbspFloorSampler {
     let bestZ = -Infinity;
     let bestTri: FloorTri | null = null;
 
-    for (let i = 0; i < this.triangles.length; i++) {
-      const t = this.triangles[i];
+    const bucket = this.floorGrid.get(
+      packCellKey(Math.floor(x / WALL_GRID_CELL_SIZE), Math.floor(y / WALL_GRID_CELL_SIZE)),
+    );
+    if (!bucket) {
+      return null;
+    }
+
+    for (let b = 0; b < bucket.length; b++) {
+      const t = this.triangles[bucket[b]];
       if (x < t.minX || x > t.maxX || y < t.minY || y > t.maxY) {
         continue;
       }
@@ -1231,87 +1261,112 @@ export class SbspFloorSampler {
     let bestTri: FloorTri | null = null;
     let bestNormal: { nx: number; ny: number; nz: number } | null = null;
 
-    for (let i = 0; i < this.triangles.length; i++) {
-      const t = this.triangles[i];
-      if (t.nz < minWalkableNormalZ) {
-        continue;
-      }
-      if (
-        x + radius < t.minX ||
-        x - radius > t.maxX ||
-        y + radius < t.minY ||
-        y - radius > t.maxY
-      ) {
-        continue;
-      }
+    const stamp = ++this.floorQueryStamp;
+    if (stamp >= 0x7fffffff) {
+      this.floorSeenStamps.fill(0);
+      this.floorQueryStamp = 1;
+    }
 
-      const n = computeUpwardUnitNormal(t);
-      if (n.nz < 1e-4) {
-        continue;
-      }
+    const minCx = Math.floor((x - radius) / WALL_GRID_CELL_SIZE);
+    const maxCx = Math.floor((x + radius) / WALL_GRID_CELL_SIZE);
+    const minCy = Math.floor((y - radius) / WALL_GRID_CELL_SIZE);
+    const maxCy = Math.floor((y + radius) / WALL_GRID_CELL_SIZE);
 
-      const triMinZ = Math.min(t.az, t.bz, t.cz);
-      const triMaxZ = Math.max(t.az, t.bz, t.cz);
-      if (triMaxZ < minZ || triMinZ > maxZ) {
-        continue;
-      }
-
-      const tri3: Tri3Like = {
-        minX: t.minX,
-        maxX: t.maxX,
-        minY: t.minY,
-        maxY: t.maxY,
-        minZ: triMinZ,
-        maxZ: triMaxZ,
-        nx: n.nx,
-        ny: n.ny,
-        nz: n.nz,
-        ax: t.ax,
-        ay: t.ay,
-        az: t.az,
-        bx: t.bx,
-        by: t.by,
-        bz: t.bz,
-        cx: t.cx,
-        cy: t.cy,
-        cz: t.cz,
-      };
-      const cp = closestPointOnTriangle3D(x, y, sphereCenterZ, tri3);
-      if (cp.qz < minZ || cp.qz > maxZ) {
-        continue;
-      }
-
-      const dx = x - cp.qx;
-      const dy = y - cp.qy;
-      const horizDistSq = dx * dx + dy * dy;
-      if (horizDistSq >= radiusSq) {
-        continue;
-      }
-
-      let contactZ: number;
-      let contactNx: number;
-      let contactNy: number;
-      let contactNz: number;
-      if (horizDistSq < 1e-12) {
-        contactZ = cp.qz;
-        contactNx = n.nx;
-        contactNy = n.ny;
-        contactNz = n.nz;
-      } else {
-        const verticalGap = Math.sqrt(radiusSq - horizDistSq);
-        contactNz = verticalGap / radius;
-        if (contactNz < minWalkableNormalZ) {
+    for (let cx = minCx; cx <= maxCx; cx++) {
+      for (let cy = minCy; cy <= maxCy; cy++) {
+        const bucket = this.floorGrid.get(packCellKey(cx, cy));
+        if (!bucket) {
           continue;
         }
-        contactNx = dx / radius;
-        contactNy = dy / radius;
-        contactZ = cp.qz + verticalGap - radius;
-      }
+        for (let b = 0; b < bucket.length; b++) {
+          const idx = bucket[b];
+          if (this.floorSeenStamps[idx] === this.floorQueryStamp) {
+            continue;
+          }
+          this.floorSeenStamps[idx] = this.floorQueryStamp;
 
-      if (contactZ > bestZ) {
-        bestZ = contactZ;
-        bestTri = t;
-        bestNormal = { nx: contactNx, ny: contactNy, nz: contactNz };
+          const t = this.triangles[idx];
+          if (t.nz < minWalkableNormalZ) {
+            continue;
+          }
+          if (
+            x + radius < t.minX ||
+            x - radius > t.maxX ||
+            y + radius < t.minY ||
+            y - radius > t.maxY
+          ) {
+            continue;
+          }
+
+          const n = computeUpwardUnitNormal(t);
+          if (n.nz < 1e-4) {
+            continue;
+          }
+
+          const triMinZ = Math.min(t.az, t.bz, t.cz);
+          const triMaxZ = Math.max(t.az, t.bz, t.cz);
+          if (triMaxZ < minZ || triMinZ > maxZ) {
+            continue;
+          }
+
+          const tri3: Tri3Like = {
+            minX: t.minX,
+            maxX: t.maxX,
+            minY: t.minY,
+            maxY: t.maxY,
+            minZ: triMinZ,
+            maxZ: triMaxZ,
+            nx: n.nx,
+            ny: n.ny,
+            nz: n.nz,
+            ax: t.ax,
+            ay: t.ay,
+            az: t.az,
+            bx: t.bx,
+            by: t.by,
+            bz: t.bz,
+            cx: t.cx,
+            cy: t.cy,
+            cz: t.cz,
+          };
+          const cp = closestPointOnTriangle3D(x, y, sphereCenterZ, tri3);
+          if (cp.qz < minZ || cp.qz > maxZ) {
+            continue;
+          }
+
+          const dx = x - cp.qx;
+          const dy = y - cp.qy;
+          const horizDistSq = dx * dx + dy * dy;
+          if (horizDistSq >= radiusSq) {
+            continue;
+          }
+
+          let contactZ: number;
+          let contactNx: number;
+          let contactNy: number;
+          let contactNz: number;
+          if (horizDistSq < 1e-12) {
+            contactZ = cp.qz;
+            contactNx = n.nx;
+            contactNy = n.ny;
+            contactNz = n.nz;
+          } else {
+            const verticalGap = Math.sqrt(radiusSq - horizDistSq);
+            contactNz = verticalGap / radius;
+            if (contactNz < minWalkableNormalZ) {
+              continue;
+            }
+            contactNx = dx / radius;
+            contactNy = dy / radius;
+            contactZ = cp.qz + verticalGap - radius;
+          }
+
+          if (contactZ > bestZ) {
+            bestZ = contactZ;
+            bestTri = t;
+            bestNormal = { nx: contactNx, ny: contactNy, nz: contactNz };
+          }
+        }
       }
     }
 
@@ -1730,8 +1785,9 @@ export class SbspFloorSampler {
    * Represents the biped strictly as the 3D capsule segment
    * `A = (x, y, z + r)` to `B = (x, y, z + pillHeight - r)` with radius `r`
    * (lower sphere at `z + 0.2`, upper sphere at `z + 0.5` standing / `z + 0.3`
-   * crouched) and tests BOTH `ceilingGrid` (`nz < 0`) and `wallGrid` (`nz >= 0`,
-   * `nz < cos 45 deg`) in the same deepest-penetration iteration loop.
+   * crouched) and tests `ceilingGrid` (`nz < 0`), `wallGrid` (`nz >= 0`,
+   * `nz < cos 45 deg`), and walkable `floorGrid` (`nz >= cos 45 deg`) in the
+   * same deepest-penetration iteration loop.
    *
    * Uses the true 3D triangle face normal for interior hits and front-to-back
    * plane crossings, and `normalize(segPt - triPt)` for edge/vertex hits.
@@ -1744,6 +1800,7 @@ export class SbspFloorSampler {
     radius = DEFAULT_BIPED_RADIUS,
     pillHeight = DEFAULT_STANDING_HEIGHT,
     stepUpHeight = DEFAULT_STEP_UP_HEIGHT,
+    includeWalkableFloors = stepUpHeight <= 0,
   ): PillCollisionResult {
     let curX = prevPos.x + sweepDisp.x;
     let curY = prevPos.y + sweepDisp.y;
@@ -1752,7 +1809,9 @@ export class SbspFloorSampler {
     const hits: PillHit[] = [];
 
     if (
-      (this.wallTriangles.length === 0 && this.ceilingTriangles.length === 0) ||
+      (this.wallTriangles.length === 0 &&
+        this.ceilingTriangles.length === 0 &&
+        this.triangles.length === 0) ||
       radius <= 0
     ) {
       return {
@@ -1788,6 +1847,11 @@ export class SbspFloorSampler {
       if (cStamp >= 0x7fffffff) {
         this.ceilSeenStamps.fill(0);
         this.ceilQueryStamp = 1;
+      }
+      const fStamp = ++this.floorQueryStamp;
+      if (fStamp >= 0x7fffffff) {
+        this.floorSeenStamps.fill(0);
+        this.floorQueryStamp = 1;
       }
 
       const z0 = curZ + footOffset;
@@ -1913,6 +1977,69 @@ export class SbspFloorSampler {
                 continue;
               }
               testCapsuleTri(t, false);
+            }
+          }
+        }
+      }
+
+      // 3. Query walkable floor triangles (nz >= cos 45 deg) using the exact same
+      //    3D capsule segment test when airborne and not already clamped by the 1D
+      //    floor ray, so descending edges/ledges/stairs where the 1D floor ray
+      //    misses still resolve cleanly onto the walkable surface.
+      if (includeWalkableFloors && this.triangles.length > 0) {
+        for (let cx = minCx; cx <= maxCx; cx++) {
+          for (let cy = minCy; cy <= maxCy; cy++) {
+            const bucket = this.floorGrid.get(packCellKey(cx, cy));
+            if (!bucket) {
+              continue;
+            }
+            for (let b = 0; b < bucket.length; b++) {
+              const idx = bucket[b];
+              if (this.floorSeenStamps[idx] === this.floorQueryStamp) {
+                continue;
+              }
+              this.floorSeenStamps[idx] = this.floorQueryStamp;
+
+              const t = this.triangles[idx];
+              if (t.nz < DEFAULT_MAX_WALKABLE_NORMAL_Z) {
+                continue;
+              }
+              if (
+                curX + radius < t.minX ||
+                curX - radius > t.maxX ||
+                curY + radius < t.minY ||
+                curY - radius > t.maxY
+              ) {
+                continue;
+              }
+              const triMinZ = Math.min(t.az, t.bz, t.cz) - 1e-4;
+              const triMaxZ = Math.max(t.az, t.bz, t.cz) + 1e-4;
+              if (z1 + radius < triMinZ || z0 - radius > triMaxZ) {
+                continue;
+              }
+              const n = computeUpwardUnitNormal(t);
+              const tri3: Tri3Like & { source?: string } = {
+                minX: t.minX,
+                maxX: t.maxX,
+                minY: t.minY,
+                maxY: t.maxY,
+                minZ: triMinZ,
+                maxZ: triMaxZ,
+                nx: n.nx,
+                ny: n.ny,
+                nz: n.nz,
+                ax: t.ax,
+                ay: t.ay,
+                az: t.az,
+                bx: t.bx,
+                by: t.by,
+                bz: t.bz,
+                cx: t.cx,
+                cy: t.cy,
+                cz: t.cz,
+                source: t.source,
+              };
+              testCapsuleTri(tri3, false);
             }
           }
         }
