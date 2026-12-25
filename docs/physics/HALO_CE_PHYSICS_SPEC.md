@@ -143,10 +143,10 @@ Consumed by `haloce.exe` `FUN_00560490` and mirrored in [world.ts](../../server/
 | --- | --- | --- | --- |
 | `bipd+0x364` | `0x3fa00000` | `1.25` | Downhill max speed multiplier (`SLOPE_DOWN_SCALE`) |
 | `bipd+0x370` | `0x3f266666` | `0.65` | Uphill min speed multiplier (`SLOPE_UP_SCALE`) |
-| `bipd+0x3b4` | — | `0.07` | Jump upward velocity per tick (`JUMP_VELOCITY_PER_TICK`) |
+| `bipd+0x3b4` | `0x3d8f5c29` | `0.07` | Jump upward velocity per tick (`JUMP_VELOCITY_PER_TICK`) |
 | `bipd+0x424` | `0x3f333333` | `0.7` | Standing collision height (`STANDING_HEIGHT`) |
 | `bipd+0x428` | `0x3f000000` | `0.5` | Crouched collision height (`CROUCH_HEIGHT`) |
-| `bipd+0x42c` | — | `0.2` | Collision cylinder/pill radius (`DEFAULT_BIPED_RADIUS`) |
+| `bipd+0x42c` | `0x3e4ccccd` | `0.2` | Collision cylinder/pill radius (`DEFAULT_BIPED_RADIUS`) |
 | `bipd+0x4cc` | `0x3e2aaaab` | `1/6` (`0.16666667f`) | Crouch transition step per tick (`CROUCH_TRANSITION_PER_TICK`, 6 ticks full) |
 | `bipd+0x4d0` | `0x3f3504f3` | `0.70710677` (`cos 45°`) | Max walkable floor normal Z (`MAX_WALKABLE_NORMAL_Z`) |
 | `bipd+0x4d4` | `0xbeaf1d43` | `-0.34202012` (`-sin 20°`) | Downhill slope scaling start (`SLOPE_DOWN_START`) |
@@ -328,7 +328,7 @@ Biped collision volume: radius `r = 0.2` (`bipd+0x42c`), height `h = 0.7 * (1 - 
 ### Remaining Open Work
 
 - **Exact Analytical Swept TOI (Documented, Not Yet Implemented in `server/`):** `FUN_004ee4f0` / `FUN_004f00f0` / `0x005117b0` are now fully reversed in [02_analytical_swept_toi_and_solver.md](02_analytical_swept_toi_and_solver.md) (16 max bounces, 3 active planes, `dot(n, disp) < -0.0001f`, `0x005117b0` ledge dot `<= 0.053333335f` with `-0.033333335f` velocity nudge). `resolvePillCollision` still uses adaptive sub-stepping (`|sweepDisp| > 0.05`) rather than the closed-form analytical capsule-vs-primitive TOI solver.
-- **Empirical Step-Up Constants:** `DEFAULT_STEP_UP_HEIGHT` (`0.25`) and `DEFAULT_MAX_STEP_UP` (`0.65`) are empirical server values; exact `bipd` step-up tag offsets and stair-smoothing rules have not been confirmed from `haloce.exe`.
+- **Empirical Step-Up Constants (Verified Absent in Retail, Not Yet Removed from `server/`):** Reversed in [03_step_up_stairs_and_slope_contact.md](03_step_up_stairs_and_slope_contact.md). `haloceded.exe` has **no** explicit step-up lift, stair-riser ignore filter, separate vertical floor raycast, or `bipd` step-height tag field; stepping onto low ledges emerges purely from the `r = 0.2` lower hemisphere hitting the top edge in `FUN_004edf00` and sliding upward in `FUN_004f00f0`. `DEFAULT_STEP_UP_HEIGHT` (`0.25`) and `DEFAULT_MAX_STEP_UP` (`0.65`) remain in `server/` as empirical approximations pending removal alongside analytical swept TOI.
 - **Landing Recovery & Fall-Damage Thresholds:** Verify whether `haloceded.exe` applies any horizontal landing friction/slowdown or hard-landing velocity thresholds (`bipd` fall-damage / stun behavior) on high drops.
 - **Surface Material Friction / Slippery Surfaces:** Verify whether `sbsp` / `matg` surface material types (e.g., ice on Sidewinder, steep non-walkable slopes) modify ground acceleration, friction, or slide behavior.
 - **Ladders & Climbing Volumes:** Biped ladder-attach, climb speed, and detach physics (e.g., Blood Gulch base ladders, Boarding Action) are not yet reversed or implemented.
