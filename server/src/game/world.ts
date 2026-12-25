@@ -558,14 +558,15 @@ export class WorldState {
           sample = supportSample;
           supportedOnLedgeEdge = true;
           p.position.z = Math.fround(supportSample.z);
-          p.groundNx = Math.fround(supportSample.nx);
-          p.groundNy = Math.fround(supportSample.ny);
-          p.groundNz = Math.fround(supportSample.nz);
+          // Do NOT overwrite p.groundNx/Ny/Nz with the rolled sphere-vs-edge
+          // normal here: feeding it back into slope-tangent velocity projection
+          // and the DAT_0056b088 stick bias compounds on flat 90-degree roof
+          // edges into a phantom downward dive (~-0.04) and horizontal slowdown.
         }
       }
       if (sample) {
         p.floorZ = sample.z;
-        if (sample.walkable && !walkablePillHit) {
+        if (sample.walkable && !walkablePillHit && !supportedOnLedgeEdge) {
           p.groundNx = sample.nx;
           p.groundNy = sample.ny;
           p.groundNz = sample.nz;

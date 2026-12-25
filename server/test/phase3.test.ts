@@ -2362,7 +2362,10 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
             Math.abs(lp.position.z - Math.fround(2.0 + gap - r)) < 1e-4,
             `tick ${t}: z=${lp.position.z} expected ~${2.0 + gap - r}`,
           );
-          assert.ok(lp.groundNz < 1.0 && lp.groundNz >= Math.fround(0.70710677));
+          assert.ok(
+            lp.groundNz >= Math.fround(0.70710677),
+            `tick ${t}: expected grounded normal nz >= cos 45 deg, got ${lp.groundNz}`,
+          );
         }
       } else {
         detachTick = t;
@@ -2707,6 +2710,53 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     assert.ok(
       p.position.z < startZ,
       `expected player to descend downhill from z=${startZ}, got z=${p.position.z}`,
+    );
+  });
+
+  it("detaches cleanly when walking off Blood Gulch base roof at (100.142, -157.639, 1.703) without phantom dive or slowdown", (t) => {
+    const mapPath = "F:\\haloce\\game\\maps\\bloodgulch.map";
+    if (!fs.existsSync(mapPath)) {
+      t.skip(`map file not found: ${mapPath}`);
+      return;
+    }
+
+    const sampler = SbspFloorSampler.fromMapFile(mapPath);
+    const world = new WorldState(sampler);
+    const p = world.spawnPlayer(0, "Chief", 0);
+
+    p.position = { x: Math.fround(100.142), y: Math.fround(-157.639), z: Math.fround(1.703) };
+    p.prevPosition = { ...p.position };
+    p.floorZ = 1.703;
+    p.groundNx = 0;
+    p.groundNy = 0;
+    p.groundNz = 1;
+    p.vx = WALK_SPEED_PER_TICK;
+    p.vy = 0;
+    p.vz = 0;
+    p.airborne = false;
+    p.yaw = 0; // +X
+    p.digitalThrottle = { forward: true, back: false, left: false, right: false };
+
+    let firstAirTick = -1;
+    let firstAirVx = 0;
+    let firstAirVz = 0;
+    for (let tick = 1; tick <= 10; tick++) {
+      world.tick();
+      if (p.airborne && firstAirTick === -1) {
+        firstAirTick = tick;
+        firstAirVx = p.vx;
+        firstAirVz = p.vz;
+      }
+    }
+
+    assert.ok(firstAirTick > 0, "expected player to detach off the roof edge within 10 ticks");
+    assert.ok(
+      Math.abs(firstAirVx - WALK_SPEED_PER_TICK) < 0.002,
+      `expected first airborne tick vx near ${WALK_SPEED_PER_TICK}, got ${firstAirVx}`,
+    );
+    assert.ok(
+      firstAirVz <= -0.007 && firstAirVz >= -0.015,
+      `expected first airborne tick vz in [-0.015, -0.007], got ${firstAirVz}`,
     );
   });
 });
