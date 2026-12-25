@@ -5,10 +5,7 @@
 
 import { CONTROL_FLAG_CROUCH, CONTROL_FLAG_JUMP, type DigitalThrottle, type Vec3 } from "../net/codecs.js";
 import {
-  clipVelocityAgainstPlanes,
   DEFAULT_BIPED_RADIUS,
-  DEFAULT_STEP_UP_HEIGHT,
-  type CeilingNormal,
   type FloorSample,
   type PillHit,
   type SbspFloorSampler,
@@ -438,156 +435,84 @@ export class WorldState {
     };
 
     let lastHits: PillHit[] = [];
-    let pillNormals: CeilingNormal[] = [];
     let lastFloorSample: FloorSample | null = null;
-    let supportedOnLedgeEdge = false;
-    let clampedToWalkableFloor = false;
-    let walkablePillHit: PillHit | null = null;
-    let pillHit = false;
-    let liftedOffFloor = false;
-    let pillNextZ = prevPos.z;
 
     if (this.floorSampler) {
-      // Before running the 3D capsule sweep, clamp descending airborne sweeps against
-      // any walkable floor crossed directly beneath the biped during this tick so the
-      // pill lands on top instead of sinking inside a rock/boulder and getting shoved
-      // sideways by its side walls. When the 1D ray misses (e.g. a rock edge),
-      // resolvePillCollision tests walkable floorTris in 3D via floorGrid.
-      if (p.airborne && sweepDisp.z < 0) {
-        const destX = Math.fround(prevPos.x + sweepDisp.x);
-        const destY = Math.fround(prevPos.y + sweepDisp.y);
-        const preFloor =
-          this.floorSampler.sampleFloor(
-            destX,
-            destY,
-            prevPos.z,
-            undefined,
-            MAX_WALKABLE_NORMAL_Z,
-          ) ??
-          this.floorSampler.sampleFloor(
-            prevPos.x,
-            prevPos.y,
-            prevPos.z,
-            undefined,
-            MAX_WALKABLE_NORMAL_Z,
-          );
-        if (
-          preFloor &&
-          preFloor.walkable &&
-          preFloor.nz >= MAX_WALKABLE_NORMAL_Z &&
-          prevPos.z >= preFloor.z - 1e-4 &&
-          prevPos.z + sweepDisp.z < preFloor.z
-        ) {
-          sweepDisp.z = Math.fround(preFloor.z - prevPos.z);
-          clampedToWalkableFloor = true;
-        }
-      }
-
-      const pillRes = this.floorSampler.resolvePillCollision(
+      const pillRes = this.floorSampler.resolvePillCollisionSwept(
         prevPos,
         sweepDisp,
         DEFAULT_BIPED_RADIUS,
         pillHeight,
-        onGroundBefore ? DEFAULT_STEP_UP_HEIGHT : 0,
-        !clampedToWalkableFloor,
       );
       lastHits = pillRes.hits;
-      pillNormals = pillRes.normals;
-      pillHit = pillRes.hit;
-      for (const hit of lastHits) {
-        if (hit.nz >= MAX_WALKABLE_NORMAL_Z) {
-          if (!walkablePillHit || hit.nz > walkablePillHit.nz) {
-            walkablePillHit = hit;
-          }
-        }
-      }
+
       const nextX = Math.fround(pillRes.x);
       const nextY = Math.fround(pillRes.y);
       const nextZ = Math.fround(pillRes.z);
-      pillNextZ = nextZ;
-
-      if (pillRes.hit) {
-        const cvx = Math.fround(pillRes.outVx);
-        const cvy = Math.fround(pillRes.outVy);
-        const cvz = Math.fround(Math.fround(pillRes.outVz) - local614);
-        p.vx = Math.abs(cvx) < 1e-7 ? 0 : cvx;
-        p.vy = Math.abs(cvy) < 1e-7 ? 0 : cvy;
-        p.vz = Math.abs(cvz) < 1e-7 ? 0 : cvz;
-      } else {
-        p.vx = Math.fround(sweepDisp.x);
-        p.vy = Math.fround(sweepDisp.y);
-        p.vz = Math.fround(sweepDisp.z - local614);
-      }
-
       p.position.x = nextX;
       p.position.y = nextY;
-      if (p.airborne || walkablePillHit) {
-        p.position.z = nextZ;
+      p.position.z = nextZ;
+
+      const cvx = Math.fround(pillRes.outVx);
+      const cvy = Math.fround(pillRes.outVy);
+      const cvz = Math.fround(Math.fround(pillRes.outVz) - local614);
+      p.vx = Math.abs(cvx) < 1e-7 ? 0 : cvx;
+      p.vy = Math.abs(cvy) < 1e-7 ? 0 : cvy;
+      p.vz = Math.abs(cvz) < 1e-7 ? 0 : cvz;
+
+      // Grounded contact selection matching haloceded.exe FUN_00510ff0 (0x00511e65..0x005120a8):
+      // Prefer walkable contacts (hit.nz >= MAX_WALKABLE_NORMAL_Z) with dot(moveDir2D, n2D) <= 0.5
+      // and largest -(dot(vel, n)); fallback to highest nz when moveDir2D is zero.
+      const moveLen2D = Math.hypot(horizVx, horizVy);
+      const hasMoveDir2D = moveLen2D >= 0.0001;
+      const moveDirX = hasMoveDir2D ? horizVx / moveLen2D : 0;
+      const moveDirY = hasMoveDir2D ? horizVy / moveLen2D : 0;
+
+      let bestWalkable: PillHit | null = null;
+      let bestScore = -Infinity;
+      for (const hit of lastHits) {
+        if (hit.nz < MAX_WALKABLE_NORMAL_Z) {
+          continue;
+        }
+        if (hasMoveDir2D) {
+          const nLen2D = Math.hypot(hit.nx, hit.ny);
+          const dot2D =
+            nLen2D >= 0.0001 ? (moveDirX * hit.nx + moveDirY * hit.ny) / nLen2D : 0;
+          if (dot2D > 0.5) {
+            continue;
+          }
+          const score = -(p.vx * hit.nx + p.vy * hit.ny + p.vz * hit.nz);
+          if (!bestWalkable || score > bestScore) {
+            bestWalkable = hit;
+            bestScore = score;
+          }
+        } else if (!bestWalkable || hit.nz > bestWalkable.nz) {
+          bestWalkable = hit;
+        }
       }
 
-      let sample = this.floorSampler.sampleFloor(
-        nextX,
-        nextY,
-        prevPos.z,
-        undefined,
-        MAX_WALKABLE_NORMAL_Z,
-      );
-      // Do not snap z up onto a non-walkable triangle (nz < cos 45 deg);
-      // resolvePillCollision + grounded crease clipping handle tangential sliding.
-      if (sample && !sample.walkable && sample.z > prevPos.z + 0.05) {
-        sample = null;
+      if (bestWalkable) {
+        p.airborne = false;
+        p.groundNx = Math.fround(bestWalkable.nx);
+        p.groundNy = Math.fround(bestWalkable.ny);
+        p.groundNz = Math.fround(bestWalkable.nz);
+        p.floorZ = nextZ;
+      } else {
+        p.airborne = true;
+        p.groundNx = 0;
+        p.groundNy = 0;
+        p.groundNz = 1;
+        p.floorZ = -Infinity;
       }
-      // When grounded and the center drops away (walking off a ledge), query the
-      // lower hemisphere (center = (nextX, nextY, prevPos.z + r), r = 0.2) against
-      // nearby walkable floor triangles (FUN_00510ff0 + FUN_004ed420). This dips z
-      // smoothly over the edge and tilts the ground normal until n.z < cos 45 deg
-      // (horizDist > r * sin 45 deg ~= 0.1414), at which point supportSample is null
-      // and the biped detaches to airborne = true.
-      if (
-        onGroundBefore &&
-        (!sample ||
-          (!walkablePillHit && prevPos.z - sample.z > 0.05) ||
-          prevPos.z - sample.z > Math.max(0.15, Math.abs(p.vz) + 0.05))
-      ) {
-        const supportSample = this.floorSampler.sampleWalkableFloorSupport(
+
+      if (process.env.DEBUG_COLLISION === "1") {
+        lastFloorSample = this.floorSampler.sampleFloor(
           nextX,
           nextY,
           prevPos.z,
-          DEFAULT_BIPED_RADIUS,
           undefined,
           MAX_WALKABLE_NORMAL_Z,
         );
-        if (supportSample) {
-          sample = supportSample;
-          supportedOnLedgeEdge = true;
-          p.position.z = Math.fround(supportSample.z);
-          // Do NOT overwrite p.groundNx/Ny/Nz with the rolled sphere-vs-edge
-          // normal here: feeding it back into slope-tangent velocity projection
-          // and the DAT_0056b088 stick bias compounds on flat 90-degree roof
-          // edges into a phantom downward dive (~-0.04) and horizontal slowdown.
-        }
-      }
-      if (sample) {
-        p.floorZ = sample.z;
-        if (sample.walkable && !walkablePillHit && !supportedOnLedgeEdge) {
-          p.groundNx = sample.nx;
-          p.groundNy = sample.ny;
-          p.groundNz = sample.nz;
-        }
-      } else {
-        // No floor directly beneath center and no walkable lower-hemisphere edge support.
-        // Clear floorZ so the biped detaches cleanly and never re-lands in mid-air over a gap.
-        p.floorZ = -Infinity;
-      }
-      lastFloorSample = sample;
-      if (
-        onGroundBefore &&
-        lastHits.length === 0 &&
-        !supportedOnLedgeEdge &&
-        nextZ > p.floorZ + 1e-4
-      ) {
-        p.position.z = nextZ;
-        liftedOffFloor = true;
       }
     } else {
       // No floorSampler (infinite flat plane test mode): do not carry the
@@ -598,114 +523,15 @@ export class WorldState {
         p.position.z = Math.fround(prevPos.z + Math.fround(p.vz + local614));
       }
       p.vz = Math.fround(p.vz);
-    }
 
-    // Floor clamping / ledge step-off (FUN_00510ff0).
-    // When grounded on a walkable slope or resting on a walkable lower-hemisphere
-    // edge contact (n.z >= cos 45 deg), keep the player stuck instead of popping
-    // into the airborne branch early.
-    const dropBelowPrevZ = prevPos.z - p.floorZ;
-    const slopeStepDown =
-      p.groundNz > 0.0001
-        ? Math.max(0, -(p.vx * p.groundNx + p.vy * p.groundNy) / p.groundNz)
-        : 0;
-    const staysGroundedOnSlope =
-      walkablePillHit !== null ||
-      supportedOnLedgeEdge ||
-      (onGroundBefore &&
-        p.groundNz >= MAX_WALKABLE_NORMAL_Z &&
-        dropBelowPrevZ <= Math.max(0.02, Math.abs(p.vz) + 0.01, slopeStepDown + 0.01));
-
-    if (p.airborne) {
-      if (walkablePillHit) {
-        p.airborne = false;
-        p.groundNx = Math.fround(walkablePillHit.nx);
-        p.groundNy = Math.fround(walkablePillHit.ny);
-        p.groundNz = Math.fround(walkablePillHit.nz);
-        // Keep the clipped slope-tangent velocity; only remove any residual
-        // velocity directed into the walkable contact plane.
-        const vn = p.vx * p.groundNx + p.vy * p.groundNy + p.vz * p.groundNz;
-        if (vn < 0) {
-          p.vx = Math.fround(p.vx - Math.fround(vn * p.groundNx));
-          p.vy = Math.fround(p.vy - Math.fround(vn * p.groundNy));
-          p.vz = Math.fround(p.vz - Math.fround(vn * p.groundNz));
-        }
-      } else if (
-        p.position.z <= p.floorZ ||
-        (clampedToWalkableFloor && p.position.z <= Math.fround(p.floorZ) + 1e-6)
-      ) {
+      if (p.airborne && p.position.z <= p.floorZ) {
         p.position.z = Math.fround(p.floorZ);
         p.vz = 0;
         p.airborne = false;
-      }
-    } else if (walkablePillHit && !supportedOnLedgeEdge) {
-      // Grounded 3D walkable contact resolved by resolvePillCollision:
-      // keep airborne = false, update ground normal from the contact, keep the
-      // clipped tangent velocity (do NOT clobber vz = 0 on slopes), and keep
-      // the 3D capsule resting height nextZ (do NOT snap down to sampleFloor's
-      // 1D z_ray).
-      p.airborne = false;
-      p.groundNx = Math.fround(walkablePillHit.nx);
-      p.groundNy = Math.fround(walkablePillHit.ny);
-      p.groundNz = Math.fround(walkablePillHit.nz);
-    } else if (liftedOffFloor) {
-      // Grounded lift-off (haloceded.exe FUN_00510ff0 sVar12 == 0): when the
-      // sweep returns no walkable contact and the capsule lifted above floorZ
-      // (e.g. cresting a steep ramp with vz > 1/128), transition to airborne
-      // preserving post-sweep pos and vel so gravity lands it cleanly.
-      p.airborne = true;
-    } else if (dropBelowPrevZ > 0 && !staysGroundedOnSlope) {
-      // First tick walking off a ledge (haloceded.exe FUN_00510ff0 0x00511681):
-      // The 0.0078125f (1/128, DAT_0056b088) ground-stick bias along the prior
-      // ground normal was already subtracted from sweepDisp before the sweep and
-      // carried into p.vx/p.vy/p.vz when no contact was hit.
-      // Gravity (_DAT_005ad5bc) is deferred until the next tick.
-      p.airborne = true;
-      p.position.z = Math.fround(prevPos.z + p.vz);
-    } else {
-      const clampedZ = Math.fround(p.floorZ);
-      p.position.z = clampedZ;
-      if (onGroundBefore && !walkablePillHit && Number.isFinite(clampedZ) && pillNextZ > clampedZ) {
-        const dz = pillNextZ - clampedZ;
-        for (const hit of lastHits) {
-          if (hit.nz > 0 && hit.nz < MAX_WALKABLE_NORMAL_Z) {
-            const horizSq = hit.nx * hit.nx + hit.ny * hit.ny;
-            if (horizSq > 1e-6) {
-              const push = (dz * hit.nz) / horizSq;
-              p.position.x = Math.fround(p.position.x + Math.fround(hit.nx * push));
-              p.position.y = Math.fround(p.position.y + Math.fround(hit.ny * push));
-            }
-          }
-        }
+      } else if (!p.airborne) {
+        p.position.z = Math.fround(p.floorZ);
       }
     }
-
-    // Grounded 2-plane crease clip (FUN_004f00f0): when staying grounded after
-    // hitting a sloped wall/rock (nz > 0), include the inverted active ground
-    // plane normal so velocity slides along cross(n_ground, n_hit) instead of
-    // keeping phantom upward vz that starves the 3D maxAccel clamp.
-    if (onGroundBefore && !p.airborne && pillNormals.length > 0 && p.groundNz > 0.0001) {
-      const hasNonWalkableHit = pillNormals.some((n) => n.nz < MAX_WALKABLE_NORMAL_Z);
-      if (hasNonWalkableHit) {
-        const negGround: CeilingNormal = {
-          nx: -p.groundNx,
-          ny: -p.groundNy,
-          nz: -p.groundNz,
-        };
-        const groundedClip = clipVelocityAgainstPlanes(sweepDisp, [...pillNormals, negGround]);
-        p.vx = Math.fround(groundedClip.vx) || 0;
-        p.vy = Math.fround(groundedClip.vy) || 0;
-        const clippedVz = Math.fround(groundedClip.vz - local614);
-        p.vz = Math.abs(clippedVz) < 1e-7 ? 0 : clippedVz;
-        if (Number.isFinite(p.floorZ) && p.position.z > p.floorZ && Math.abs(p.groundNz - 1) < 1e-4) {
-          p.position.z = Math.fround(p.floorZ);
-        } else if (Math.abs(p.position.z) < 1e-7 && p.floorZ === 0) {
-          p.position.z = 0;
-        }
-      }
-    }
-
-    void pillHit;
 
     // Step 4: Uncrouch headroom check (outputFlags & 4 in FUN_00510ff0).
     // When crouchScale != 0 and crouch is released, verify standing-height clearance
