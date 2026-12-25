@@ -3,10 +3,14 @@
  * movement integration from `0x0d` inputs, and 30 Hz state-update packet builders.
  */
 
-import type { DigitalThrottle, Vec3 } from "../net/codecs.js";
+import { CONTROL_FLAG_CROUCH, CONTROL_FLAG_JUMP, type DigitalThrottle, type Vec3 } from "../net/codecs.js";
 import type { DecodedClientInput0d } from "./messages.js";
 
-export const WALK_SPEED_PER_TICK = 0.075; // world units per 30 Hz tick
+export const WALK_SPEED_PER_TICK = 0.075; // 2.25 world units/s at 30 Hz
+export const BACK_STRAFE_MULT = 2.0 / 2.25; // ~0.8889 (2.0 world units/s)
+export const CROUCH_SPEED_MULT = 0.5;
+export const JUMP_VELOCITY_PER_TICK = 0.175; // initial vertical impulse per 30 Hz tick
+export const GRAVITY_PER_TICK_SQ = 0.0116; // ~10.4 world units/s^2 at 30 Hz
 export const TICK_INTERVAL_MS = 33; // ~30 Hz
 
 /**
@@ -39,6 +43,9 @@ export interface PlayerWorldState {
   team: number;
   objectIndex: number;
   position: Vec3;
+  floorZ: number;
+  vz: number;
+  wasJumpPressed: boolean;
   yaw: number;
   pitch: number;
   digitalThrottle: DigitalThrottle;
@@ -85,12 +92,16 @@ export class WorldState {
     if (existing) {
       return existing;
     }
+    const spawnPos = this.getSpawnPosition(playerIndex);
     const state: PlayerWorldState = {
       playerIndex,
       name,
       team,
       objectIndex: this.allocateObjectIndex(),
-      position: this.getSpawnPosition(playerIndex),
+      position: spawnPos,
+      floorZ: spawnPos.z,
+      vz: 0,
+      wasJumpPressed: false,
       yaw: 0,
       pitch: 0,
       digitalThrottle: { forward: false, back: false, left: false, right: false },
@@ -146,7 +157,9 @@ export class WorldState {
 
   /**
    * Advances simulation by one 30 Hz tick: integrates player (x, y, z) from
-   * latest `0x0d` yaw & digital_throttle and increments rolling sequence counters.
+   * latest `0x0d` yaw, digital_throttle & control_flags, and increments
+   * rolling `localSeq` / `remoteSeq` counters (preserving `updateId` from the
+   * last received `0x0d` so `0x23` matches the client's prediction history).
    */
   tick(): void {
     for (const p of this.players.values()) {
@@ -161,13 +174,35 @@ export class WorldState {
         const dy = fwd * sinY + strafe * cosY;
         const len = Math.hypot(dx, dy);
         if (len > 0) {
-          p.position.x += (dx / len) * WALK_SPEED_PER_TICK;
-          p.position.y += (dy / len) * WALK_SPEED_PER_TICK;
+          let speed = WALK_SPEED_PER_TICK;
+          if (fwd < 0 || (fwd === 0 && strafe !== 0)) {
+            speed *= BACK_STRAFE_MULT;
+          }
+          if ((p.controlFlags & CONTROL_FLAG_CROUCH) !== 0) {
+            speed *= CROUCH_SPEED_MULT;
+          }
+          p.position.x += (dx / len) * speed;
+          p.position.y += (dy / len) * speed;
+        }
+      }
+
+      const jumpPressed = (p.controlFlags & CONTROL_FLAG_JUMP) !== 0;
+      const onGround = p.position.z <= p.floorZ && p.vz <= 0;
+      if (jumpPressed && !p.wasJumpPressed && onGround) {
+        p.vz = JUMP_VELOCITY_PER_TICK;
+      }
+      p.wasJumpPressed = jumpPressed;
+
+      if (!onGround || p.vz > 0) {
+        p.position.z += p.vz;
+        p.vz -= GRAVITY_PER_TICK_SQ;
+        if (p.position.z <= p.floorZ) {
+          p.position.z = p.floorZ;
+          p.vz = 0;
         }
       }
 
       p.localSeq = (p.localSeq + 1) & 0x1f;
-      p.updateId = (p.updateId + 1) & 0x3f;
       p.remoteSeq = (p.remoteSeq + 1) & 0x0f;
     }
   }
