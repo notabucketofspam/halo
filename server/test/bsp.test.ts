@@ -49,8 +49,10 @@ describe("Blood Gulch sbsp floor height sampler", () => {
       Math.abs(p.floorZ - 0.206) < 0.015,
       `expected floorZ to update to ~0.206, got ${p.floorZ.toFixed(4)}`,
     );
-    assert.ok(p.vz < 0, "expected negative vertical velocity on first tick off ledge");
+    assert.equal(p.airborne, true, "expected player to become airborne on first tick off ledge");
+    assert.equal(p.vz, 0, "expected vz=0 on first tick off ledge (gravity deferred one tick)");
     world.tick();
+    assert.ok(p.vz < 0, "expected negative vertical velocity on second tick off ledge");
     assert.ok(p.position.z < 1.705, "expected player to descend toward canyon floor");
   });
 

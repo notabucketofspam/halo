@@ -585,7 +585,12 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     world.tick();
     assert.ok(p.position.z > floorZ, `expected jump to raise z above ${floorZ}, got ${p.position.z}`);
 
-    // Settle back to floor (airtime ~39 ticks for v0=0.07, g=0.0035651792)
+    // Release jump and settle back to floor (airtime ~39 ticks for v0=0.07, g=0.0035651792)
+    world.applyInput(0, {
+      updateId: 3,
+      controlFlags: 0,
+      digitalThrottle: { forward: false, back: false, left: false, right: false },
+    });
     for (let i = 0; i < 45; i++) {
       world.tick();
     }
@@ -997,5 +1002,183 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     assert.equal(sp.vx, 0);
     assert.equal(sp.vy, 0);
     assert.equal(sp.vz, 0);
+  });
+
+  it("supports continuous held-jump bunny-hopping with 6-tick grounded cadence (FUN_00562150)", () => {
+    const world = new WorldState();
+    const p = world.spawnPlayer(0, "Chief", 0);
+    const floorZ = p.floorZ;
+
+    // Hold jump continuously without releasing
+    world.applyInput(0, {
+      updateId: 1,
+      yaw: 0,
+      controlFlags: CONTROL_FLAG_JUMP,
+      digitalThrottle: { forward: false, back: false, left: false, right: false },
+    });
+
+    // Tick 1: first jump takeoff (jumpTimer was initialized > 5)
+    world.tick();
+    assert.equal(p.airborne, true);
+    assert.equal(p.vz, JUMP_VELOCITY_PER_TICK);
+    assert.equal(p.position.z, floorZ);
+    assert.equal(p.jumpTimer, 0);
+
+    // Track airborne phase: jumpTimer MUST stay 0 while airborne
+    let landingTick = -1;
+    for (let t = 2; t <= 60; t++) {
+      world.tick();
+      if (p.airborne) {
+        assert.equal(p.jumpTimer, 0, `jumpTimer must stay 0 while airborne at tick ${t}`);
+      } else {
+        landingTick = t;
+        break;
+      }
+    }
+    assert.ok(landingTick > 1, "expected player to land");
+    assert.equal(p.position.z, floorZ);
+    assert.equal(p.vz, 0);
+    assert.equal(p.jumpTimer, 1, "landing tick should be grounded tick 1 (jumpTimer=1)");
+
+    // Next 4 grounded ticks (landingTick+1..+4): jumpTimer becomes 2, 3, 4, 5 -> still grounded
+    for (let i = 2; i <= 5; i++) {
+      world.tick();
+      assert.equal(p.airborne, false, `must stay grounded on jumpTimer=${i}`);
+      assert.equal(p.jumpTimer, i);
+      assert.equal(p.vz, 0);
+    }
+
+    // 6th grounded tick (landingTick+5): jumpTimer hits 6 (> 5) -> repeat jump fires while held!
+    world.tick();
+    assert.equal(p.airborne, true, "repeat jump should fire on 6th grounded tick while jump is held");
+    assert.equal(p.vz, JUMP_VELOCITY_PER_TICK);
+    assert.equal(p.position.z, floorZ);
+    assert.equal(p.jumpTimer, 0);
+  });
+
+  it("handles diagonal W+A movement on sloped terrain (FUN_00560490 + FUN_00562490)", () => {
+    const deg30 = Math.PI / 6;
+    const slope = Math.tan(deg30);
+    const cos30 = Math.cos(deg30);
+    const sin30 = Math.sin(deg30);
+    const invSqrt2 = Math.SQRT1_2;
+
+    const makeRampSampler = (riseSign: 1 | -1) =>
+      new SbspFloorSampler([
+        {
+          minX: -10, maxX: 10, minY: -10, maxY: 10, nx: -riseSign * sin30, ny: 0, nz: cos30,
+          ax: -10, ay: -10, az: -riseSign * 10 * slope,
+          bx: 10, by: -10, bz: riseSign * 10 * slope,
+          cx: 10, cy: 10, cz: riseSign * 10 * slope,
+        },
+        {
+          minX: -10, maxX: 10, minY: -10, maxY: 10, nx: -riseSign * sin30, ny: 0, nz: cos30,
+          ax: -10, ay: -10, az: -riseSign * 10 * slope,
+          bx: 10, by: 10, bz: riseSign * 10 * slope,
+          cx: -10, cy: 10, cz: -riseSign * 10 * slope,
+        },
+      ]);
+
+    const localFwd = (RUN_FORWARD_SPEED / 30) * invSqrt2;
+    const localStrafe = (RUN_SIDEWAYS_SPEED / 30) * invSqrt2;
+    const desiredSpeed = Math.hypot(localFwd, localStrafe);
+
+    for (const riseSign of [1, -1] as const) {
+      const sampler = makeRampSampler(riseSign);
+      const world = new WorldState(sampler);
+      const p = world.spawnPlayer(0, "Chief", 0);
+      p.position = { x: 0, y: 0, z: 0 };
+      p.floorZ = 0;
+      p.groundNx = -riseSign * sin30;
+      p.groundNy = 0;
+      p.groundNz = cos30;
+      p.yaw = 0;
+      p.digitalThrottle = { forward: true, back: false, left: true, right: false };
+
+      for (let i = 0; i < 30; i++) {
+        world.tick();
+        assert.equal(p.airborne, false, `riseSign=${riseSign} tick=${i}: must stay grounded on slope`);
+      }
+
+      const rawDirZ = -(localFwd * (-riseSign * sin30)) / cos30;
+      const dirLen = Math.hypot(localFwd, localStrafe, rawDirZ);
+      const dirX = localFwd / dirLen;
+      const dirY = localStrafe / dirLen;
+      const dirZ = rawDirZ / dirLen;
+      const expectedSpeed = desiredSpeed * computeSlopeSpeedScale(dirZ);
+
+      assert.ok(Math.abs(p.vx - dirX * expectedSpeed) < 1e-5, `riseSign=${riseSign} vx=${p.vx}`);
+      assert.ok(Math.abs(p.vy - dirY * expectedSpeed) < 1e-5, `riseSign=${riseSign} vy=${p.vy}`);
+      assert.ok(Math.abs(p.vz - dirZ * expectedSpeed) < 1e-5, `riseSign=${riseSign} vz=${p.vz}`);
+      assert.ok(
+        Math.abs(p.position.z - p.position.x * riseSign * slope) < 1e-5,
+        `riseSign=${riseSign} z=${p.position.z} expected=${p.position.x * riseSign * slope}`,
+      );
+    }
+  });
+
+  it("supports biped radius at ledge edge and defers gravity by one tick when walking off (FUN_00562490)", () => {
+    // Elevated flat ledge at z=2.0 spanning x in [-5, 0], y in [-5, 5],
+    // over a lower floor at z=0.0 spanning x in [-5, 10], y in [-5, 5].
+    const ledgeSampler = new SbspFloorSampler([
+      {
+        minX: -5, maxX: 0, minY: -5, maxY: 5, nx: 0, ny: 0, nz: 1,
+        ax: -5, ay: -5, az: 2, bx: 0, by: -5, bz: 2, cx: 0, cy: 5, cz: 2,
+      },
+      {
+        minX: -5, maxX: 0, minY: -5, maxY: 5, nx: 0, ny: 0, nz: 1,
+        ax: -5, ay: -5, az: 2, bx: 0, by: 5, bz: 2, cx: -5, cy: 5, cz: 2,
+      },
+      {
+        minX: -5, maxX: 10, minY: -5, maxY: 5, nx: 0, ny: 0, nz: 1,
+        ax: -5, ay: -5, az: 0, bx: 10, by: -5, bz: 0, cx: 10, cy: 5, cz: 0,
+      },
+      {
+        minX: -5, maxX: 10, minY: -5, maxY: 5, nx: 0, ny: 0, nz: 1,
+        ax: -5, ay: -5, az: 0, bx: 10, by: 5, bz: 0, cx: -5, cy: 5, cz: 0,
+      },
+    ]);
+
+    const world = new WorldState(ledgeSampler);
+    const p = world.spawnPlayer(0, "Chief", 0);
+    p.position = { x: -0.5, y: 0, z: 2 };
+    p.floorZ = 2;
+    p.groundNx = 0;
+    p.groundNy = 0;
+    p.groundNz = 1;
+    p.yaw = 0;
+    p.digitalThrottle = { forward: true, back: false, left: false, right: false };
+
+    let supportedPastEdge = false;
+    let dropTick = -1;
+    let dropVx = 0;
+    for (let t = 1; t <= 30; t++) {
+      world.tick();
+      if (!p.airborne && p.position.x > 0) {
+        supportedPastEdge = true;
+        assert.equal(p.position.z, 2, "must remain at ledge height while footprint overlaps ledge");
+      }
+      if (p.airborne && dropTick === -1) {
+        dropTick = t;
+        dropVx = p.vx;
+        // First tick clearing the ledge (FUN_00562490 LAB_00563504):
+        // horizontal velocity preserved, vz zeroed, gravity NOT yet applied.
+        assert.ok(p.position.x > 0.2, `expected to clear radius 0.2 before dropping, got x=${p.position.x}`);
+        assert.ok(dropVx > 0, `expected horizontal velocity preserved, got vx=${dropVx}`);
+        assert.equal(p.vz, 0);
+        assert.equal(p.position.z, 2);
+        break;
+      }
+    }
+
+    assert.equal(supportedPastEdge, true, "player should stay supported past x=0 due to biped radius 0.2");
+    assert.ok(dropTick > 0, "expected player to eventually walk off ledge");
+
+    // Next tick (dropTick + 1): gravity is applied for the first time
+    world.tick();
+    assert.equal(p.airborne, true);
+    assert.equal(p.vz, -GRAVITY_PER_TICK_SQ);
+    assert.equal(p.position.z, 2 - GRAVITY_PER_TICK_SQ);
+    assert.equal(p.vx, dropVx);
   });
 });

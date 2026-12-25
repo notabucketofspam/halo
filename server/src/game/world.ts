@@ -4,7 +4,7 @@
  */
 
 import { CONTROL_FLAG_CROUCH, CONTROL_FLAG_JUMP, type DigitalThrottle, type Vec3 } from "../net/codecs.js";
-import type { SbspFloorSampler } from "./bsp.js";
+import { DEFAULT_BIPED_RADIUS, type SbspFloorSampler } from "./bsp.js";
 import type { DecodedClientInput0d } from "./messages.js";
 
 // Exact `matg` player_information (`globals\globals`, reflexive +0x170 -> +0x174)
@@ -367,7 +367,7 @@ export class WorldState {
     const nextY = p.position.y + p.vy;
 
     if (this.floorSampler) {
-      const sample = this.floorSampler.sampleFloor(
+      let sample = this.floorSampler.sampleFloor(
         nextX,
         nextY,
         p.position.z,
@@ -397,6 +397,19 @@ export class WorldState {
       } else {
         p.position.x = nextX;
         p.position.y = nextY;
+        // When grounded and the center drops away (walking off a ledge), keep the player
+        // supported while any point of the cyborg_mp collision cylinder (bipd+0x42c = 0.2)
+        // still overlaps a walkable surface at the ledge height.
+        if (onGroundBefore && (!sample || p.position.z - sample.z > 0.05)) {
+          const footSample = this.floorSampler.sampleFloorFootprint(nextX, nextY, p.position.z, {
+            radius: DEFAULT_BIPED_RADIUS,
+            epsilon: 0,
+            minWalkableNormalZ: MAX_WALKABLE_NORMAL_Z,
+          });
+          if (footSample && footSample.walkable && footSample.z >= p.position.z - 0.05) {
+            sample = footSample;
+          }
+        }
         if (sample) {
           p.floorZ = sample.z;
           if (sample.walkable) {
@@ -415,13 +428,16 @@ export class WorldState {
     // When grounded on a walkable slope, moving downhill lowers floorZ each tick;
     // keep the player stuck to the ramp instead of popping into the airborne branch.
     const dropBelowPrevZ = p.position.z - p.floorZ;
+    const slopeStepDown =
+      p.groundNz > 0.0001
+        ? Math.max(0, -(p.vx * p.groundNx + p.vy * p.groundNy) / p.groundNz)
+        : 0;
     const staysGroundedOnSlope =
       onGroundBefore &&
       p.groundNz >= MAX_WALKABLE_NORMAL_Z &&
-      dropBelowPrevZ <= Math.max(0.02, Math.abs(p.vz) + 0.01);
+      dropBelowPrevZ <= Math.max(0.02, Math.abs(p.vz) + 0.01, slopeStepDown + 0.01);
 
-    if (p.airborne || (dropBelowPrevZ > 0 && !staysGroundedOnSlope)) {
-      p.airborne = true;
+    if (p.airborne) {
       // Airborne branch of FUN_00562490: subtract gravity from vz, then integrate z.
       p.vz -= GRAVITY_PER_TICK_SQ;
       p.position.z += p.vz;
@@ -434,21 +450,33 @@ export class WorldState {
         p.vz = 0;
         p.airborne = false;
       }
+    } else if (dropBelowPrevZ > 0 && !staysGroundedOnSlope) {
+      // First tick walking off a ledge (FUN_00562490 LAB_00563504): preserve horizontal
+      // velocity, mark airborne, zero vz, and defer gravity until the NEXT tick.
+      p.airborne = true;
+      p.vz = 0;
     } else {
       p.position.z = p.floorZ;
     }
 
     // Jump initiation runs AFTER integration (FUN_00560490 -> FUN_00562150 -> FUN_005621b0).
-    p.jumpTimer += 1;
+    // FUN_00562150 only increments jumpTimer (obj+0x504, capped at 0x7f) while grounded,
+    // and allows jumping whenever the jump button is held (no rising-edge requirement)
+    // once jumpTimer > 5.
     const jumpPressed = (p.controlFlags & CONTROL_FLAG_JUMP) !== 0;
-    if (!p.airborne && jumpPressed && !p.wasJumpPressed && p.jumpTimer > JUMP_COOLDOWN_TICKS) {
-      // FUN_005621b0: set upward velocity to cyborg_mp bipd+0x3b4 (0.07 u/tick) and mark
-      // airborne WITHOUT modifying z or subtracting gravity on takeoff tick T.
-      if (p.vz < JUMP_VELOCITY_PER_TICK) {
-        p.vz = JUMP_VELOCITY_PER_TICK;
+    if (!p.airborne) {
+      if (p.jumpTimer < 127) {
+        p.jumpTimer += 1;
       }
-      p.airborne = true;
-      p.jumpTimer = 0;
+      if (jumpPressed && p.jumpTimer > JUMP_COOLDOWN_TICKS) {
+        // FUN_005621b0: set upward velocity to cyborg_mp bipd+0x3b4 (0.07 u/tick), mark
+        // airborne, and reset obj+0x504 to 0 WITHOUT modifying z or subtracting gravity.
+        if (p.vz < JUMP_VELOCITY_PER_TICK) {
+          p.vz = JUMP_VELOCITY_PER_TICK;
+        }
+        p.airborne = true;
+        p.jumpTimer = 0;
+      }
     }
     p.wasJumpPressed = jumpPressed;
 
