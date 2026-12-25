@@ -1158,38 +1158,52 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     p.digitalThrottle = { forward: true, back: false, left: false, right: false };
 
     let supportedPastEdge = false;
+    let sawDip = false;
     let dropTick = -1;
     let dropVx = 0;
+    let dropVz = 0;
+    let dropZ = 0;
     for (let t = 1; t <= 30; t++) {
       world.tick();
       if (!p.airborne && p.position.x > 0) {
         supportedPastEdge = true;
-        assert.equal(p.position.z, 2, "must remain at ledge height while footprint overlaps ledge");
+        assert.ok(p.position.x <= DEFAULT_BIPED_RADIUS * Math.SQRT1_2 + 1e-4);
+        if (p.position.z < 2) {
+          sawDip = true;
+        }
+        assert.ok(p.position.z <= 2, "must dip smoothly over ledge edge via lower hemisphere");
+        assert.ok(p.groundNz >= Math.fround(0.70710677), "grounded edge normal must satisfy n.z >= cos 45 deg");
       }
       if (p.airborne && dropTick === -1) {
         dropTick = t;
         dropVx = p.vx;
-        // First tick clearing the ledge (haloceded.exe FUN_00510ff0 0x00511681):
+        dropVz = p.vz;
+        dropZ = p.position.z;
+        // First tick clearing the cos 45 deg threshold (r * sin 45 deg ~= 0.1414):
         // horizontal velocity preserved, 0.0078125f (1/128, DAT_0056b088) ground-stick
-        // bias carries into outVel.z and outPos.z, gravity deferred until next tick.
-        assert.ok(p.position.x > 0.2, `expected to clear radius 0.2 before dropping, got x=${p.position.x}`);
+        // bias carries along the prior ground normal into outVel and outPos, gravity
+        // deferred until next tick.
+        assert.ok(
+          p.position.x > DEFAULT_BIPED_RADIUS * Math.SQRT1_2,
+          `expected to clear r*sin 45 deg (~0.1414) before dropping, got x=${p.position.x}`,
+        );
         assert.ok(dropVx > 0, `expected horizontal velocity preserved, got vx=${dropVx}`);
-        assert.equal(p.vz, Math.fround(-GROUND_STICK_BIAS));
-        assert.equal(p.position.z, Math.fround(2 - GROUND_STICK_BIAS));
+        assert.ok(dropVz < 0, `expected negative vz on ledge detach, got vz=${dropVz}`);
         break;
       }
     }
 
-    assert.equal(supportedPastEdge, true, "player should stay supported past x=0 due to biped radius 0.2");
+    assert.equal(supportedPastEdge, true, "player should stay supported past x=0 due to lower hemisphere");
+    assert.equal(sawDip, true, "player z should dip smoothly below ledge height while supported on edge");
     assert.ok(dropTick > 0, "expected player to eventually walk off ledge");
 
     // Next tick (dropTick + 1): gravity is applied for the first time
     world.tick();
     assert.equal(p.airborne, true);
-    const expectedNextVz = Math.fround(-GROUND_STICK_BIAS - GRAVITY_PER_TICK_SQ);
+    const expectedNextVz = Math.fround(dropVz - GRAVITY_PER_TICK_SQ);
     assert.equal(p.vz, expectedNextVz);
-    assert.equal(p.position.z, Math.fround(Math.fround(2 - GROUND_STICK_BIAS) + expectedNextVz));
-    assert.equal(p.vx, dropVx);
+    assert.equal(p.position.z, Math.fround(dropZ + expectedNextVz));
+    assert.equal(p.vx, Math.fround(Math.min(WALK_SPEED_PER_TICK, Math.fround(dropVx + AIR_ACCEL_PER_TICK))));
   });
 
   it("stops at biped radius when walking straight into a vertical wall (no clipping)", () => {
@@ -2234,7 +2248,10 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     assert.ok(minSlideSpeed > 0.03, `expected sustained slide speed, got minSlideSpeed=${minSlideSpeed}`);
   });
 
-  it("matches haloceded.exe ledge step-off z/vz and exact radius detachment at any angle (not just 45-deg ring)", () => {
+  it("dips smoothly via lower-hemisphere edge support and detaches at n.z < cos 45 deg (dx ~= 0.1414)", () => {
+    const r = DEFAULT_BIPED_RADIUS;
+    const maxHoriz = r * Math.SQRT1_2; // r * sin 45 deg ~= 0.141421
+
     // Elevated flat roof at z = 2.0 with a corner at (0, 0), spanning x <= 0, y <= 0,
     // over lower ground at z = 0.0.
     const roofSampler = new SbspFloorSampler([
@@ -2256,76 +2273,157 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
       },
     ]);
 
-    // Test exact 2D corner detachment at 22.5 degrees (midway between the old 8-point ring spokes!).
-    // Old 8-point ring would detach early at ~0.1848 (0.2 * cos 22.5 deg) instead of 0.2.
+    // Test exact lower-hemisphere detachment at 22.5 degrees (midway between old 8-point ring spokes).
+    // At dist = 0.135 (< 0.1414): supported, dipped z = 2 + sqrt(r^2 - d^2) - r, n.z = sqrt(r^2 - d^2)/r.
+    // At dist = 0.145 (> 0.1414): n.z < cos 45 deg -> returns null (detached).
     const angle = Math.PI / 8; // 22.5 deg
-    const distInside = 0.195; // strictly inside radius 0.2, strictly outside 0.2 * cos(22.5 deg) = 0.1848
-    const distOutside = 0.205; // strictly outside radius 0.2
+    const distInside = 0.135;
+    const distOutside = 0.145;
+    const insideSample = roofSampler.sampleWalkableFloorSupport(
+      Math.cos(angle) * distInside,
+      Math.sin(angle) * distInside,
+      2.0,
+      r,
+    );
+    assert.ok(insideSample !== null, "distance 0.135 (< r*sin 45 deg) must be supported");
+    const expectedGap = Math.sqrt(r * r - distInside * distInside);
     assert.ok(
-      roofSampler.sampleWalkableFloorSupport(
-        Math.cos(angle) * distInside,
-        Math.sin(angle) * distInside,
-        2.0,
-        DEFAULT_BIPED_RADIUS,
-      ) !== null,
-      "22.5-deg point at distance 0.195 (< 0.2) must still be supported by the roof corner",
+      Math.abs(insideSample.z - (2.0 + expectedGap - r)) < 1e-6,
+      `expected dipped z=${2.0 + expectedGap - r}, got ${insideSample.z}`,
+    );
+    assert.ok(
+      Math.abs(insideSample.nz - expectedGap / r) < 1e-6,
+      `expected edge normal nz=${expectedGap / r}, got ${insideSample.nz}`,
     );
     assert.equal(
       roofSampler.sampleWalkableFloorSupport(
         Math.cos(angle) * distOutside,
         Math.sin(angle) * distOutside,
         2.0,
-        DEFAULT_BIPED_RADIUS,
+        r,
       ),
       null,
-      "22.5-deg point at distance 0.205 (> 0.2) must detach from the roof corner",
+      "distance 0.145 (> r*sin 45 deg, n.z < cos 45 deg) must detach",
     );
 
-    // Full step-off trajectory walking off the roof corner at 22.5 degrees.
-    const world = new WorldState(roofSampler);
-    const p = world.spawnPlayer(0, "Chief", 0);
-    p.position = { x: -0.2 * Math.cos(angle), y: -0.2 * Math.sin(angle), z: 2.0 };
-    p.floorZ = 2.0;
-    p.groundNx = 0;
-    p.groundNy = 0;
-    p.groundNz = 1;
-    p.yaw = angle;
-    p.digitalThrottle = { forward: true, back: false, left: false, right: false };
+    // Full step-off trajectory walking at 0.075 wu/tick off a synthetic 90-degree flat ledge at x = 0.
+    const ledgeWorld = new WorldState(roofSampler);
+    const lp = ledgeWorld.spawnPlayer(0, "Chief", 0);
+    lp.position = { x: -0.02, y: -1.0, z: 2.0 };
+    lp.floorZ = 2.0;
+    lp.groundNx = 0;
+    lp.groundNy = 0;
+    lp.groundNz = 1;
+    lp.yaw = 0;
+    lp.vx = WALK_SPEED_PER_TICK;
+    lp.vy = 0;
+    lp.vz = 0;
+    lp.digitalThrottle = { forward: true, back: false, left: false, right: false };
 
-    let dropTick = -1;
-    for (let t = 1; t <= 20; t++) {
-      world.tick();
-      const cornerDist = Math.hypot(Math.max(0, p.position.x), Math.max(0, p.position.y));
-      if (!p.airborne) {
+    let sawDippedEdge = false;
+    let detachTick = -1;
+    let prevAirPosZ = 0;
+    let prevAirVz = 0;
+    for (let t = 1; t <= 10; t++) {
+      ledgeWorld.tick();
+      const dx = Math.max(0, lp.position.x);
+      if (!lp.airborne) {
         assert.ok(
-          cornerDist <= DEFAULT_BIPED_RADIUS + 1e-5,
-          `tick ${t}: must not stay grounded past exact radius 0.2 (dist=${cornerDist})`,
+          dx <= maxHoriz + 1e-4,
+          `tick ${t}: must not stay grounded past r*sin 45 deg (dx=${dx})`,
         );
-        assert.equal(p.position.z, 2.0);
+        if (dx > 0) {
+          sawDippedEdge = true;
+          const gap = Math.sqrt(r * r - dx * dx);
+          assert.ok(lp.position.z < 2.0, `tick ${t}: expected lower-hemisphere dip below 2.0, got ${lp.position.z}`);
+          assert.ok(
+            Math.abs(lp.position.z - Math.fround(2.0 + gap - r)) < 1e-4,
+            `tick ${t}: z=${lp.position.z} expected ~${2.0 + gap - r}`,
+          );
+          assert.ok(lp.groundNz < 1.0 && lp.groundNz >= Math.fround(0.70710677));
+        }
       } else {
-        dropTick = t;
-        assert.ok(
-          cornerDist > DEFAULT_BIPED_RADIUS,
-          `tick ${t}: must detach only once past exact radius 0.2 (dist=${cornerDist})`,
-        );
-        assert.equal(p.vz, Math.fround(-GROUND_STICK_BIAS));
-        assert.equal(p.position.z, Math.fround(2.0 - GROUND_STICK_BIAS));
+        detachTick = t;
+        assert.ok(dx > maxHoriz, `tick ${t}: must detach only once past r*sin 45 deg (dx=${dx})`);
+        prevAirPosZ = lp.position.z;
+        prevAirVz = lp.vz;
         break;
       }
     }
-    assert.ok(dropTick > 0, "expected player to walk off elevated roof corner");
+    assert.equal(sawDippedEdge, true, "expected at least one dipped lower-hemisphere edge tick before detach");
+    assert.ok(detachTick > 0, "expected player to detach off synthetic 90-degree ledge");
 
     // Verify exact free-fall integration with no terminal velocity / air drag clamp.
-    let expectedZ = Math.fround(2.0 - GROUND_STICK_BIAS);
-    let expectedVz = Math.fround(-GROUND_STICK_BIAS);
+    let expectedZ = prevAirPosZ;
+    let expectedVz = prevAirVz;
     for (let k = 1; k <= 25; k++) {
-      world.tick();
+      ledgeWorld.tick();
       expectedVz = Math.fround(expectedVz - GRAVITY_PER_TICK_SQ);
       expectedZ = Math.fround(expectedZ + expectedVz);
       if (expectedZ <= 0) break;
-      assert.equal(p.airborne, true);
-      assert.equal(p.vz, expectedVz, `fall tick ${k}: vz mismatch`);
-      assert.equal(p.position.z, expectedZ, `fall tick ${k}: z mismatch`);
+      assert.equal(lp.airborne, true);
+      assert.equal(lp.vz, expectedVz, `fall tick ${k}: vz mismatch`);
+      assert.equal(lp.position.z, expectedZ, `fall tick ${k}: z mismatch`);
     }
+  });
+
+  it("walks off the Blood Gulch base roof edge with lower-hemisphere dip and cos 45 deg detachment", (t) => {
+    const mapPath = "F:\\haloce\\game\\maps\\bloodgulch.map";
+    if (!fs.existsSync(mapPath)) {
+      t.skip(`map file not found: ${mapPath}`);
+      return;
+    }
+
+    const sampler = SbspFloorSampler.fromMapFile(mapPath);
+    const world = new WorldState(sampler);
+    const p = world.spawnPlayer(0, "Chief", 0);
+    // Start on the Red Base roof edge strip at y = -157.53, z = 1.7035 walking +X at 0.075 wu/tick.
+    const startX = 100.15;
+    const startY = -157.53;
+    const roof = sampler.sampleFloor(startX, startY, 1.704);
+    assert.ok(roof !== null, "expected Red Base roof floor sample at startX");
+    p.position = { x: startX, y: startY, z: roof.z };
+    p.floorZ = roof.z;
+    p.groundNx = roof.nx;
+    p.groundNy = roof.ny;
+    p.groundNz = roof.nz;
+    p.yaw = 0;
+    p.vx = WALK_SPEED_PER_TICK;
+    p.vy = 0;
+    p.vz = 0;
+    p.airborne = false;
+    p.digitalThrottle = { forward: true, back: false, left: false, right: false };
+
+    let sawDip = false;
+    let detachX = -1;
+    let detachTick = -1;
+    for (let tick = 1; tick <= 12; tick++) {
+      world.tick();
+      if (!p.airborne) {
+        if (p.position.x > 100.205) {
+          sawDip = true;
+          assert.ok(
+            p.position.z < roof.z,
+            `tick ${tick}: expected roof-edge dip below ${roof.z}, got ${p.position.z} at x=${p.position.x}`,
+          );
+          assert.ok(
+            p.groundNz >= Math.fround(0.70710677),
+            `tick ${tick}: grounded edge normal must satisfy n.z >= cos 45 deg, got ${p.groundNz}`,
+          );
+        }
+      } else {
+        detachX = p.position.x;
+        detachTick = tick;
+        break;
+      }
+    }
+
+    assert.equal(sawDip, true, "expected lower-hemisphere dip over Blood Gulch base roof edge");
+    assert.ok(detachTick > 0, "expected player to detach off Blood Gulch base roof edge");
+    // Must detach near x ~= 100.35..100.43 (n.z < cos 45 deg, NOT flat-held past dx = 0.20).
+    assert.ok(
+      detachX > 100.34 && detachX < 100.46,
+      `expected detachment near cos 45 deg threshold (100.34..100.46), got x=${detachX.toFixed(4)} at tick=${detachTick}`,
+    );
   });
 });

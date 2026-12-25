@@ -205,7 +205,11 @@ Matches `WorldState.stepPlayer` in [world.ts](../server/src/game/world.ts) and v
    - All `nz < 0` downward-facing/ceiling/underside triangles (including sloped undersides with `-0.5 < nz < 0`) are resolved in 3D against the full pill (lower sphere `z + r`, cylinder, upper sphere `z + pillHeight - r`) without gating on `z > prevZ`.
    - Clip `sweepDisp` against the active plane set matching `FUN_004f00f0` (1-plane slide `v - (v·n)n`, 2-plane crease projection along `cross(n0, n1)`, 3-plane stop `(0, 0, 0)`).
    - Subtract `local614` back out of persistent vertical velocity: `vz = outVel.z - local614`.
-   - Sample floor at `(nextX, nextY, prevPos.z)` with `minWalkableNormalZ = cos 45°`. Non-walkable triangles (`nz < cos 45°`) with `sample.z > prevPos.z + 0.05` are ignored for floor snapping (no velocity zeroing or position revert); `resolvePillCollision` + grounded crease clipping handle tangential sliding along rock faces. If grounded and the center drops (`!sample || prevPos.z - sample.z > 0.05`), check `sampleWalkableFloorSupport` (exact 2D closest-point distance from `(nextX, nextY)` to any walkable floor triangle at ledge height `<= DEFAULT_BIPED_RADIUS` = `0.2`, replacing the 8-point ring so detachment is exact at every angle, matching `FUN_00510ff0` `0x005117b0..0x00511df0`).
+   - Sample floor at `(nextX, nextY, prevPos.z)` with `minWalkableNormalZ = cos 45°`. Non-walkable triangles (`nz < cos 45°`) with `sample.z > prevPos.z + 0.05` are ignored for floor snapping (no velocity zeroing or position revert); `resolvePillCollision` + grounded crease clipping handle tangential sliding along rock faces. If grounded and the center drops (`!sample || prevPos.z - sample.z > 0.05`), query `sampleWalkableFloorSupport` using the **lower hemisphere** (`center = (nextX, nextY, prevPos.z + r)`, `r = 0.2`) against the 3D closest point `triPt` on nearby walkable floor triangles (matching `FUN_00510ff0` + `FUN_004ed420`):
+     - Contact height dips smoothly over the edge: `z = triPt.z + sqrt(r² - horizDist²) - r`.
+     - Ground normal tilts along `n = normalize(sphereCenter - triPt) = (dx/r, dy/r, sqrt(r² - horizDist²)/r)`.
+     - As soon as `horizDist >= r` or `n.z < MAX_WALKABLE_NORMAL_Z` (`cos 45°`, i.e., `horizDist > r * sin 45° ≈ 0.1414`), `sampleWalkableFloorSupport` returns `null` and the biped detaches to `airborne = true`.
+     - The `0x005117b0` ledge-edge fallback (`dot(prevNormal, adjNormal) <= 0.053333335f` = `1.6/30`) only fires when `FUN_004f08f0` returns zero contacts and strictly requires `0 < dot`; on a 90° flat ledge `dot = 0`, so it is skipped.
    - **Floor clamping / ledge step-off (`FUN_00510ff0` `0x00511681`):**
      - **Airborne:** if `z <= floorZ`, clamp `z = floorZ`, `vz = 0`, `airborne = false`.
      - **Ledge step-off:** when grounded and `dropBelowPrevZ > 0` without `staysGroundedOnSlope`, the `0.0078125f` (`1/128`, `DAT_0056b088`) ground-stick bias along the prior ground normal carries directly into `outVel` (`v -= 0.0078125 * n_ground`) and `outPos.z = prevPos.z + vz` (on a flat roof, `vz = -0.0078125f`, `z = prevPos.z - 0.0078125f`), `airborne = true`, and gravity (`-_DAT_005ad5bc`) is deferred until the next tick.
@@ -276,9 +280,10 @@ Implemented in [bsp.ts](../server/src/game/bsp.ts) (`SbspFloorSampler`).
 
 Biped collision volume: radius `r = 0.2` (`bipd+0x42c`), height `h = 0.7 * (1 - crouchScale) + 0.5 * crouchScale`.
 
-- **Floor Sampling (`sampleFloor` / `sampleFloorFootprint`):**
+- **Floor Sampling (`sampleFloor` / `sampleFloorFootprint` / `sampleWalkableFloorSupport`):**
   - 2D barycentric point-in-triangle test selecting the highest floor triangle with `z <= refZ + maxStepUp` (`0.65`).
-  - Footprint sampling evaluates the center plus 8 perimeter points at radius `0.2` (`45°` spacing), returning max `z + epsilon` (`epsilon = 0.03` by default; `0` for ledge edge support).
+  - Footprint sampling evaluates the center plus 8 perimeter points at radius `0.2` (`45°` spacing), returning max `z + epsilon` (`epsilon = 0.03` by default).
+  - Lower-hemisphere ledge edge support (`sampleWalkableFloorSupport`) computes the exact 3D closest point `triPt` on nearby walkable floor triangles to `(x, y, refZ + r)` (`r = 0.2`), derives `z = triPt.z + sqrt(r² - horizDist²) - r` and `n = normalize(sphereCenter - triPt)`, and detaches (`null`) when `horizDist >= r` or `n.z < cos 45°` (`horizDist > r * sin 45° ≈ 0.1414`), matching `haloceded.exe` `FUN_00510ff0` + `FUN_004ed420`.
 - **Unified 3D Capsule Resolution (`resolvePillCollision`):**
   - Invoked every tick by `WorldState.stepPlayer` with start-of-tick `pillHeight`, `sweepDisp = (vx, vy, vz + local614)`, and no `z > prevZ` gating.
   - Represents the biped strictly as the 3D capsule segment `A = (x, y, z + r)` to `B = (x, y, z + pillHeight - r)` with `r = 0.2` (matching `haloceded.exe` `FUN_0050c300`: lower sphere at `z + 0.2`, upper sphere at `z + 0.5` standing / `z + 0.3` crouched).

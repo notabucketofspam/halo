@@ -432,6 +432,7 @@ export class WorldState {
     let lastHits: PillHit[] = [];
     let pillNormals: CeilingNormal[] = [];
     let lastFloorSample: FloorSample | null = null;
+    let supportedOnLedgeEdge = false;
 
     if (this.floorSampler) {
       const pillRes = this.floorSampler.resolvePillCollision(
@@ -473,10 +474,12 @@ export class WorldState {
       if (sample && !sample.walkable && sample.z > prevPos.z + 0.05) {
         sample = null;
       }
-      // When grounded and the center drops away (walking off a ledge), keep the player
-      // supported while the exact 2D closest-point distance to a walkable floor triangle
-      // at the ledge height is <= DEFAULT_BIPED_RADIUS (0.2), matching haloceded.exe
-      // FUN_00510ff0 edge support at any angle.
+      // When grounded and the center drops away (walking off a ledge), query the
+      // lower hemisphere (center = (nextX, nextY, prevPos.z + r), r = 0.2) against
+      // nearby walkable floor triangles (FUN_00510ff0 + FUN_004ed420). This dips z
+      // smoothly over the edge and tilts the ground normal until n.z < cos 45 deg
+      // (horizDist > r * sin 45 deg ~= 0.1414), at which point supportSample is null
+      // and the biped detaches to airborne = true.
       if (onGroundBefore && (!sample || prevPos.z - sample.z > 0.05)) {
         const supportSample = this.floorSampler.sampleWalkableFloorSupport(
           nextX,
@@ -488,6 +491,7 @@ export class WorldState {
         );
         if (supportSample) {
           sample = supportSample;
+          supportedOnLedgeEdge = true;
         }
       }
       if (sample) {
@@ -497,6 +501,10 @@ export class WorldState {
           p.groundNy = sample.ny;
           p.groundNz = sample.nz;
         }
+      } else {
+        // No floor directly beneath center and no walkable lower-hemisphere edge support.
+        // Clear floorZ so the biped detaches cleanly and never re-lands in mid-air over a gap.
+        p.floorZ = -Infinity;
       }
       lastFloorSample = sample;
     } else {
@@ -509,17 +517,19 @@ export class WorldState {
     }
 
     // Floor clamping / ledge step-off (FUN_00510ff0).
-    // When grounded on a walkable slope, moving downhill lowers floorZ each tick;
-    // keep the player stuck to the ramp instead of popping into the airborne branch.
+    // When grounded on a walkable slope or resting on a walkable lower-hemisphere
+    // edge contact (n.z >= cos 45 deg), keep the player stuck instead of popping
+    // into the airborne branch early.
     const dropBelowPrevZ = prevPos.z - p.floorZ;
     const slopeStepDown =
       p.groundNz > 0.0001
         ? Math.max(0, -(p.vx * p.groundNx + p.vy * p.groundNy) / p.groundNz)
         : 0;
     const staysGroundedOnSlope =
-      onGroundBefore &&
-      p.groundNz >= MAX_WALKABLE_NORMAL_Z &&
-      dropBelowPrevZ <= Math.max(0.02, Math.abs(p.vz) + 0.01, slopeStepDown + 0.01);
+      supportedOnLedgeEdge ||
+      (onGroundBefore &&
+        p.groundNz >= MAX_WALKABLE_NORMAL_Z &&
+        dropBelowPrevZ <= Math.max(0.02, Math.abs(p.vz) + 0.01, slopeStepDown + 0.01));
 
     if (p.airborne) {
       if (p.position.z <= p.floorZ) {
@@ -607,7 +617,13 @@ export class WorldState {
 
     if (process.env.DEBUG_COLLISION === "1") {
       const floorSrc = lastFloorSample?.source ?? "none";
-      if (lastHits.length > 0 || floorSrc.startsWith("scen:") || crouchBlocked) {
+      if (
+        lastHits.length > 0 ||
+        floorSrc.startsWith("scen:") ||
+        crouchBlocked ||
+        p.airborne ||
+        p.airborne === onGroundBefore
+      ) {
         const floorNz = lastFloorSample ? lastFloorSample.nz.toFixed(3) : "n/a";
         const floorZ = lastFloorSample ? lastFloorSample.z.toFixed(3) : p.floorZ.toFixed(3);
         const hitStr = lastHits

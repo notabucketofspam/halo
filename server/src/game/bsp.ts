@@ -1203,14 +1203,16 @@ export class SbspFloorSampler {
   }
 
   /**
-   * Exact 2D closest-point-to-triangle ledge support check matching
-   * `haloceded.exe` `FUN_00510ff0` (`0x005117b0..0x00511df0`): returns the
-   * highest walkable floor triangle (`nz >= minWalkableNormalZ`) whose 2D XY
-   * closest-point distance from `(x, y)` is `<= radius` and whose height at
-   * that closest point lies within `[refZ - 0.05, refZ + maxStepUp]`.
+   * Lower-hemisphere ledge edge support check matching `haloceded.exe`
+   * `FUN_00510ff0` + `FUN_004ed420` (`r = DEFAULT_BIPED_RADIUS = 0.2`):
+   * computes the exact 3D closest point on nearby walkable floor triangles
+   * (`nz >= minWalkableNormalZ`) to the lower hemisphere center `(x, y, refZ + r)`.
    *
-   * Unlike the 8-point `sampleFloorFootprint` ring, detachment distance is
-   * exact (`radius`) at every angle, not just 45-degree multiples.
+   * When the center steps past a floor triangle's edge (`horizDist > 0`),
+   * derives the resting contact height `z = triPt.z + sqrt(r^2 - horizDist^2) - r`
+   * and true 3D edge normal `n = normalize(sphereCenter - triPt)`.
+   * Returns `null` (triggering `airborne = true`) as soon as `horizDist >= r`
+   * or `n.z < minWalkableNormalZ` (`cos 45 deg`, i.e., `horizDist > r * sin 45 deg ~= 0.1414`).
    */
   sampleWalkableFloorSupport(
     x: number,
@@ -1222,8 +1224,8 @@ export class SbspFloorSampler {
   ): FloorSample | null {
     const minZ = refZ - 0.05;
     const maxZ = refZ + maxStepUp;
+    const sphereCenterZ = refZ + radius;
     const radiusSq = radius * radius;
-    const triPts = this.polyScratch;
 
     let bestZ = -Infinity;
     let bestTri: FloorTri | null = null;
@@ -1243,34 +1245,73 @@ export class SbspFloorSampler {
         continue;
       }
 
-      triPts[0].x = t.ax;
-      triPts[0].y = t.ay;
-      triPts[0].z = t.az;
-      triPts[1].x = t.bx;
-      triPts[1].y = t.by;
-      triPts[1].z = t.bz;
-      triPts[2].x = t.cx;
-      triPts[2].y = t.cy;
-      triPts[2].z = t.cz;
-
-      const cp = closestPointOnPolyXY(triPts, 3, x, y);
-      if (cp.distSq > radiusSq) {
-        continue;
-      }
-
       const n = computeUpwardUnitNormal(t);
       if (n.nz < 1e-4) {
         continue;
       }
-      const rawZ = t.az - ((cp.qx - t.ax) * n.nx + (cp.qy - t.ay) * n.ny) / n.nz;
+
       const triMinZ = Math.min(t.az, t.bz, t.cz);
       const triMaxZ = Math.max(t.az, t.bz, t.cz);
-      const z = Math.max(triMinZ, Math.min(triMaxZ, rawZ));
+      if (triMaxZ < minZ || triMinZ > maxZ) {
+        continue;
+      }
 
-      if (z >= minZ && z <= maxZ && z > bestZ) {
-        bestZ = z;
+      const tri3: Tri3Like = {
+        minX: t.minX,
+        maxX: t.maxX,
+        minY: t.minY,
+        maxY: t.maxY,
+        minZ: triMinZ,
+        maxZ: triMaxZ,
+        nx: n.nx,
+        ny: n.ny,
+        nz: n.nz,
+        ax: t.ax,
+        ay: t.ay,
+        az: t.az,
+        bx: t.bx,
+        by: t.by,
+        bz: t.bz,
+        cx: t.cx,
+        cy: t.cy,
+        cz: t.cz,
+      };
+      const cp = closestPointOnTriangle3D(x, y, sphereCenterZ, tri3);
+      if (cp.qz < minZ || cp.qz > maxZ) {
+        continue;
+      }
+
+      const dx = x - cp.qx;
+      const dy = y - cp.qy;
+      const horizDistSq = dx * dx + dy * dy;
+      if (horizDistSq >= radiusSq) {
+        continue;
+      }
+
+      let contactZ: number;
+      let contactNx: number;
+      let contactNy: number;
+      let contactNz: number;
+      if (horizDistSq < 1e-12) {
+        contactZ = cp.qz;
+        contactNx = n.nx;
+        contactNy = n.ny;
+        contactNz = n.nz;
+      } else {
+        const verticalGap = Math.sqrt(radiusSq - horizDistSq);
+        contactNz = verticalGap / radius;
+        if (contactNz < minWalkableNormalZ) {
+          continue;
+        }
+        contactNx = dx / radius;
+        contactNy = dy / radius;
+        contactZ = cp.qz + verticalGap - radius;
+      }
+
+      if (contactZ > bestZ) {
+        bestZ = contactZ;
         bestTri = t;
-        bestNormal = n;
+        bestNormal = { nx: contactNx, ny: contactNy, nz: contactNz };
       }
     }
 
