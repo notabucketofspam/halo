@@ -232,12 +232,12 @@ export class WorldState {
     const nextY = p.position.y + p.vy;
 
     if (this.floorSampler) {
-      const sample = this.floorSampler.sampleFloorFootprint(nextX, nextY, p.position.z);
+      const sample = this.floorSampler.sampleFloor(nextX, nextY, p.position.z);
       if (sample && !sample.walkable && sample.z > p.position.z + 0.05) {
         // Steep slope / wall: block horizontal movement into it.
         p.vx = 0;
         p.vy = 0;
-        const currentSample = this.floorSampler.sampleFloorFootprint(
+        const currentSample = this.floorSampler.sampleFloor(
           p.position.x,
           p.position.y,
           p.position.z,

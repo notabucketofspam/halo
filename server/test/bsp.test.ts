@@ -46,8 +46,8 @@ describe("Blood Gulch sbsp floor height sampler", () => {
     p.position.y = -172.286;
     world.tick();
     assert.ok(
-      Math.abs(p.floorZ - (0.206 + DEFAULT_GROUND_EPSILON)) < 0.015,
-      `expected floorZ to update to ~${(0.206 + DEFAULT_GROUND_EPSILON).toFixed(3)}, got ${p.floorZ.toFixed(4)}`,
+      Math.abs(p.floorZ - 0.206) < 0.015,
+      `expected floorZ to update to ~0.206, got ${p.floorZ.toFixed(4)}`,
     );
     assert.ok(p.vz < 0, "expected negative vertical velocity on first tick off ledge");
     world.tick();
@@ -81,12 +81,12 @@ describe("Blood Gulch sbsp floor height sampler", () => {
     ]);
     const world = new WorldState(steepSampler);
     const p = world.spawnPlayer(0, "Red1", 0);
-    p.position = { x: 0, y: 0, z: 0 };
+    p.position = { x: 0.045, y: 0, z: 0 };
     p.floorZ = 0;
     p.yaw = 0; // +X
     p.digitalThrottle = { forward: true, back: false, left: false, right: false };
 
     world.tick();
-    assert.equal(p.position.x, 0, "expected steep slope to block horizontal movement");
+    assert.equal(p.position.x, 0.045, "expected steep slope to block horizontal movement");
   });
 });
