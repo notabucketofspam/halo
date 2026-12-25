@@ -237,6 +237,7 @@ export class WorldState {
       }
 
       p.localSeq = (p.localSeq + 1) & 0x1f;
+      p.updateId = (p.updateId + 1) & 0x3f;
       p.remoteSeq = (p.remoteSeq + 1) & 0x0f;
     }
   }
