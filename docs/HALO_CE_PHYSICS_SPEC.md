@@ -49,7 +49,7 @@ flowchart TD
 | `FUN_0050a8c0` | `FUN_004f08f0` | Swept 3D pill collision entry and contact-plane collection. |
 | `FUN_0050a0c0` | `FUN_004f00f0` | Iterative 3D contact-plane slide solver: 1-plane slide `v - (v·n)n`, 2-plane crease projection along `cross(n0, n1)`, 3-plane complete stop `(0, 0, 0)`. |
 | `FUN_00562150` | `FUN_00510cb0` | Grounded jump cooldown timer (`obj+0x504`, capped at `0x7f`) and held-jump check (`> 5`). |
-| `FUN_005621b0` | `FUN_00510d10` | Jump takeoff impulse along current ground normal `n`: if `dot(v, n) < jumpVel`, adds `(jumpVel - dot(v, n)) * n`. |
+| `FUN_005621b0` | `FUN_00510d10` | Jump takeoff impulse along the object's `up` vector (`obj+0x80..88`, `(0, 0, 1)` for a biped — **not** the ground surface normal): if `dot(v, up) < jumpVel`, adds `(jumpVel - dot(v, up)) * up`. |
 
 ### 1.2 `0x23` Reconciliation Loop
 
@@ -103,7 +103,8 @@ flowchart TD
 | --- | --- | --- | --- |
 | `+0x10` | `uint32` | Object flags | Base object state flags. |
 | `+0x5c..0x64` | `float[3]` | Position (`x, y, z`) | World position; overwritten directly by `0x23` reconciliation (`FUN_004ea900`). |
-| `+0x68..0x70` | `float[3]` | Velocity (`vx, vy, vz`) | Translational velocity in world units/tick. |
+| `+0x68..0x70` | `float[3]` | Velocity (`vx, vy, vz`) | Translational velocity in world units/tick (`puVar1[0x1a..0x1c]`). |
+| `+0x80..0x88` | `float[3]` | `up` vector | Object world-space up axis (`puVar1[0x20..0x22]`, `(0, 0, 1)` for a biped; used by `FUN_00510d10` for jump takeoff impulse — **not** the ground surface normal). |
 | `+0x106` | `uint8/16` | Dead / disabled | Controls whether unit accepts simulation/movement updates. |
 | `+0x204` | `uint32` | Unit flags | Includes unit bit `0x40`. |
 | `+0x218` | `uint32` | Player handle | Back-reference datum handle to owning player slot. |
@@ -217,11 +218,11 @@ Matches `WorldState.stepPlayer` in [world.ts](../server/src/game/world.ts) and v
 7. **Uncrouch Headroom Check (`outputFlags & 4` in `FUN_00510ff0`):**
    - When `crouchScale !== 0` and crouch is released, call `hasStandingHeadroom(position, 0.2, STANDING_HEIGHT)` against all `nz < 0` ceiling/underside triangles.
    - If blocked: keep crouched (`crouchScale = startCrouchScale`), set `crouchBlocked = true`, and **skip** step 8 (jump timer & takeoff).
-8. **Jump Timer & Ground-Normal Takeoff (`FUN_00510cb0` → `FUN_00510d10`):**
+8. **Jump Timer & World-Up Takeoff (`FUN_00510cb0` → `FUN_00510d10`):**
    - Only when `!crouchBlocked && !airborne`: increment `jumpTimer` (`+0x504`), capped at `127` (`0x7f`).
    - If `CONTROL_FLAG_JUMP` is **held** (no rising-edge requirement — allows continuous bunny-hopping) **and** `jumpTimer > 5` (6th grounded tick):
-     - Let `n = (groundNx, groundNy, groundNz)` and `vn = dot(v, n)`.
-     - If `vn < 0.07` (`bipd+0x3b4`), apply impulse `v += (0.07 - vn) * n` (equivalent to `vz = 0.07` on flat ground; exact on walkable ramps).
+     - `FUN_00510d10` reads the object's `up` vector `obj+0x80..88` (`puVar1[0x20..0x22]`, `(0, 0, 1)` for a biped — **not** the ground surface normal).
+     - If `dot(v, up) < 0.07` (`bipd+0x3b4`), applies impulse `v += (0.07 - dot(v, up)) * up` (`if (vz < 0.07) vz = 0.07`), injecting zero horizontal velocity on ramps.
      - Set `airborne = true` and reset `jumpTimer = 0`.
    - **Discrete Jump Arc (`v0 = 0.07`, `g = 0.0035651792f`):**
      - Tick `T`: `z = floorZ`, `vz = 0.07`, `airborne = true`, `jumpTimer = 0`.

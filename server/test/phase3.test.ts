@@ -1831,7 +1831,7 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     );
   });
 
-  it("applies jump takeoff impulse along the walkable 30-degree ramp normal (FUN_00510d10)", () => {
+  it("applies jump takeoff impulse straight up along world up (0, 0, 1) on a 30-degree ramp (FUN_00510d10)", () => {
     const deg30 = Math.PI / 6;
     const slope = Math.tan(deg30);
     const cos30 = Math.cos(deg30);
@@ -1863,15 +1863,9 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     world.tick();
 
     assert.equal(p.airborne, true);
-    assert.ok(
-      Math.abs(p.vx - Math.fround(JUMP_VELOCITY_PER_TICK * -sin30)) < 1e-6,
-      `expected ramp jump vx=${JUMP_VELOCITY_PER_TICK * -sin30}, got ${p.vx}`,
-    );
-    assert.equal(p.vy, 0);
-    assert.ok(
-      Math.abs(p.vz - Math.fround(JUMP_VELOCITY_PER_TICK * cos30)) < 1e-6,
-      `expected ramp jump vz=${JUMP_VELOCITY_PER_TICK * cos30}, got ${p.vz}`,
-    );
+    assert.equal(p.vx, 0, `expected zero horizontal impulse vx on ramp jump, got ${p.vx}`);
+    assert.equal(p.vy, 0, `expected zero horizontal impulse vy on ramp jump, got ${p.vy}`);
+    assert.equal(p.vz, JUMP_VELOCITY_PER_TICK, `expected ramp jump vz=${JUMP_VELOCITY_PER_TICK}, got ${p.vz}`);
   });
 
   it("blocks uncrouching and gates jump takeoff under a low ceiling (outputFlags & 4)", () => {

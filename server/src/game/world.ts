@@ -594,17 +594,10 @@ export class WorldState {
         p.jumpTimer += 1;
       }
       if (jumpPressed && p.jumpTimer > JUMP_COOLDOWN_TICKS) {
-        // FUN_00510d10: apply (jumpVel - dot(v, n)) * n along current ground normal n
-        // when dot(v, n) < jumpVel (equivalent to vz = 0.07 on flat ground, exact on ramps).
-        const nx = p.groundNx;
-        const ny = p.groundNy;
-        const nz = p.groundNz;
-        const vn = p.vx * nx + p.vy * ny + p.vz * nz;
-        if (vn < JUMP_VELOCITY_PER_TICK) {
-          const delta = Math.fround(JUMP_VELOCITY_PER_TICK - vn);
-          p.vx = Math.fround(p.vx + Math.fround(delta * nx));
-          p.vy = Math.fround(p.vy + Math.fround(delta * ny));
-          p.vz = Math.fround(p.vz + Math.fround(delta * nz));
+        // FUN_00510d10: apply (jumpVel - dot(v, up)) * up along the object's up vector
+        // obj+0x80..88 = (0, 0, 1) for a biped — NOT the ground surface normal.
+        if (p.vz < JUMP_VELOCITY_PER_TICK) {
+          p.vz = JUMP_VELOCITY_PER_TICK;
         }
         p.airborne = true;
         p.jumpTimer = 0;
