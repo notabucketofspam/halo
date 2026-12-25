@@ -433,8 +433,43 @@ export class WorldState {
     let pillNormals: CeilingNormal[] = [];
     let lastFloorSample: FloorSample | null = null;
     let supportedOnLedgeEdge = false;
+    let clampedToWalkableFloor = false;
 
     if (this.floorSampler) {
+      // Before running the 3D capsule sweep (which only tests wallGrid + ceilingGrid,
+      // not walkable floorTris), clamp descending airborne sweeps against any walkable
+      // floor crossed during this tick so the pill lands on top instead of sinking
+      // inside a rock/boulder and getting shoved sideways by its side walls.
+      if (p.airborne && sweepDisp.z < 0) {
+        const destX = Math.fround(prevPos.x + sweepDisp.x);
+        const destY = Math.fround(prevPos.y + sweepDisp.y);
+        const preFloor =
+          this.floorSampler.sampleFloor(
+            destX,
+            destY,
+            prevPos.z,
+            undefined,
+            MAX_WALKABLE_NORMAL_Z,
+          ) ??
+          this.floorSampler.sampleFloor(
+            prevPos.x,
+            prevPos.y,
+            prevPos.z,
+            undefined,
+            MAX_WALKABLE_NORMAL_Z,
+          );
+        if (
+          preFloor &&
+          preFloor.walkable &&
+          preFloor.nz >= MAX_WALKABLE_NORMAL_Z &&
+          prevPos.z >= preFloor.z - 1e-4 &&
+          prevPos.z + sweepDisp.z < preFloor.z
+        ) {
+          sweepDisp.z = Math.fround(preFloor.z - prevPos.z);
+          clampedToWalkableFloor = true;
+        }
+      }
+
       const pillRes = this.floorSampler.resolvePillCollision(
         prevPos,
         sweepDisp,
@@ -532,7 +567,7 @@ export class WorldState {
         dropBelowPrevZ <= Math.max(0.02, Math.abs(p.vz) + 0.01, slopeStepDown + 0.01));
 
     if (p.airborne) {
-      if (p.position.z <= p.floorZ) {
+      if (p.position.z <= p.floorZ || (clampedToWalkableFloor && p.position.z <= Math.fround(p.floorZ) + 1e-6)) {
         p.position.z = Math.fround(p.floorZ);
         p.vz = 0;
         p.airborne = false;

@@ -2420,4 +2420,69 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
       `expected detachment near cos 45 deg threshold (100.34..100.46), got x=${detachX.toFixed(4)} at tick=${detachTick}`,
     );
   });
+
+  it("lands back on top of scen:boulder_crouch[7] after jumping straight up instead of being shoved off", (t) => {
+    const mapPath = "F:\\haloce\\game\\maps\\bloodgulch.map";
+    if (!fs.existsSync(mapPath)) {
+      t.skip(`map file not found: ${mapPath}`);
+      return;
+    }
+
+    const sampler = SbspFloorSampler.fromMapFile(mapPath);
+    const world = new WorldState(sampler);
+    const p = world.spawnPlayer(0, "Chief", 0);
+
+    const startX = 85.52;
+    const startY = -150.264;
+    const startZ = 0.425;
+    const rockFloor = sampler.sampleFloor(startX, startY, startZ);
+    assert.ok(rockFloor !== null, "expected floor sample on scen:boulder_crouch[7]");
+    assert.equal(rockFloor.source, "scen:boulder_crouch[7]");
+    assert.equal(rockFloor.walkable, true);
+
+    p.position = { x: Math.fround(startX), y: Math.fround(startY), z: Math.fround(rockFloor.z) };
+    p.floorZ = rockFloor.z;
+    p.groundNx = rockFloor.nx;
+    p.groundNy = rockFloor.ny;
+    p.groundNz = rockFloor.nz;
+    p.vx = 0;
+    p.vy = 0;
+    p.vz = 0;
+    p.airborne = false;
+    p.jumpTimer = 10;
+    p.digitalThrottle = { forward: false, back: false, left: false, right: false };
+
+    // Takeoff straight up
+    world.applyInput(0, { updateId: 1, controlFlags: CONTROL_FLAG_JUMP });
+    world.tick();
+    assert.equal(p.airborne, true);
+    assert.equal(p.vz, JUMP_VELOCITY_PER_TICK);
+
+    // Release jump and simulate until landing
+    world.applyInput(0, { updateId: 2, controlFlags: 0 });
+    let landedTick = -1;
+    for (let tick = 1; tick <= 60; tick++) {
+      world.tick();
+      if (!p.airborne) {
+        landedTick = tick;
+        break;
+      }
+    }
+
+    assert.ok(landedTick > 0, "expected player to land back on scen:boulder_crouch[7]");
+    assert.equal(p.airborne, false);
+    assert.equal(p.vz, 0);
+    assert.ok(
+      Math.abs(p.position.x - startX) < 1e-3,
+      `expected x unchanged (~${startX}), got ${p.position.x}`,
+    );
+    assert.ok(
+      Math.abs(p.position.y - startY) < 1e-3,
+      `expected y unchanged (~${startY}), got ${p.position.y}`,
+    );
+    assert.ok(
+      Math.abs(p.position.z - startZ) < 1e-3,
+      `expected z back on top of boulder (~${startZ}), got ${p.position.z}`,
+    );
+  });
 });
