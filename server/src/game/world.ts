@@ -19,12 +19,13 @@ export const SNEAK_SIDEWAYS_SPEED = 0.6; // puVar16[0x13]
 export const SNEAK_ACCEL_PER_SEC = 0.16; // puVar16[0x14]
 export const AIRBORNE_ACCEL_PER_SEC = 0.035; // puVar16[0x15]
 
-export const WALK_SPEED_PER_TICK = RUN_FORWARD_SPEED / 30; // 0.075 world units/tick
-export const BACK_STRAFE_MULT = RUN_BACKWARD_SPEED / RUN_FORWARD_SPEED; // 2.0 / 2.25
-export const CROUCH_SPEED_MULT = SNEAK_FORWARD_SPEED / RUN_FORWARD_SPEED; // 0.4
-export const GROUND_ACCEL_PER_TICK = RUN_ACCEL_PER_SEC / 30; // 0.32 / 30
-export const SNEAK_ACCEL_PER_TICK = SNEAK_ACCEL_PER_SEC / 30; // 0.16 / 30
-export const AIR_ACCEL_PER_TICK = AIRBORNE_ACCEL_PER_SEC / 30; // 0.035 / 30
+export const TICK_DT = Math.fround(1 / 30); // 0.033333335f (haloceded.exe FUN_0050eff0)
+export const WALK_SPEED_PER_TICK = Math.fround(RUN_FORWARD_SPEED * TICK_DT); // ~0.075 world units/tick
+export const BACK_STRAFE_MULT = Math.fround(RUN_BACKWARD_SPEED / RUN_FORWARD_SPEED); // 2.0 / 2.25
+export const CROUCH_SPEED_MULT = Math.fround(SNEAK_FORWARD_SPEED / RUN_FORWARD_SPEED); // 0.4
+export const GROUND_ACCEL_PER_TICK = Math.fround(RUN_ACCEL_PER_SEC * TICK_DT); // 0.32 * TICK_DT
+export const SNEAK_ACCEL_PER_TICK = Math.fround(SNEAK_ACCEL_PER_SEC * TICK_DT); // 0.16 * TICK_DT
+export const AIR_ACCEL_PER_TICK = Math.fround(AIRBORNE_ACCEL_PER_SEC * TICK_DT); // 0.035 * TICK_DT
 
 // `characters\cyborg_mp\cyborg_mp` biped tag (`maps/bloodgulch.map`, index 147):
 export const CROUCH_TRANSITION_PER_TICK = Math.fround(1 / 6); // bipd+0x4cc = 0x3e2aaaab (0.16666667f)
@@ -37,9 +38,9 @@ export const SLOPE_DOWN_SCALE = Math.fround(1.25); // bipd+0x364 = 0x3fa00000 (d
 export const SLOPE_UP_START = Math.fround(0.34202012); // bipd+0x4dc = 0x3eaf1d43 (+sin 20 deg)
 export const SLOPE_UP_MAX = Math.fround(0.70710677); // bipd+0x4e0 = 0x3f3504f3 (+sin 45 deg)
 export const SLOPE_UP_SCALE = Math.fround(0.65); // bipd+0x370 = 0x3f266666 (uphill min speed scale)
-export const JUMP_VELOCITY_PER_TICK = 0.07; // bipd+0x3b4 (FUN_005621b0)
-export const JUMP_COOLDOWN_TICKS = 5; // FUN_00562150 requires jumpTimer > 5 (6-tick cooldown)
-export const GRAVITY_PER_TICK_SQ = 0.0035651792; // haloce.exe DAT_00637be4 (0x3b69a5c8)
+export const JUMP_VELOCITY_PER_TICK = Math.fround(0.07); // bipd+0x3b4 (FUN_00510d10 / FUN_005621b0)
+export const JUMP_COOLDOWN_TICKS = 5; // FUN_00510cb0 / FUN_00562150 requires jumpTimer > 5 (6-tick cooldown)
+export const GRAVITY_PER_TICK_SQ = Math.fround(0.0035651792); // haloceded.exe _DAT_005ad5bc / haloce.exe DAT_00637be4 (0x3b69a5c8)
 export const TICK_INTERVAL_MS = 33; // ~30 Hz
 export const LOCAL_POS_UPDATE_INTERVAL_TICKS = 15; // 500 ms = 2 Hz (verified in halo_move.pcap)
 
@@ -108,6 +109,7 @@ export interface PlayerWorldState {
   vy: number;
   vz: number;
   crouchScale: number; // puVar4[0x143]: 0 = standing, 1 = crouched
+  crouchBlocked: boolean; // param_2[1] / outputFlags & 4: uncrouch blocked by ceiling
   airborne: boolean;
   jumpTimer: number; // ticks since last jump takeoff; must be > 5 to jump
   wasJumpPressed: boolean;
@@ -183,6 +185,7 @@ export class WorldState {
       vy: 0,
       vz: 0,
       crouchScale: 0,
+      crouchBlocked: false,
       airborne: false,
       jumpTimer: JUMP_COOLDOWN_TICKS + 1,
       wasJumpPressed: false,
@@ -244,11 +247,20 @@ export class WorldState {
   }
 
   /**
-   * Advances a single player by one 30 Hz tick: ramps horizontal velocity `(vx, vy)`
-   * toward the desired velocity from `yaw` / `digitalThrottle` / `controlFlags`
-   * (matching `FUN_00560490` + `FUN_00562490`), integrates `(x, y, z)`, and
-   * increments rolling `localSeq` / `remoteSeq` while preserving the exact
-   * `updateId` from the last received `0x0d`.
+   * Advances a single player by one 30 Hz tick matching `haloceded.exe`
+   * `FUN_0050eff0` -> `FUN_00510ff0` -> `FUN_004f08f0`/`FUN_004f00f0` ->
+   * `FUN_00510cb0`/`FUN_00510d10`:
+   *
+   * 1. Snapshot start-of-tick `crouchScale` and compute sweep `pillHeight`.
+   * 2. Compute desired velocity & clamp acceleration from start-of-tick
+   *    `crouchScale`; apply gravity if airborne BEFORE sweep; ramp
+   *    `crouchScale` and compute airborne crouch-shift offset `local614`.
+   * 3. Sweep `sweepDisp = (vx, vy, vz + local614)` using start-of-tick
+   *    `pillHeight` against unified 3D wall + underside/ceiling contacts
+   *    (1-plane slide, 2-plane crease, 3-plane stop), then subtract `local614`
+   *    back out of `p.vz`.
+   * 4. Check standing headroom when uncrouching (if blocked, stay crouched and
+   *    skip jump step), then run jump timer & ground-normal takeoff impulse.
    */
   stepPlayer(playerIndex: number): PlayerWorldState | undefined {
     const p = this.players.get(playerIndex);
@@ -256,155 +268,197 @@ export class WorldState {
       return undefined;
     }
 
-    // Snapshot tick N - 1 position before integrating tick N.
-    p.prevPosition = { x: p.position.x, y: p.position.y, z: p.position.z };
+    // Step 1: Start-of-tick snapshot (position, ground state, crouchScale, pillHeight).
+    const prevPos: Vec3 = { x: p.position.x, y: p.position.y, z: p.position.z };
+    p.prevPosition = prevPos;
 
     const onGroundBefore = !p.airborne;
     const crouching = (p.controlFlags & CONTROL_FLAG_CROUCH) !== 0;
+    const startCrouchScale = Math.fround(p.crouchScale);
+    const invC = Math.fround(1.0 - startCrouchScale);
+    const pillHeight = Math.fround(
+      STANDING_HEIGHT + Math.fround(Math.fround(CROUCH_HEIGHT - STANDING_HEIGHT) * startCrouchScale),
+    );
 
+    // Step 2: Desired velocity, acceleration clamp, airborne gravity BEFORE sweep,
+    // and crouch ramp + local614 displacement.
     // Normalize 4-bit digital_throttle onto the unit circle (matches haloceded FUN_004d7b60).
     let fwd = (p.digitalThrottle.forward ? 1 : 0) - (p.digitalThrottle.back ? 1 : 0);
     let strafe = (p.digitalThrottle.left ? 1 : 0) - (p.digitalThrottle.right ? 1 : 0);
     const thrLen = Math.hypot(fwd, strafe);
     if (thrLen >= 0.0001) {
-      fwd /= thrLen;
-      strafe /= thrLen;
+      fwd = Math.fround(fwd / thrLen);
+      strafe = Math.fround(strafe / thrLen);
     } else {
       fwd = 0;
       strafe = 0;
     }
 
-    // Interpolate run/sneak speeds independently along forward and strafe axes (FUN_00560490).
-    const c = p.crouchScale;
-    const invC = 1.0 - c;
+    // Interpolate run/sneak speeds independently along forward and strafe axes (FUN_0050eff0).
     const fwdMaxPerSec =
       fwd > 0
-        ? SNEAK_FORWARD_SPEED * c + RUN_FORWARD_SPEED * invC
-        : SNEAK_BACKWARD_SPEED * c + RUN_BACKWARD_SPEED * invC;
-    const strafeMaxPerSec = SNEAK_SIDEWAYS_SPEED * c + RUN_SIDEWAYS_SPEED * invC;
+        ? Math.fround(
+            Math.fround(SNEAK_FORWARD_SPEED * startCrouchScale) +
+              Math.fround(RUN_FORWARD_SPEED * invC),
+          )
+        : Math.fround(
+            Math.fround(SNEAK_BACKWARD_SPEED * startCrouchScale) +
+              Math.fround(RUN_BACKWARD_SPEED * invC),
+          );
+    const strafeMaxPerSec = Math.fround(
+      Math.fround(SNEAK_SIDEWAYS_SPEED * startCrouchScale) +
+        Math.fround(RUN_SIDEWAYS_SPEED * invC),
+    );
 
-    const localFwd = fwd * (fwdMaxPerSec / 30);
-    const localStrafe = strafe * (strafeMaxPerSec / 30);
+    const localFwd = Math.fround(Math.fround(fwd * fwdMaxPerSec) * TICK_DT);
+    const localStrafe = Math.fround(Math.fround(strafe * strafeMaxPerSec) * TICK_DT);
 
-    // Forward along (cosY, sinY), left strafe along (-sinY, cosY) — matches FUN_00562490.
-    const cosY = Math.cos(p.yaw);
-    const sinY = Math.sin(p.yaw);
-    const horizVx = cosY * localFwd - sinY * localStrafe;
-    const horizVy = sinY * localFwd + cosY * localStrafe;
+    // Forward along (cosY, sinY), left strafe along (-sinY, cosY) — matches FUN_00510ff0.
+    const cosY = Math.fround(Math.cos(p.yaw));
+    const sinY = Math.fround(Math.sin(p.yaw));
+    const horizVx = Math.fround(Math.fround(cosY * localFwd) - Math.fround(sinY * localStrafe));
+    const horizVy = Math.fround(Math.fround(sinY * localFwd) + Math.fround(cosY * localStrafe));
 
     // Ramp velocity toward desired velocity clamped by ground (lerped run/sneak) or air accel.
     const maxAccel = onGroundBefore
-      ? SNEAK_ACCEL_PER_TICK * c + GROUND_ACCEL_PER_TICK * invC
+      ? Math.fround(
+          Math.fround(SNEAK_ACCEL_PER_TICK * startCrouchScale) +
+            Math.fround(GROUND_ACCEL_PER_TICK * invC),
+        )
       : AIR_ACCEL_PER_TICK;
 
     if (onGroundBefore && p.groundNz > 0.0001) {
-      // Grounded tangent-plane projection & asymmetric slope scaling (FUN_00562490 0x005627b0..0x00562b21).
-      const desiredSpeed = Math.hypot(localFwd, localStrafe);
+      // Grounded tangent-plane projection & asymmetric slope scaling (FUN_00510ff0).
+      const desiredSpeed = Math.fround(Math.hypot(localFwd, localStrafe));
       let dirX = horizVx;
       let dirY = horizVy;
       let dirZ = -(dirX * p.groundNx + dirY * p.groundNy) / p.groundNz || 0;
       const dirLen = Math.hypot(dirX, dirY, dirZ);
       if (dirLen >= 0.0001) {
-        dirX /= dirLen;
-        dirY /= dirLen;
-        dirZ /= dirLen;
+        dirX = Math.fround(dirX / dirLen);
+        dirY = Math.fround(dirY / dirLen);
+        dirZ = Math.fround(dirZ / dirLen);
       } else {
         dirX = 0;
         dirY = 0;
         dirZ = 0;
       }
 
-      const scaledSpeed = desiredSpeed * computeSlopeSpeedScale(dirZ);
-      const targetVx = dirX * scaledSpeed;
-      const targetVy = dirY * scaledSpeed;
-      const targetVz = dirZ * scaledSpeed;
+      const scaledSpeed = Math.fround(desiredSpeed * Math.fround(computeSlopeSpeedScale(dirZ)));
+      const targetVx = Math.fround(dirX * scaledSpeed);
+      const targetVy = Math.fround(dirY * scaledSpeed);
+      const targetVz = Math.fround(dirZ * scaledSpeed);
 
-      const dvx = targetVx - p.vx;
-      const dvy = targetVy - p.vy;
-      const dvz = targetVz - p.vz;
+      const dvx = Math.fround(targetVx - p.vx);
+      const dvy = Math.fround(targetVy - p.vy);
+      const dvz = Math.fround(targetVz - p.vz);
       const dvLen = Math.hypot(dvx, dvy, dvz);
       if (dvLen <= maxAccel) {
         p.vx = targetVx;
         p.vy = targetVy;
         p.vz = targetVz;
       } else if (dvLen > 0) {
-        const scale = maxAccel / dvLen;
-        p.vx += dvx * scale;
-        p.vy += dvy * scale;
-        p.vz += dvz * scale;
+        const scale = Math.fround(maxAccel / dvLen);
+        p.vx = Math.fround(p.vx + Math.fround(dvx * scale));
+        p.vy = Math.fround(p.vy + Math.fround(dvy * scale));
+        p.vz = Math.fround(p.vz + Math.fround(dvz * scale));
       }
     } else {
-      // Airborne branch of FUN_00562490: 2D horizontal velocity ramp only.
-      const dvx = horizVx - p.vx;
-      const dvy = horizVy - p.vy;
+      // Airborne branch of FUN_00510ff0: 2D horizontal velocity ramp, then
+      // subtract gravity (-_DAT_005ad5bc) BEFORE collision sweep.
+      const dvx = Math.fround(horizVx - p.vx);
+      const dvy = Math.fround(horizVy - p.vy);
       const dvLen = Math.hypot(dvx, dvy);
       if (dvLen <= maxAccel) {
         p.vx = horizVx;
         p.vy = horizVy;
       } else if (dvLen > 0) {
-        const scale = maxAccel / dvLen;
-        p.vx += dvx * scale;
-        p.vy += dvy * scale;
+        const scale = Math.fround(maxAccel / dvLen);
+        p.vx = Math.fround(p.vx + Math.fround(dvx * scale));
+        p.vy = Math.fround(p.vy + Math.fround(dvy * scale));
+      }
+      if (p.airborne) {
+        p.vz = Math.fround(p.vz - GRAVITY_PER_TICK_SQ);
       }
     }
 
-    // Ramp crouch transition factor puVar4[0x143] by bipd+0x4cc (1/6) per tick (FUN_00560490).
-    const prevCrouchScale = p.crouchScale;
+    // Ramp crouch transition factor puVar4[0x143] by bipd+0x4cc (1/6) per tick (FUN_0050eff0).
+    let nextCrouchScale = startCrouchScale;
+    let deltaCrouchScale = 0;
     if (crouching) {
-      if (1.0 - p.crouchScale <= CROUCH_TRANSITION_PER_TICK) {
-        p.crouchScale = 1.0;
+      const rem = Math.fround(1.0 - startCrouchScale);
+      if (rem <= CROUCH_TRANSITION_PER_TICK) {
+        nextCrouchScale = 1.0;
+        deltaCrouchScale = rem;
       } else {
-        p.crouchScale += CROUCH_TRANSITION_PER_TICK;
+        nextCrouchScale = Math.fround(startCrouchScale + CROUCH_TRANSITION_PER_TICK);
+        deltaCrouchScale = CROUCH_TRANSITION_PER_TICK;
       }
-    } else if (-p.crouchScale >= -CROUCH_TRANSITION_PER_TICK) {
-      p.crouchScale = 0.0;
     } else {
-      p.crouchScale -= CROUCH_TRANSITION_PER_TICK;
+      const rem = Math.fround(-startCrouchScale);
+      if (rem >= -CROUCH_TRANSITION_PER_TICK) {
+        nextCrouchScale = 0.0;
+        deltaCrouchScale = rem;
+      } else {
+        nextCrouchScale = Math.fround(startCrouchScale - CROUCH_TRANSITION_PER_TICK);
+        deltaCrouchScale = Math.fround(-CROUCH_TRANSITION_PER_TICK);
+      }
     }
-    const deltaCrouchScale = p.crouchScale - prevCrouchScale;
+    p.crouchScale = nextCrouchScale;
 
-    let nextX = p.position.x + p.vx;
-    let nextY = p.position.y + p.vy;
+    // Airborne crouch-jump height offset (local_614 in FUN_0050eff0).
+    const local614 =
+      p.airborne && Math.abs(deltaCrouchScale) > 0.01
+        ? Math.fround(Math.fround(STANDING_HEIGHT - CROUCH_HEIGHT) * deltaCrouchScale)
+        : 0;
+
+    // Step 3: Unified 3D sweep with local614 folded into sweepDisp.z using the
+    // start-of-tick pillHeight, then subtract local614 back out of p.vz.
+    const sweepDisp = {
+      x: p.vx,
+      y: p.vy,
+      z: Math.fround(p.vz + local614),
+    };
 
     if (this.floorSampler) {
-      // Resolve horizontal wall/steep-face collision for both grounded and airborne movement.
-      const capsuleHeight = STANDING_HEIGHT * (1 - p.crouchScale) + CROUCH_HEIGHT * p.crouchScale;
-      const wallRes = this.floorSampler.resolveWallCollision(
-        p.position,
-        { x: nextX, y: nextY, z: p.position.z },
+      const pillRes = this.floorSampler.resolvePillCollision(
+        prevPos,
+        sweepDisp,
         DEFAULT_BIPED_RADIUS,
-        capsuleHeight,
+        pillHeight,
         DEFAULT_STEP_UP_HEIGHT,
       );
-      if (wallRes.hit) {
-        nextX = wallRes.x;
-        nextY = wallRes.y;
-        // Clip horizontal velocity along each hit wall normal (v = v - dot(v, n) * n).
-        for (const n of wallRes.normals) {
-          const dot = p.vx * n.nx + p.vy * n.ny;
-          if (dot < 0) {
-            p.vx -= dot * n.nx;
-            p.vy -= dot * n.ny;
-          }
-        }
+      const nextX = Math.fround(pillRes.x);
+      const nextY = Math.fround(pillRes.y);
+      const nextZ = Math.fround(pillRes.z);
+
+      if (pillRes.hit) {
+        p.vx = Math.fround(pillRes.outVx);
+        p.vy = Math.fround(pillRes.outVy);
+        p.vz = Math.fround(Math.fround(pillRes.outVz) - local614);
+      } else {
+        p.vz = Math.fround(sweepDisp.z - local614);
       }
 
       let sample = this.floorSampler.sampleFloor(
         nextX,
         nextY,
-        p.position.z,
+        prevPos.z,
         undefined,
         MAX_WALKABLE_NORMAL_Z,
       );
-      if (sample && !sample.walkable && sample.z > p.position.z + 0.05) {
+      if (sample && !sample.walkable && sample.z > prevPos.z + 0.05) {
         // Steep slope / wall: block horizontal movement into it.
+        p.position.x = prevPos.x;
+        p.position.y = prevPos.y;
+        p.position.z = prevPos.z;
         p.vx = 0;
         p.vy = 0;
         p.vz = 0;
         const currentSample = this.floorSampler.sampleFloor(
-          p.position.x,
-          p.position.y,
-          p.position.z,
+          prevPos.x,
+          prevPos.y,
+          prevPos.z,
           undefined,
           MAX_WALKABLE_NORMAL_Z,
         );
@@ -419,16 +473,19 @@ export class WorldState {
       } else {
         p.position.x = nextX;
         p.position.y = nextY;
+        if (p.airborne) {
+          p.position.z = nextZ;
+        }
         // When grounded and the center drops away (walking off a ledge), keep the player
         // supported while any point of the cyborg_mp collision cylinder (bipd+0x42c = 0.2)
         // still overlaps a walkable surface at the ledge height.
-        if (onGroundBefore && (!sample || p.position.z - sample.z > 0.05)) {
-          const footSample = this.floorSampler.sampleFloorFootprint(nextX, nextY, p.position.z, {
+        if (onGroundBefore && (!sample || prevPos.z - sample.z > 0.05)) {
+          const footSample = this.floorSampler.sampleFloorFootprint(nextX, nextY, prevPos.z, {
             radius: DEFAULT_BIPED_RADIUS,
             epsilon: 0,
             minWalkableNormalZ: MAX_WALKABLE_NORMAL_Z,
           });
-          if (footSample && footSample.walkable && footSample.z >= p.position.z - 0.05) {
+          if (footSample && footSample.walkable && footSample.z >= prevPos.z - 0.05) {
             sample = footSample;
           }
         }
@@ -442,14 +499,18 @@ export class WorldState {
         }
       }
     } else {
-      p.position.x = nextX;
-      p.position.y = nextY;
+      p.position.x = Math.fround(prevPos.x + sweepDisp.x);
+      p.position.y = Math.fround(prevPos.y + sweepDisp.y);
+      if (p.airborne) {
+        p.position.z = Math.fround(prevPos.z + sweepDisp.z);
+      }
+      p.vz = Math.fround(sweepDisp.z - local614);
     }
 
-    // Vertical integration and floor-clamp run FIRST (FUN_00562490).
+    // Floor clamping / ledge step-off (FUN_00510ff0).
     // When grounded on a walkable slope, moving downhill lowers floorZ each tick;
     // keep the player stuck to the ramp instead of popping into the airborne branch.
-    const dropBelowPrevZ = p.position.z - p.floorZ;
+    const dropBelowPrevZ = prevPos.z - p.floorZ;
     const slopeStepDown =
       p.groundNz > 0.0001
         ? Math.max(0, -(p.vx * p.groundNx + p.vy * p.groundNy) / p.groundNz)
@@ -460,39 +521,8 @@ export class WorldState {
       dropBelowPrevZ <= Math.max(0.02, Math.abs(p.vz) + 0.01, slopeStepDown + 0.01);
 
     if (p.airborne) {
-      // Airborne branch of FUN_00562490: subtract gravity from vz, then integrate z.
-      const prevZ = p.position.z;
-      p.vz -= GRAVITY_PER_TICK_SQ;
-      p.position.z += p.vz;
-      // Airborne crouch-jump height offset (local_614 in FUN_00560490).
-      if (Math.abs(deltaCrouchScale) > 0.01) {
-        p.position.z += (STANDING_HEIGHT - CROUCH_HEIGHT) * deltaCrouchScale;
-      }
-      if (this.floorSampler && p.position.z > prevZ) {
-        const capsuleHeight = STANDING_HEIGHT * (1 - p.crouchScale) + CROUCH_HEIGHT * p.crouchScale;
-        const ceilRes = this.floorSampler.resolveCeilingCollision(
-          { x: p.position.x, y: p.position.y, z: prevZ },
-          p.position,
-          DEFAULT_BIPED_RADIUS,
-          capsuleHeight,
-        );
-        if (ceilRes.hit) {
-          p.position.x = ceilRes.x;
-          p.position.y = ceilRes.y;
-          p.position.z = ceilRes.z;
-          // Full 3D velocity slide along each contact plane (haloce.exe FUN_0050a0c0).
-          for (const n of ceilRes.normals) {
-            const vn = p.vx * n.nx + p.vy * n.ny + p.vz * n.nz;
-            if (vn < 0) {
-              p.vx -= vn * n.nx;
-              p.vy -= vn * n.ny;
-              p.vz -= vn * n.nz;
-            }
-          }
-        }
-      }
       if (p.position.z <= p.floorZ) {
-        p.position.z = p.floorZ;
+        p.position.z = Math.fround(p.floorZ);
         p.vz = 0;
         p.airborne = false;
       }
@@ -501,24 +531,49 @@ export class WorldState {
       // velocity, mark airborne, zero vz, and defer gravity until the NEXT tick.
       p.airborne = true;
       p.vz = 0;
+      p.position.z = prevPos.z;
     } else {
-      p.position.z = p.floorZ;
+      p.position.z = Math.fround(p.floorZ);
     }
 
-    // Jump initiation runs AFTER integration (FUN_00560490 -> FUN_00562150 -> FUN_005621b0).
-    // FUN_00562150 only increments jumpTimer (obj+0x504, capped at 0x7f) while grounded,
-    // and allows jumping whenever the jump button is held (no rising-edge requirement)
-    // once jumpTimer > 5.
+    // Step 4: Uncrouch headroom check (outputFlags & 4 in FUN_00510ff0).
+    // When crouchScale != 0 and crouch is released, verify standing-height clearance
+    // against ceiling geometry. If blocked, stay crouched and skip jump step.
+    let crouchBlocked = false;
+    if (p.crouchScale !== 0 && !crouching && this.floorSampler) {
+      if (
+        !this.floorSampler.hasStandingHeadroom(
+          p.position,
+          DEFAULT_BIPED_RADIUS,
+          STANDING_HEIGHT,
+        )
+      ) {
+        crouchBlocked = true;
+        p.crouchScale = startCrouchScale;
+      }
+    }
+    p.crouchBlocked = crouchBlocked;
+
+    // Jump initiation runs AFTER integration & headroom check
+    // (FUN_0050eff0 -> FUN_00510cb0 -> FUN_00510d10).
+    // Skipped when crouchBlocked (outputFlags & 4).
     const jumpPressed = (p.controlFlags & CONTROL_FLAG_JUMP) !== 0;
-    if (!p.airborne) {
+    if (!crouchBlocked && !p.airborne) {
       if (p.jumpTimer < 127) {
         p.jumpTimer += 1;
       }
       if (jumpPressed && p.jumpTimer > JUMP_COOLDOWN_TICKS) {
-        // FUN_005621b0: set upward velocity to cyborg_mp bipd+0x3b4 (0.07 u/tick), mark
-        // airborne, and reset obj+0x504 to 0 WITHOUT modifying z or subtracting gravity.
-        if (p.vz < JUMP_VELOCITY_PER_TICK) {
-          p.vz = JUMP_VELOCITY_PER_TICK;
+        // FUN_00510d10: apply (jumpVel - dot(v, n)) * n along current ground normal n
+        // when dot(v, n) < jumpVel (equivalent to vz = 0.07 on flat ground, exact on ramps).
+        const nx = p.groundNx;
+        const ny = p.groundNy;
+        const nz = p.groundNz;
+        const vn = p.vx * nx + p.vy * ny + p.vz * nz;
+        if (vn < JUMP_VELOCITY_PER_TICK) {
+          const delta = Math.fround(JUMP_VELOCITY_PER_TICK - vn);
+          p.vx = Math.fround(p.vx + Math.fround(delta * nx));
+          p.vy = Math.fround(p.vy + Math.fround(delta * ny));
+          p.vz = Math.fround(p.vz + Math.fround(delta * nz));
         }
         p.airborne = true;
         p.jumpTimer = 0;

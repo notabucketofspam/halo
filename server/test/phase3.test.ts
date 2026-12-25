@@ -23,6 +23,7 @@ import {
   MSG_UNIT_CREATE,
 } from "../src/game/messages.js";
 import {
+  clipVelocityAgainstPlanes,
   DEFAULT_BIPED_RADIUS,
   makeCeilingTri,
   makeWallTri,
@@ -520,7 +521,7 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
       Math.abs(p.position.y - (startY + Math.sin(yaw) * expectedDist)) < 1e-4,
       `y mismatch: ${p.position.y}`,
     );
-    assert.equal(p.position.z, startZ);
+    assert.equal(p.position.z, Math.fround(startZ));
     assert.equal(p.localSeq, 0);
     assert.equal(p.updateId, 12);
     assert.equal(p.prevUpdateId, 11);
@@ -573,7 +574,7 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     });
     world.tick();
     assert.ok(
-      Math.abs(p.position.x - (startX + 0.32 / 30)) < 1e-6,
+      Math.abs(p.position.x - Math.fround(startX + 0.32 / 30)) < 1e-5,
       `expected first crouch tick delta 0.32/30, got ${p.position.x - startX}`,
     );
     assert.ok(Math.abs(p.crouchScale - 1 / 6) < 1e-6);
@@ -585,7 +586,7 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
       digitalThrottle: { forward: false, back: false, left: false, right: false },
     });
     world.tick();
-    assert.equal(p.position.z, floorZ);
+    assert.equal(p.position.z, Math.fround(floorZ));
     assert.equal(p.vz, JUMP_VELOCITY_PER_TICK);
     assert.equal(p.airborne, true);
 
@@ -602,7 +603,7 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     for (let i = 0; i < 45; i++) {
       world.tick();
     }
-    assert.equal(p.position.z, floorZ);
+    assert.equal(p.position.z, Math.fround(floorZ));
     assert.equal(p.vz, 0);
     assert.equal(p.airborne, false);
   });
@@ -662,7 +663,7 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
       world.tick();
     }
     assert.equal(p.crouchScale, 1.0);
-    assert.equal(CROUCH_SPEED_MULT, 0.9 / 2.25);
+    assert.equal(CROUCH_SPEED_MULT, Math.fround(0.9 / 2.25));
 
     // Crouch-walk forward uses SNEAK_ACCEL_PER_TICK (0.16/30) and caps at 0.90/30
     world.applyInput(0, {
@@ -717,7 +718,7 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     });
     world.tick();
     assert.equal(p.vz, JUMP_VELOCITY_PER_TICK);
-    assert.equal(p.position.z, floorZ);
+    assert.equal(p.position.z, Math.fround(floorZ));
     assert.equal(p.airborne, true);
     assert.equal(p.jumpTimer, 0);
 
@@ -730,10 +731,10 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
       digitalThrottle: { forward: true, back: false, left: false, right: false },
     });
     world.tick();
-    const expectedFirstVz = JUMP_VELOCITY_PER_TICK - GRAVITY_PER_TICK_SQ;
+    const expectedFirstVz = Math.fround(JUMP_VELOCITY_PER_TICK - GRAVITY_PER_TICK_SQ);
     assert.ok(Math.abs(p.vx - AIR_ACCEL_PER_TICK) < 1e-6, `air vx=${p.vx} expected=${AIR_ACCEL_PER_TICK}`);
     assert.equal(p.vz, expectedFirstVz);
-    assert.equal(p.position.z, floorZ + expectedFirstVz);
+    assert.equal(p.position.z, Math.fround(Math.fround(floorZ) + expectedFirstVz));
 
     let maxHeight = p.position.z - floorZ;
     let landingTick = -1;
@@ -741,7 +742,7 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
       world.tick();
       const h = p.position.z - floorZ;
       if (h > maxHeight) maxHeight = h;
-      if (p.position.z === floorZ && p.vz === 0) {
+      if (p.position.z === Math.fround(floorZ) && p.vz === 0) {
         landingTick = tick;
         break;
       }
@@ -799,7 +800,7 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
       digitalThrottle: { forward: false, back: false, left: false, right: false },
     });
     world.tick();
-    assert.equal(p.position.z, floorZ);
+    assert.equal(p.position.z, Math.fround(floorZ));
     assert.equal(p.airborne, true);
     assert.equal(p.crouchScale, CROUCH_TRANSITION_PER_TICK);
 
@@ -848,7 +849,7 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
       Math.abs(p.position.x - expectedX) < 1e-5,
       `expected x=${expectedX}, got ${p.position.x}`,
     );
-    assert.equal(p.position.y, startY);
+    assert.equal(p.position.y, Math.fround(startY));
     assert.equal(p.localSeq, 0);
     assert.equal(p.updateId, 2);
     assert.equal(p.prevUpdateId, 1);
@@ -1029,7 +1030,7 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     world.tick();
     assert.equal(p.airborne, true);
     assert.equal(p.vz, JUMP_VELOCITY_PER_TICK);
-    assert.equal(p.position.z, floorZ);
+    assert.equal(p.position.z, Math.fround(floorZ));
     assert.equal(p.jumpTimer, 0);
 
     // Track airborne phase: jumpTimer MUST stay 0 while airborne
@@ -1044,7 +1045,7 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
       }
     }
     assert.ok(landingTick > 1, "expected player to land");
-    assert.equal(p.position.z, floorZ);
+    assert.equal(p.position.z, Math.fround(floorZ));
     assert.equal(p.vz, 0);
     assert.equal(p.jumpTimer, 1, "landing tick should be grounded tick 1 (jumpTimer=1)");
 
@@ -1060,7 +1061,7 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     world.tick();
     assert.equal(p.airborne, true, "repeat jump should fire on 6th grounded tick while jump is held");
     assert.equal(p.vz, JUMP_VELOCITY_PER_TICK);
-    assert.equal(p.position.z, floorZ);
+    assert.equal(p.position.z, Math.fround(floorZ));
     assert.equal(p.jumpTimer, 0);
   });
 
@@ -1185,8 +1186,8 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     // Next tick (dropTick + 1): gravity is applied for the first time
     world.tick();
     assert.equal(p.airborne, true);
-    assert.equal(p.vz, -GRAVITY_PER_TICK_SQ);
-    assert.equal(p.position.z, 2 - GRAVITY_PER_TICK_SQ);
+    assert.equal(p.vz, Math.fround(-GRAVITY_PER_TICK_SQ));
+    assert.equal(p.position.z, Math.fround(2 - GRAVITY_PER_TICK_SQ));
     assert.equal(p.vx, dropVx);
   });
 
@@ -1450,12 +1451,16 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     p.airborne = false;
 
     // Standing still for 30 ticks must not fall through or get pushed sideways.
+    const rockZAtF32 = sampler.sampleFloor(Math.fround(rx), Math.fround(ry), 6.0, 1.0)?.z ?? topSample.z;
     for (let i = 0; i < 30; i++) {
       world.tick();
       assert.equal(p.airborne, false, `tick ${i}: unexpectedly became airborne on rock top`);
-      assert.equal(p.position.x, rx, `tick ${i}: pushed in X while standing on rock`);
-      assert.equal(p.position.y, ry, `tick ${i}: pushed in Y while standing on rock`);
-      assert.equal(p.position.z, topSample.z, `tick ${i}: z shifted while standing on rock`);
+      assert.equal(p.position.x, Math.fround(rx), `tick ${i}: pushed in X while standing on rock`);
+      assert.equal(p.position.y, Math.fround(ry), `tick ${i}: pushed in Y while standing on rock`);
+      assert.ok(
+        Math.abs(p.position.z - Math.fround(rockZAtF32)) < 1e-5,
+        `tick ${i}: z shifted while standing on rock (${p.position.z} vs ${rockZAtF32})`,
+      );
     }
 
     // Small walk across the rock top stays supported above the rock origin (z = 3.75).
@@ -1623,5 +1628,281 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
       true,
       "expected player jump into sloped Blood Gulch tree branch to push horizontally",
     );
+  });
+
+  it("crouch-jumps under sloped undersides (-0.5 < nz < 0 and -0.707) with local614 folded into sweep and subtracted from vz", () => {
+    const flatFloor = [
+      {
+        minX: -5, maxX: 5, minY: -5, maxY: 5, nx: 0, ny: 0, nz: 1,
+        ax: -5, ay: -5, az: 0, bx: 5, by: -5, bz: 0, cx: 5, cy: 5, cz: 0,
+      },
+      {
+        minX: -5, maxX: 5, minY: -5, maxY: 5, nx: 0, ny: 0, nz: 1,
+        ax: -5, ay: -5, az: 0, bx: 5, by: 5, bz: 0, cx: -5, cy: 5, cz: 0,
+      },
+    ];
+
+    const cases = [
+      { label: "steep underside nz=-0.3", nx: -Math.sqrt(1 - 0.3 * 0.3), nz: -0.3 },
+      { label: "45deg underside nz=-0.707", nx: -Math.SQRT1_2, nz: -Math.SQRT1_2 },
+    ];
+
+    for (const c of cases) {
+      // Plane passing through (0, 0, 1.0): nx * x + nz * (z - 1.0) = 0
+      const planeZ = (x: number) => 1.0 - (c.nx * x) / c.nz;
+      const ceilings: CeilingTri[] = [
+        makeCeilingTri(-3, -5, planeZ(-3), 3, 5, planeZ(3), 3, -5, planeZ(3), c.nx, 0, c.nz)!,
+        makeCeilingTri(-3, -5, planeZ(-3), -3, 5, planeZ(-3), 3, 5, planeZ(3), c.nx, 0, c.nz)!,
+      ];
+
+      const flatFloorLower = [
+        {
+          minX: -5, maxX: 5, minY: -5, maxY: 5, nx: 0, ny: 0, nz: 1,
+          ax: -5, ay: -5, az: -2, bx: 5, by: -5, bz: -2, cx: 5, cy: 5, cz: -2,
+        },
+        {
+          minX: -5, maxX: 5, minY: -5, maxY: 5, nx: 0, ny: 0, nz: 1,
+          ax: -5, ay: -5, az: -2, bx: 5, by: 5, bz: -2, cx: -5, cy: 5, cz: -2,
+        },
+      ];
+      const sampler = new SbspFloorSampler(flatFloorLower, [], undefined, ceilings);
+      assert.equal(sampler.ceilingTriangleCount, 2, `${c.label}: must be indexed in ceilingGrid`);
+
+      const world = new WorldState(sampler);
+      const p = world.spawnPlayer(0, "Chief", 0);
+      // Place airborne player with startCrouchScale=0 holding crouch so local614 = +0.2 * (1/6).
+      // Position upper sphere close enough to plane that vz + local614 penetrates it.
+      const preVz = Math.fround(JUMP_VELOCITY_PER_TICK - GRAVITY_PER_TICK_SQ);
+      const deltaCrouch = CROUCH_TRANSITION_PER_TICK;
+      const local614 = Math.fround(Math.fround(STANDING_HEIGHT - CROUCH_HEIGHT) * deltaCrouch);
+      const sweepZ = Math.fround(preVz + local614);
+
+      const sphereZAt0 = 1.0 - (DEFAULT_BIPED_RADIUS + 0.01) / -c.nz;
+      const startZ = Math.fround(sphereZAt0 - (STANDING_HEIGHT - DEFAULT_BIPED_RADIUS));
+      p.position = { x: 0, y: 0, z: startZ };
+      p.floorZ = -2;
+      p.airborne = true;
+      p.crouchScale = 0;
+      p.controlFlags = CONTROL_FLAG_CROUCH;
+      p.vx = 0;
+      p.vy = 0;
+      p.vz = JUMP_VELOCITY_PER_TICK;
+
+      // Exact expected 1-plane slide on sweepDisp = (0, 0, preVz + local614), then subtract local614 from outVz.
+      const vn = sweepZ * c.nz;
+      const expectedVx = Math.fround(-vn * c.nx);
+      const expectedOutVz = Math.fround(sweepZ - vn * c.nz);
+      const expectedFinalVz = Math.fround(expectedOutVz - local614);
+
+      world.tick();
+
+      assert.ok(p.position.x < -1e-4, `${c.label}: expected -X deflection, got x=${p.position.x}`);
+      assert.ok(
+        Math.abs(p.vx - expectedVx) < 1e-5,
+        `${c.label}: vx=${p.vx} expected=${expectedVx} (local614 must be in sweep deflection)`,
+      );
+      assert.ok(
+        Math.abs(p.vz - expectedFinalVz) < 1e-5,
+        `${c.label}: vz=${p.vz} expected=${expectedFinalVz} (local614 must be subtracted back out)`,
+      );
+      // Confirm local614 actually changed deflection compared to a non-crouch sweep (local614 = 0).
+      const noCrouchVx = Math.fround(-(preVz * c.nz) * c.nx);
+      assert.ok(
+        Math.abs(p.vx - noCrouchVx) > 1e-3,
+        `${c.label}: crouch-jump vx (${p.vx}) must differ from standing vx (${noCrouchVx})`,
+      );
+    }
+  });
+
+  it("uses start-of-tick crouchScale pillHeight during the 6-tick crouch/uncrouch ramp", () => {
+    const flatFloor = [
+      {
+        minX: -5, maxX: 5, minY: -5, maxY: 5, nx: 0, ny: 0, nz: 1,
+        ax: -5, ay: -5, az: -1, bx: 5, by: -5, bz: -1, cx: 5, cy: 5, cz: -1,
+      },
+      {
+        minX: -5, maxX: 5, minY: -5, maxY: 5, nx: 0, ny: 0, nz: 1,
+        ax: -5, ay: -5, az: -1, bx: 5, by: 5, bz: -1, cx: -5, cy: 5, cz: -1,
+      },
+    ];
+    // Flat ceiling at z = 0.68:
+    // - At crouchScale = 0 (pillHeight = 0.70): collides and pushes down.
+    // - At crouchScale = 1/6 (pillHeight = 0.6667): clears ceiling completely.
+    const ceilZ = 0.68;
+    const ceilings: CeilingTri[] = [
+      makeCeilingTri(-5, -5, ceilZ, 5, 5, ceilZ, 5, -5, ceilZ, 0, 0, -1)!,
+      makeCeilingTri(-5, -5, ceilZ, -5, 5, ceilZ, 5, 5, ceilZ, 0, 0, -1)!,
+    ];
+
+    const world = new WorldState(new SbspFloorSampler(flatFloor, [], undefined, ceilings));
+    const p = world.spawnPlayer(0, "Chief", 0);
+    p.position = { x: 0, y: 0, z: 0 };
+    p.floorZ = -1;
+    p.airborne = true;
+    p.vx = 0;
+    p.vy = 0;
+    p.vz = 0;
+    p.crouchScale = 0;
+    p.controlFlags = CONTROL_FLAG_CROUCH;
+
+    // Tick 1: startCrouchScale = 0 -> sweep pillHeight = 0.70 > 0.68 (hits ceiling!)
+    world.tick();
+    assert.ok(
+      p.position.z < 0,
+      `tick 1 must use start-of-tick pillHeight=0.70 and hit ceiling at ${ceilZ}, got z=${p.position.z}`,
+    );
+    assert.equal(p.crouchScale, CROUCH_TRANSITION_PER_TICK);
+
+    // Tick 2: startCrouchScale = 1/6 -> sweep pillHeight = 0.6667 < 0.68 (clears ceiling!)
+    // Use ceiling at 0.72 so even after adding local614 (+0.0333) to z=0, pillHeight=0.6667 clears it.
+    // Note: tick 1 had z=0 + (-0.0036 + 0.0333) + 0.70 = 0.7297 > 0.68 (hit!),
+    // while at startCrouchScale=1/6 with ceilZ=0.71: 0 + 0.0298 + 0.6667 = 0.6965 < 0.71 (clears!).
+    const ceilZ2 = 0.71;
+    const world2 = new WorldState(
+      new SbspFloorSampler(flatFloor, [], undefined, [
+        makeCeilingTri(-5, -5, ceilZ2, 5, 5, ceilZ2, 5, -5, ceilZ2, 0, 0, -1)!,
+        makeCeilingTri(-5, -5, ceilZ2, -5, 5, ceilZ2, 5, 5, ceilZ2, 0, 0, -1)!,
+      ]),
+    );
+    const p2 = world2.spawnPlayer(0, "Chief", 0);
+    p2.position = { x: 0, y: 0, z: 0 };
+    p2.floorZ = -1;
+    p2.airborne = true;
+    p2.vx = 0;
+    p2.vy = 0;
+    p2.vz = 0;
+    p2.crouchScale = 0;
+    p2.controlFlags = CONTROL_FLAG_CROUCH;
+
+    // With ceilZ2 = 0.71:
+    // - Tick 1: startCrouchScale = 0 -> pillHeight = 0.70 -> top = 0.0298 + 0.70 = 0.7298 > 0.71 (HIT!)
+    world2.tick();
+    assert.ok(
+      p2.position.z <= Math.fround(ceilZ2 - STANDING_HEIGHT) + 1e-5,
+      `tick 1 must hit ceilZ2=${ceilZ2} with start pillHeight=0.70, got z=${p2.position.z}`,
+    );
+    // - Tick 2 (reset to z=0, startCrouchScale=1/6): pillHeight = 0.6667 -> top = 0.0298 + 0.6667 = 0.6964 < 0.71 (CLEAR!)
+    p2.position = { x: 0, y: 0, z: 0 };
+    p2.airborne = true;
+    p2.vz = 0;
+    world2.tick();
+    const expectedLocal614 = Math.fround(
+      Math.fround(STANDING_HEIGHT - CROUCH_HEIGHT) * CROUCH_TRANSITION_PER_TICK,
+    );
+    const expectedZ = Math.fround(Math.fround(-GRAVITY_PER_TICK_SQ) + expectedLocal614);
+    assert.ok(
+      Math.abs(p2.position.z - expectedZ) < 1e-6,
+      `tick 2 must use start-of-tick pillHeight=0.6667 and clear ceilZ2=${ceilZ2}, got z=${p2.position.z} expected=${expectedZ}`,
+    );
+  });
+
+  it("applies jump takeoff impulse along the walkable 30-degree ramp normal (FUN_00510d10)", () => {
+    const deg30 = Math.PI / 6;
+    const slope = Math.tan(deg30);
+    const cos30 = Math.cos(deg30);
+    const sin30 = Math.sin(deg30);
+    const rampSampler = new SbspFloorSampler([
+      {
+        minX: -10, maxX: 10, minY: -5, maxY: 5, nx: -sin30, ny: 0, nz: cos30,
+        ax: -10, ay: -5, az: -10 * slope, bx: 10, by: -5, bz: 10 * slope, cx: 10, cy: 5, cz: 10 * slope,
+      },
+      {
+        minX: -10, maxX: 10, minY: -5, maxY: 5, nx: -sin30, ny: 0, nz: cos30,
+        ax: -10, ay: -5, az: -10 * slope, bx: 10, by: 5, bz: 10 * slope, cx: -10, cy: 5, cz: -10 * slope,
+      },
+    ]);
+
+    const world = new WorldState(rampSampler);
+    const p = world.spawnPlayer(0, "Chief", 0);
+    p.position = { x: 0, y: 0, z: 0 };
+    p.floorZ = 0;
+    p.groundNx = -sin30;
+    p.groundNy = 0;
+    p.groundNz = cos30;
+    p.airborne = false;
+    p.vx = 0;
+    p.vy = 0;
+    p.vz = 0;
+
+    world.applyInput(0, { updateId: 1, controlFlags: CONTROL_FLAG_JUMP });
+    world.tick();
+
+    assert.equal(p.airborne, true);
+    assert.ok(
+      Math.abs(p.vx - Math.fround(JUMP_VELOCITY_PER_TICK * -sin30)) < 1e-6,
+      `expected ramp jump vx=${JUMP_VELOCITY_PER_TICK * -sin30}, got ${p.vx}`,
+    );
+    assert.equal(p.vy, 0);
+    assert.ok(
+      Math.abs(p.vz - Math.fround(JUMP_VELOCITY_PER_TICK * cos30)) < 1e-6,
+      `expected ramp jump vz=${JUMP_VELOCITY_PER_TICK * cos30}, got ${p.vz}`,
+    );
+  });
+
+  it("blocks uncrouching and gates jump takeoff under a low ceiling (outputFlags & 4)", () => {
+    const flatFloor = [
+      {
+        minX: -5, maxX: 5, minY: -5, maxY: 5, nx: 0, ny: 0, nz: 1,
+        ax: -5, ay: -5, az: 0, bx: 5, by: -5, bz: 0, cx: 5, cy: 5, cz: 0,
+      },
+      {
+        minX: -5, maxX: 5, minY: -5, maxY: 5, nx: 0, ny: 0, nz: 1,
+        ax: -5, ay: -5, az: 0, bx: 5, by: 5, bz: 0, cx: -5, cy: 5, cz: 0,
+      },
+    ];
+    // Low ceiling over x <= 0.5 at z = 0.60 (fits CROUCH_HEIGHT = 0.50, blocks STANDING_HEIGHT = 0.70).
+    const ceilZ = 0.6;
+    const ceilings: CeilingTri[] = [
+      makeCeilingTri(-5, -5, ceilZ, 0.5, 5, ceilZ, 0.5, -5, ceilZ, 0, 0, -1)!,
+      makeCeilingTri(-5, -5, ceilZ, -5, 5, ceilZ, 0.5, 5, ceilZ, 0, 0, -1)!,
+    ];
+
+    const world = new WorldState(new SbspFloorSampler(flatFloor, [], undefined, ceilings));
+    const p = world.spawnPlayer(0, "Chief", 0);
+    p.position = { x: 0, y: 0, z: 0 };
+    p.floorZ = 0;
+    p.groundNx = 0;
+    p.groundNy = 0;
+    p.groundNz = 1;
+    p.airborne = false;
+    p.crouchScale = 1.0;
+    p.jumpTimer = 10;
+
+    // Release crouch and press jump while under the low ceiling.
+    world.applyInput(0, { updateId: 1, controlFlags: CONTROL_FLAG_JUMP });
+    world.tick();
+
+    assert.equal(p.crouchBlocked, true, "expected uncrouch to be blocked under z=0.60 ceiling");
+    assert.equal(p.crouchScale, 1.0, "expected crouchScale to stay crouched");
+    assert.equal(p.airborne, false, "expected jump takeoff to be skipped when crouchBlocked");
+    assert.equal(p.vz, 0);
+    assert.equal(p.jumpTimer, 10, "expected jumpTimer update to be skipped when crouchBlocked");
+
+    // Move out from under the ceiling (x = 1.5 > 0.5 + radius): uncrouch & jump now succeed.
+    p.position.x = 1.5;
+    world.tick();
+    assert.equal(p.crouchBlocked, false, "expected headroom clear outside ceiling");
+    assert.ok(p.crouchScale < 1.0, "expected crouchScale to ramp down when headroom is clear");
+    assert.equal(p.airborne, true, "expected jump takeoff to succeed once headroom is clear");
+    assert.equal(p.vz, JUMP_VELOCITY_PER_TICK);
+  });
+
+  it("clips velocity across 1-plane slide, 2-plane crease, and 3-plane stop (FUN_004f00f0)", () => {
+    const v = { x: 1, y: 1, z: 1 };
+    const nX = { nx: -1, ny: 0, nz: 0 };
+    const nY = { nx: 0, ny: -1, nz: 0 };
+    const nZ = { nx: 0, ny: 0, nz: -1 };
+
+    const s1 = clipVelocityAgainstPlanes(v, [nX]);
+    assert.equal(s1.activePlaneCount, 1);
+    assert.deepEqual({ vx: s1.vx, vy: s1.vy, vz: s1.vz }, { vx: 0, vy: 1, vz: 1 });
+
+    const s2 = clipVelocityAgainstPlanes(v, [nX, nY]);
+    assert.equal(s2.activePlaneCount, 2);
+    assert.ok(Math.abs(s2.vx) < 1e-6 && Math.abs(s2.vy) < 1e-6 && Math.abs(s2.vz - 1) < 1e-6);
+
+    const s3 = clipVelocityAgainstPlanes(v, [nX, nY, nZ]);
+    assert.equal(s3.activePlaneCount, 3);
+    assert.deepEqual({ vx: s3.vx, vy: s3.vy, vz: s3.vz }, { vx: 0, vy: 0, vz: 0 });
   });
 });

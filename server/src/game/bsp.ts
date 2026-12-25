@@ -105,6 +105,123 @@ export interface CeilingCollisionResult {
   normals: CeilingNormal[];
 }
 
+export interface PillCollisionResult {
+  x: number;
+  y: number;
+  z: number;
+  outVx: number;
+  outVy: number;
+  outVz: number;
+  hit: boolean;
+  hitCeiling: boolean;
+  ceilingZ: number;
+  normals: CeilingNormal[];
+  activePlaneCount: number;
+}
+
+/**
+ * Clips displacement/velocity `disp` against a set of contact plane normals
+ * matching `haloceded.exe` `FUN_004f00f0` / `haloce.exe` `FUN_0050a0c0`:
+ * - 1 plane: slide `v - (v·n)n`
+ * - 2 planes: project onto crease `cross(n0, n1)`
+ * - 3 planes: stop `(0, 0, 0)`
+ */
+export function clipVelocityAgainstPlanes(
+  disp: { x: number; y: number; z: number },
+  normals: readonly CeilingNormal[],
+): { vx: number; vy: number; vz: number; activePlaneCount: number } {
+  const vx0 = disp.x;
+  const vy0 = disp.y;
+  const vz0 = disp.z;
+  if (normals.length === 0) {
+    return { vx: vx0, vy: vy0, vz: vz0, activePlaneCount: 0 };
+  }
+
+  // Track up to 3 active constraint planes (mirroring local_74 in FUN_004f00f0).
+  const active: CeilingNormal[] = [];
+  let vx = vx0;
+  let vy = vy0;
+  let vz = vz0;
+  let creaseX = 0;
+  let creaseY = 0;
+  let creaseZ = 0;
+
+  for (let i = 0; i < normals.length; i++) {
+    const n = normals[i];
+    // Skip duplicate / nearly parallel planes.
+    let dup = false;
+    for (let j = 0; j < active.length; j++) {
+      const a = active[j];
+      if (a.nx * n.nx + a.ny * n.ny + a.nz * n.nz > 0.9999) {
+        dup = true;
+        break;
+      }
+    }
+    if (dup) {
+      continue;
+    }
+
+    // Check if current clipped velocity still moves into this plane.
+    const curDot = vx * n.nx + vy * n.ny + vz * n.nz;
+    if (curDot >= -1e-4) {
+      continue;
+    }
+
+    if (active.length === 0) {
+      // 1-plane slide: v = v0 - (v0·n) * n
+      const d0 = vx0 * n.nx + vy0 * n.ny + vz0 * n.nz;
+      vx = vx0 - d0 * n.nx;
+      vy = vy0 - d0 * n.ny;
+      vz = vz0 - d0 * n.nz;
+      active.push(n);
+    } else if (active.length === 1) {
+      // Check slide along new plane against previous plane.
+      const d0 = vx0 * n.nx + vy0 * n.ny + vz0 * n.nz;
+      const sx = vx0 - d0 * n.nx;
+      const sy = vy0 - d0 * n.ny;
+      const sz = vz0 - d0 * n.nz;
+      const p0 = active[0];
+      if (sx * p0.nx + sy * p0.ny + sz * p0.nz < -1e-4) {
+        // 2-plane crease: project v0 onto cross(n, p0)
+        const cx = n.ny * p0.nz - n.nz * p0.ny;
+        const cy = n.nz * p0.nx - n.nx * p0.nz;
+        const cz = n.nx * p0.ny - n.ny * p0.nx;
+        const cLenSq = cx * cx + cy * cy + cz * cz;
+        if (cLenSq > 1e-8) {
+          const t = (vx0 * cx + vy0 * cy + vz0 * cz) / cLenSq;
+          vx = cx * t;
+          vy = cy * t;
+          vz = cz * t;
+          creaseX = cx;
+          creaseY = cy;
+          creaseZ = cz;
+          active.push(n);
+        } else {
+          vx = sx;
+          vy = sy;
+          vz = sz;
+          active[0] = n;
+        }
+      } else {
+        vx = sx;
+        vy = sy;
+        vz = sz;
+        active[0] = n;
+      }
+    } else {
+      // 2 active planes: check if new plane blocks motion along the crease line.
+      const cDot = creaseX * n.nx + creaseY * n.ny + creaseZ * n.nz;
+      if (Math.abs(cDot) > 1e-5) {
+        // 3-plane stop: complete halt.
+        active.push(n);
+        return { vx: 0, vy: 0, vz: 0, activePlaneCount: 3 };
+      }
+    }
+  }
+
+  return { vx, vy, vz, activePlaneCount: active.length };
+}
+
 export function makeCeilingTri(
   ax: number,
   ay: number,
@@ -412,6 +529,28 @@ const DEFAULT_MAX_STEP_UP = 0.65; // Halo CE biped step-up height margin
 const WALL_GRID_CELL_SIZE = 4.0;
 const WALL_SLIDE_MAX_ITERATIONS = 3;
 const CEILING_SLIDE_MAX_ITERATIONS = 3;
+const PILL_SLIDE_MAX_ITERATIONS = 4;
+
+interface Tri3Like {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  minZ: number;
+  maxZ: number;
+  nx: number;
+  ny: number;
+  nz: number;
+  ax: number;
+  ay: number;
+  az: number;
+  bx: number;
+  by: number;
+  bz: number;
+  cx: number;
+  cy: number;
+  cz: number;
+}
 
 /**
  * Exact closest point on triangle `(t.a, t.b, t.c)` to 3D point `(px, py, pz)`
@@ -421,7 +560,7 @@ function closestPointOnTriangle3D(
   px: number,
   py: number,
   pz: number,
-  t: CeilingTri,
+  t: Tri3Like,
 ): { qx: number; qy: number; qz: number; distSq: number } {
   const abx = t.bx - t.ax;
   const aby = t.by - t.ay;
@@ -638,7 +777,9 @@ function extractCollisionBsp(
       nz /= nLen;
     }
     const isFloorCandidate = nz >= minNormalZ;
-    const isCeilingCandidate = nz <= DEFAULT_CEILING_MAX_NORMAL_Z;
+    // Index ALL downward-facing triangles (nz < 0, including sloped undersides -0.5 < nz < 0)
+    // into the 3D underside/ceiling grid so none are trapped in a 2D-only XY wall pass.
+    const isCeilingCandidate = nz < -1e-4;
     const isWallCandidate = nz < DEFAULT_MAX_WALKABLE_NORMAL_Z && nz > DEFAULT_CEILING_MAX_NORMAL_Z;
     if (!isFloorCandidate && !isWallCandidate && !isCeilingCandidate) {
       continue;
@@ -896,7 +1037,7 @@ export class SbspFloorSampler {
 
   /**
    * Samples the max ground Z across the center `(x, y)` plus 8 perimeter points
-   * at `radius` (default `cyborg_mp.bipd` radius `0.25`), adding a small clearance
+   * at `radius` (default `cyborg_mp.bipd+0x42c` radius `0.2`), adding a small clearance
    * `epsilon` (default `+0.03`) so `0x23` never embeds the biped's foot cylinder
    * beneath a sloped triangle.
    */
@@ -1248,6 +1389,435 @@ export class SbspFloorSampler {
       nz: primaryNz,
       normals,
     };
+  }
+
+  /**
+   * Computes exact closest point between a vertical pill axis segment
+   * `(sx, sy, z0..z1)` and triangle `t`. Returns the triangle point `q`,
+   * the corresponding segment Z `segZ`, and squared 3D distance `distSq`.
+   */
+  private closestPointVerticalSegmentToTri(
+    sx: number,
+    sy: number,
+    z0: number,
+    z1: number,
+    t: Tri3Like,
+  ): { qx: number; qy: number; qz: number; segZ: number; distSq: number } {
+    // 1. Lower sphere center (z0)
+    const c0 = closestPointOnTriangle3D(sx, sy, z0, t);
+    let bestQx = c0.qx;
+    let bestQy = c0.qy;
+    let bestQz = c0.qz;
+    let bestSegZ = z0;
+    let bestDistSq = c0.distSq;
+
+    if (z1 <= z0) {
+      return { qx: bestQx, qy: bestQy, qz: bestQz, segZ: bestSegZ, distSq: bestDistSq };
+    }
+
+    // 2. Upper sphere center (z1)
+    const c1 = closestPointOnTriangle3D(sx, sy, z1, t);
+    if (c1.distSq < bestDistSq) {
+      bestQx = c1.qx;
+      bestQy = c1.qy;
+      bestQz = c1.qz;
+      bestSegZ = z1;
+      bestDistSq = c1.distSq;
+    }
+
+    // 3. Cylinder band: any triangle point with z0 <= qz <= z1 has zero vertical distance,
+    // so the exact closest point in the band is the 2D XY closest point on the Z-slab polygon.
+    const polyLen = clipTriToZSlab(
+      t as WallTri,
+      z0,
+      z1,
+      this.polyOut,
+      this.polyScratch,
+    );
+    if (polyLen > 0) {
+      const cp = closestPointOnPolyXY(this.polyOut, polyLen, sx, sy);
+      if (cp.distSq < bestDistSq) {
+        bestDistSq = cp.distSq;
+        bestQx = cp.qx;
+        bestQy = cp.qy;
+        // Reconstruct Z of the closest point on the triangle plane when inside, or clamp.
+        if (Math.abs(t.nz) > 1e-6) {
+          const pz = t.az - ((cp.qx - t.ax) * t.nx + (cp.qy - t.ay) * t.ny) / t.nz;
+          bestQz = Math.max(z0, Math.min(z1, pz));
+        } else {
+          bestQz = (z0 + z1) * 0.5;
+        }
+        bestSegZ = bestQz;
+      }
+    }
+
+    return { qx: bestQx, qy: bestQy, qz: bestQz, segZ: bestSegZ, distSq: bestDistSq };
+  }
+
+  /**
+   * Unified 3D swept pill collision solver matching `haloceded.exe`
+   * `FUN_004f08f0` + `FUN_004f00f0`.
+   *
+   * Resolves wall/non-walkable planes (`nz >= 0`, honoring `stepUpHeight`) and
+   * ALL downward-facing/ceiling/underside planes (`nz < 0`, including sloped
+   * undersides with `-0.5 < nz < 0`) together using the biped pill's lower
+   * sphere (`z + r`), cylinder, and upper sphere (`z + pillHeight - r`).
+   * Does NOT gate ceiling/underside checks on `z > prevZ`.
+   *
+   * Clips `sweepDisp` against the active plane set (1-plane slide, 2-plane
+   * crease projection, 3-plane stop) and returns the depenetrated position and
+   * clipped velocity/displacement.
+   */
+  resolvePillCollision(
+    prevPos: { x: number; y: number; z: number },
+    sweepDisp: { x: number; y: number; z: number },
+    radius = DEFAULT_BIPED_RADIUS,
+    pillHeight = DEFAULT_STANDING_HEIGHT,
+    stepUpHeight = DEFAULT_STEP_UP_HEIGHT,
+  ): PillCollisionResult {
+    let curX = prevPos.x + sweepDisp.x;
+    let curY = prevPos.y + sweepDisp.y;
+    let curZ = prevPos.z + sweepDisp.z;
+    const normals: CeilingNormal[] = [];
+
+    if (
+      (this.wallTriangles.length === 0 && this.ceilingTriangles.length === 0) ||
+      radius <= 0
+    ) {
+      return {
+        x: curX,
+        y: curY,
+        z: curZ,
+        outVx: sweepDisp.x,
+        outVy: sweepDisp.y,
+        outVz: sweepDisp.z,
+        hit: false,
+        hitCeiling: false,
+        ceilingZ: Infinity,
+        normals,
+        activePlaneCount: 0,
+      };
+    }
+
+    const radiusSq = radius * radius;
+    const headOffset = Math.max(radius, pillHeight - radius);
+    const footOffset = radius;
+    const wallFootOffset = Math.max(radius, stepUpHeight);
+    let hitAny = false;
+    let hitCeiling = false;
+    let primaryCeilingZ = Infinity;
+
+    for (let iter = 0; iter < PILL_SLIDE_MAX_ITERATIONS; iter++) {
+      const stamp = ++this.queryStamp;
+      if (stamp >= 0x7fffffff) {
+        this.seenStamps.fill(0);
+        this.queryStamp = 1;
+      }
+      const cStamp = ++this.ceilQueryStamp;
+      if (cStamp >= 0x7fffffff) {
+        this.ceilSeenStamps.fill(0);
+        this.ceilQueryStamp = 1;
+      }
+
+      const z0Ceil = curZ + footOffset;
+      const z1 = curZ + headOffset;
+      const z0Wall = curZ + stepUpHeight;
+      const z1Wall = curZ + pillHeight;
+
+      const minCx = Math.floor((curX - radius) / WALL_GRID_CELL_SIZE);
+      const maxCx = Math.floor((curX + radius) / WALL_GRID_CELL_SIZE);
+      const minCy = Math.floor((curY - radius) / WALL_GRID_CELL_SIZE);
+      const maxCy = Math.floor((curY + radius) / WALL_GRID_CELL_SIZE);
+
+      let bestPen = 0;
+      let bestNx = 0;
+      let bestNy = 0;
+      let bestNz = 0;
+      let bestIsCeiling = false;
+      let bestQz = Infinity;
+
+      // 1. Check ALL downward-facing / ceiling / underside triangles (nz < 0),
+      //    including sloped undersides (-0.5 < nz < 0), against the full 3D pill.
+      if (this.ceilingTriangles.length > 0) {
+        for (let cx = minCx; cx <= maxCx; cx++) {
+          for (let cy = minCy; cy <= maxCy; cy++) {
+            const bucket = this.ceilingGrid.get(packCellKey(cx, cy));
+            if (!bucket) {
+              continue;
+            }
+            for (let b = 0; b < bucket.length; b++) {
+              const idx = bucket[b];
+              if (this.ceilSeenStamps[idx] === this.ceilQueryStamp) {
+                continue;
+              }
+              this.ceilSeenStamps[idx] = this.ceilQueryStamp;
+
+              const t = this.ceilingTriangles[idx];
+              if (
+                curX + radius < t.minX ||
+                curX - radius > t.maxX ||
+                curY + radius < t.minY ||
+                curY - radius > t.maxY ||
+                z1 + radius < t.minZ ||
+                z0Ceil - radius > t.maxZ
+              ) {
+                continue;
+              }
+
+              const cp = this.closestPointVerticalSegmentToTri(curX, curY, z0Ceil, z1, t);
+              if (cp.distSq >= radiusSq) {
+                continue;
+              }
+
+              const segOff = cp.segZ - curZ;
+              const prevSegZ = prevPos.z + segOff;
+              const prevSigned =
+                (prevPos.x - t.ax) * t.nx + (prevPos.y - t.ay) * t.ny + (prevSegZ - t.az) * t.nz;
+              const curSigned =
+                (curX - t.ax) * t.nx + (curY - t.ay) * t.ny + (cp.segZ - t.az) * t.nz;
+
+              // Only push from front/underside side (or when crossing from front to back).
+              const dist = Math.sqrt(cp.distSq);
+              let pen: number;
+              if (prevSigned >= -1e-4 && curSigned < 0) {
+                pen = radius - curSigned;
+              } else {
+                pen = radius - dist;
+              }
+
+              if (pen > bestPen) {
+                bestPen = pen;
+                bestNx = t.nx;
+                bestNy = t.ny;
+                bestNz = t.nz;
+                bestIsCeiling = true;
+                bestQz = cp.qz;
+              }
+            }
+          }
+        }
+      }
+
+      // 2. Check wall / non-walkable triangles with nz >= 0 (nz < 0 triangles are
+      //    already handled in full 3D by ceilingGrid above).
+      if (this.wallTriangles.length > 0 && z1Wall > z0Wall) {
+        const midZ = (z0Wall + z1Wall) * 0.5;
+        for (let cx = minCx; cx <= maxCx; cx++) {
+          for (let cy = minCy; cy <= maxCy; cy++) {
+            const bucket = this.wallGrid.get(packCellKey(cx, cy));
+            if (!bucket) {
+              continue;
+            }
+            for (let b = 0; b < bucket.length; b++) {
+              const idx = bucket[b];
+              if (this.seenStamps[idx] === this.queryStamp) {
+                continue;
+              }
+              this.seenStamps[idx] = this.queryStamp;
+
+              const t = this.wallTriangles[idx];
+              if (t.nz < -1e-4) {
+                // Handled in full 3D by ceilingGrid above.
+                continue;
+              }
+              if (
+                curX + radius < t.minX ||
+                curX - radius > t.maxX ||
+                curY + radius < t.minY ||
+                curY - radius > t.maxY ||
+                z1Wall <= t.minZ ||
+                z0Wall >= t.maxZ
+              ) {
+                continue;
+              }
+
+              const polyLen = clipTriToZSlab(t, z0Wall, z1Wall, this.polyOut, this.polyScratch);
+              if (polyLen === 0) {
+                continue;
+              }
+
+              const closest = closestPointOnPolyXY(this.polyOut, polyLen, curX, curY);
+              if (closest.distSq >= radiusSq) {
+                continue;
+              }
+
+              const d = Math.sqrt(closest.distSq);
+              const prevDist =
+                (prevPos.x - t.ax) * t.nx + (prevPos.y - t.ay) * t.ny + (midZ - t.az) * t.nz;
+              const curDist =
+                (curX - t.ax) * t.nx + (curY - t.ay) * t.ny + (midZ - t.az) * t.nz;
+
+              // Check whether this is a nearly vertical wall vs a sloped non-walkable face.
+              const useHorizWall = t.nz >= 0 && t.nz < 0.05 && wallFootOffset > 0;
+              let pushNx = useHorizWall ? t.hnx : t.nx;
+              let pushNy = useHorizWall ? t.hny : t.ny;
+              let pushNz = useHorizWall ? 0 : t.nz;
+              let pen: number;
+
+              if (prevDist >= -1e-4 && curDist < 0) {
+                pen = radius + d;
+              } else if (prevDist < -1e-4 && curDist > 0) {
+                pushNx = -pushNx;
+                pushNy = -pushNy;
+                pushNz = -pushNz;
+                pen = radius + d;
+              } else if (d > 1e-6) {
+                const dx = (curX - closest.qx) / d;
+                const dy = (curY - closest.qy) / d;
+                const align = dx * t.hnx + dy * t.hny;
+                if (align > 0.999) {
+                  // Keep plane normal.
+                } else if (align < -0.999) {
+                  pushNx = -pushNx;
+                  pushNy = -pushNy;
+                  pushNz = -pushNz;
+                } else {
+                  pushNx = dx;
+                  pushNy = dy;
+                  pushNz = 0;
+                }
+                pen = radius - d;
+              } else {
+                if (prevDist < -1e-4) {
+                  pushNx = -pushNx;
+                  pushNy = -pushNy;
+                  pushNz = -pushNz;
+                }
+                pen = radius;
+              }
+
+              // Normalize push normal for safe 3D clipping.
+              const pLen = Math.hypot(pushNx, pushNy, pushNz);
+              if (pLen > 1e-6) {
+                pushNx /= pLen;
+                pushNy /= pLen;
+                pushNz /= pLen;
+              }
+
+              if (pen > bestPen) {
+                bestPen = pen;
+                bestNx = pushNx;
+                bestNy = pushNy;
+                bestNz = pushNz;
+                bestIsCeiling = false;
+                bestQz = Infinity;
+              }
+            }
+          }
+        }
+      }
+
+      if (bestPen <= 1e-6) {
+        break;
+      }
+
+      hitAny = true;
+      if (bestIsCeiling && !hitCeiling) {
+        hitCeiling = true;
+        primaryCeilingZ = bestQz;
+      }
+      curX += bestNx * bestPen;
+      curY += bestNy * bestPen;
+      curZ += bestNz * bestPen;
+      normals.push({ nx: bestNx, ny: bestNy, nz: bestNz });
+    }
+
+    if (!hitAny) {
+      return {
+        x: curX,
+        y: curY,
+        z: curZ,
+        outVx: sweepDisp.x,
+        outVy: sweepDisp.y,
+        outVz: sweepDisp.z,
+        hit: false,
+        hitCeiling: false,
+        ceilingZ: Infinity,
+        normals,
+        activePlaneCount: 0,
+      };
+    }
+
+    const clipped = clipVelocityAgainstPlanes(sweepDisp, normals);
+    return {
+      x: curX,
+      y: curY,
+      z: curZ,
+      outVx: clipped.vx,
+      outVy: clipped.vy,
+      outVz: clipped.vz,
+      hit: true,
+      hitCeiling,
+      ceilingZ: primaryCeilingZ,
+      normals,
+      activePlaneCount: clipped.activePlaneCount,
+    };
+  }
+
+  /**
+   * Checks whether standing-height clearance exists above `pos` (used when
+   * crouched and crouch is released, mirroring `FUN_00510ff0` outputFlags & 4).
+   * Returns `false` if any downward-facing triangle (`nz < 0`) penetrates the
+   * standing pill `[pos.z + r, pos.z + standingHeight - r]` with radius `r`.
+   */
+  hasStandingHeadroom(
+    pos: { x: number; y: number; z: number },
+    radius = DEFAULT_BIPED_RADIUS,
+    standingHeight = DEFAULT_STANDING_HEIGHT,
+  ): boolean {
+    if (this.ceilingTriangles.length === 0 || radius <= 0) {
+      return true;
+    }
+
+    const z0 = pos.z + radius;
+    const z1 = pos.z + Math.max(radius, standingHeight - radius);
+    const radiusSq = radius * radius - 1e-6;
+
+    const stamp = ++this.ceilQueryStamp;
+    if (stamp >= 0x7fffffff) {
+      this.ceilSeenStamps.fill(0);
+      this.ceilQueryStamp = 1;
+    }
+
+    const minCx = Math.floor((pos.x - radius) / WALL_GRID_CELL_SIZE);
+    const maxCx = Math.floor((pos.x + radius) / WALL_GRID_CELL_SIZE);
+    const minCy = Math.floor((pos.y - radius) / WALL_GRID_CELL_SIZE);
+    const maxCy = Math.floor((pos.y + radius) / WALL_GRID_CELL_SIZE);
+
+    for (let cx = minCx; cx <= maxCx; cx++) {
+      for (let cy = minCy; cy <= maxCy; cy++) {
+        const bucket = this.ceilingGrid.get(packCellKey(cx, cy));
+        if (!bucket) {
+          continue;
+        }
+        for (let b = 0; b < bucket.length; b++) {
+          const idx = bucket[b];
+          if (this.ceilSeenStamps[idx] === this.ceilQueryStamp) {
+            continue;
+          }
+          this.ceilSeenStamps[idx] = this.ceilQueryStamp;
+
+          const t = this.ceilingTriangles[idx];
+          if (
+            pos.x + radius < t.minX ||
+            pos.x - radius > t.maxX ||
+            pos.y + radius < t.minY ||
+            pos.y - radius > t.maxY ||
+            z1 + radius < t.minZ ||
+            z0 - radius > t.maxZ
+          ) {
+            continue;
+          }
+
+          const cp = this.closestPointVerticalSegmentToTri(pos.x, pos.y, z0, z1, t);
+          if (cp.distSq < radiusSq) {
+            return false;
+          }
+        }
+      }
+    }
+
+    return true;
   }
 
   /**

@@ -38,7 +38,18 @@ flowchart TD
 - **Input Packing:** `FUN_0045c0f0` → `FUN_00477130` → `FUN_00566eb0` packs local player input into the action ring buffer and wire message `0x0d`.
 - **Client Movement Gate:** Normal-tick local player movement (`FUN_00476c30` → `FUN_00566eb0`) is gated behind `FUN_00475c90`, which returns `0` while `DAT_00692ea0` remains `-1`. Only the `0x26` handler (`FUN_004dd160`) calls `FUN_00476070` to insert the update and advance `DAT_00692ea0` to `update_id` (see [17_server_updates_26_and_23.md](17_server_updates_26_and_23.md)).
 - **Biped Physics Pipeline:** Object update dispatches `FUN_00565a70` / `FUN_0055c560` → `FUN_00560490` (throttle unpacking, crouch ramp, desired speed/accel) → `FUN_00562490` (slope projection, velocity ramp, position integration, gravity, floor/wall/ceiling collision via `FUN_0050a8c0` + `FUN_0050a0c0`) → `FUN_00562150` (jump cooldown timer and held-jump check) → `FUN_005621b0` (jump takeoff velocity assignment).
-- **Critical Ordering:** Vertical integration and floor clamping in `FUN_00562490` run **before** `FUN_00562150` / `FUN_005621b0`.
+- **Critical Ordering:** Gravity (`vz -= _DAT_005ad5bc`), 3D swept pill collision resolution (`FUN_004f08f0` + `FUN_004f00f0`), `local_614` subtraction, floor clamping, and uncrouch headroom checking (`outputFlags & 4`) in `FUN_00510ff0` / `FUN_00562490` run **before** `FUN_00510cb0` / `FUN_00562150` → `FUN_00510d10` / `FUN_005621b0`.
+
+### 1.1.1 Verified `haloce.exe` ↔ `haloceded.exe` Function Mapping
+
+| `haloce.exe` | `haloceded.exe` | Role |
+| --- | --- | --- |
+| `FUN_00560490` | `FUN_0050eff0` | Biped physics update: throttle/desired speed/accel using start-of-tick `crouchScale`, crouch ramp (`bipd+0x4cc`), airborne `local_614` crouch-shift offset, calls `FUN_00510ff0`, skips `FUN_00510cb0` when `outputFlags & 4` is set. |
+| `FUN_00562490` | `FUN_00510ff0` | Slope tangent projection, velocity ramp, airborne gravity **before** sweep (`-_DAT_005ad5bc`), folds `local_614` into `sweepDisp.z`, calls `FUN_004f08f0`, subtracts `local_614` back out of `outVel.z`, floor/ground selection, and standing-height uncrouch headroom check (`outputFlags |= 4`). |
+| `FUN_0050a8c0` | `FUN_004f08f0` | Swept 3D pill collision entry and contact-plane collection. |
+| `FUN_0050a0c0` | `FUN_004f00f0` | Iterative 3D contact-plane slide solver: 1-plane slide `v - (v·n)n`, 2-plane crease projection along `cross(n0, n1)`, 3-plane complete stop `(0, 0, 0)`. |
+| `FUN_00562150` | `FUN_00510cb0` | Grounded jump cooldown timer (`obj+0x504`, capped at `0x7f`) and held-jump check (`> 5`). |
+| `FUN_005621b0` | `FUN_00510d10` | Jump takeoff impulse along current ground normal `n`: if `dot(v, n) < jumpVel`, adds `(jumpVel - dot(v, n)) * n`. |
 
 ### 1.2 `0x23` Reconciliation Loop
 
@@ -58,11 +69,20 @@ flowchart TD
 | --- | --- | --- |
 | `DAT_006b47b0` | Network mode | Distinguishes client/host/local simulation paths. |
 | `DAT_0068cd70` | `game_time_globals` | Active tick state / timing globals. |
-| `DAT_00637be4` | Gravity (`float`) | `0x3b69a5c8` = `0.0035651792` wu/tick² (subtracted from `vz` each airborne tick). |
+| `DAT_00637be4` (`haloceded.exe`: `_DAT_005ad5bc`) | Gravity (`float`) | `0x3b69a5c8` = `0.0035651792f` wu/tick² (subtracted from `vz` each airborne tick **before** collision sweep). |
 | `DAT_00692ea0` | Movement gate tick index | Starts at `-1`; advanced to `update_id` only by `0x26` handler `FUN_004dd160` → `FUN_00476070`. |
 | `DAT_00815918` | `players_globals` | Offset `+0x11` is input inhibit flag. |
 | `DAT_00815920` | `players` table | Datum array of runtime player structs. |
 | `DAT_007fb710` | `object_table` | Datum array of runtime object/unit/biped structs. |
+
+#### Verified `haloceded.exe` Floating-Point Constants
+
+| Address | Raw Hex (IEEE-754 f32) | Value | Role |
+| --- | --- | --- | --- |
+| `_DAT_005ad5bc` | `0x3b69a5c8` | `0.0035651792f` | Gravity per tick² subtracted from `vz` before sweep (`FUN_00510ff0`). |
+| `DAT_0056b088` | `0x3c000000` | `1/128` (`0.0078125f`) | Ground-contact downward bias along ground normal (`FUN_00510ff0`). |
+| `DAT_0056b1a0` | `0x40000000` | `2.0f` | Scalar constant in `haloceded.exe` `.rdata`. |
+| literal in `FUN_0050eff0` | `0x3d088889` | `Math.fround(1 / 30)` (`0.033333335f`) | Fixed 30 Hz simulation timestep multiplier (`TICK_DT`). |
 
 ### 2.2 Player Struct Offsets (`DAT_00815920` entries)
 
@@ -121,7 +141,7 @@ Consumed by `haloce.exe` `FUN_00560490` and mirrored in [world.ts](../server/src
 | `bipd+0x3b4` | — | `0.07` | Jump upward velocity per tick (`JUMP_VELOCITY_PER_TICK`) |
 | `bipd+0x424` | `0x3f333333` | `0.7` | Standing collision height (`STANDING_HEIGHT`) |
 | `bipd+0x428` | `0x3f000000` | `0.5` | Crouched collision height (`CROUCH_HEIGHT`) |
-| `bipd+0x42c` | — | `0.2` | Collision cylinder/pill radius (`DEFAULT_BIPED_RADIUS`)* |
+| `bipd+0x42c` | — | `0.2` | Collision cylinder/pill radius (`DEFAULT_BIPED_RADIUS`) |
 | `bipd+0x4cc` | `0x3e2aaaab` | `1/6` (`0.16666667f`) | Crouch transition step per tick (`CROUCH_TRANSITION_PER_TICK`, 6 ticks full) |
 | `bipd+0x4d0` | `0x3f3504f3` | `0.70710677` (`cos 45°`) | Max walkable floor normal Z (`MAX_WALKABLE_NORMAL_Z`) |
 | `bipd+0x4d4` | `0xbeaf1d43` | `-0.34202012` (`-sin 20°`) | Downhill slope scaling start (`SLOPE_DOWN_START`) |
@@ -129,13 +149,12 @@ Consumed by `haloce.exe` `FUN_00560490` and mirrored in [world.ts](../server/src
 | `bipd+0x4dc` | `0x3eaf1d43` | `+0.34202012` (`+sin 20°`) | Uphill slope scaling start (`SLOPE_UP_START`) |
 | `bipd+0x4e0` | `0x3f3504f3` | `+0.70710677` (`+sin 45°`) | Uphill slope scaling max (`SLOPE_UP_MAX`) |
 
-*\*A stale JSDoc comment on `sampleFloorFootprint` in [bsp.ts](../server/src/game/bsp.ts#L899) still mentions `0.25`; the authoritative constant is `DEFAULT_BIPED_RADIUS = Math.fround(0.2)`.*
-
 ### 3.3 Additional Physics & Server Parameters
 
 | Constant | Value | Source / Notes |
 | --- | --- | --- |
-| `GRAVITY_PER_TICK_SQ` | `0.0035651792` | `haloce.exe` `DAT_00637be4` (`0x3b69a5c8`) |
+| `GRAVITY_PER_TICK_SQ` | `Math.fround(0.0035651792)` | `haloceded.exe` `_DAT_005ad5bc` / `haloce.exe` `DAT_00637be4` (`0x3b69a5c8`) |
+| `TICK_DT` | `Math.fround(1 / 30)` (`0.033333335f`) | Fixed 30 Hz timestep factor used in `FUN_0050eff0` |
 | `JUMP_COOLDOWN_TICKS` | `5` | `FUN_00562150` requires `jumpTimer > 5` (6-tick grounded cooldown) |
 | `DEFAULT_STEP_UP_HEIGHT` | `0.25` | Server wall-test bottom margin (ignores low ledges below step-up height) |
 | `DEFAULT_MAX_STEP_UP` | `0.65` | Server floor-sampler ceiling margin (`refZ + maxStepUp`) |
@@ -147,26 +166,28 @@ Consumed by `haloce.exe` `FUN_00560490` and mirrored in [world.ts](../server/src
 
 ## 4. Per-Tick Biped Physics Rules & Order of Operations
 
-Matches `WorldState.stepPlayer` in [world.ts](../server/src/game/world.ts#L253-L530) and verified against `haloce.exe` / `captures/halo_move.pcap`:
+Matches `WorldState.stepPlayer` in [world.ts](../server/src/game/world.ts) and verified against `haloceded.exe` (`FUN_0050eff0` → `FUN_00510ff0` → `FUN_004f08f0`/`FUN_004f00f0` → `FUN_00510cb0`/`FUN_00510d10`) and `captures/halo_move.pcap`. All per-tick constants, `TICK_DT = Math.fround(1 / 30)`, `vx/vy/vz`, `position`, and `crouchScale` updates are wrapped with `Math.fround()` for IEEE-754 float32 parity.
 
-1. **Snapshot Previous Position:** Store `prevPosition = position` (tick `N - 1`) before integrating tick `N`. Record `onGroundBefore = !airborne`.
+1. **Start-of-Tick Snapshot (`FUN_0050eff0`):**
+   - Store `prevPosition = position` (tick `N - 1`) and `onGroundBefore = !airborne`.
+   - Snapshot `startCrouchScale = Math.fround(crouchScale)` and compute the sweep `pillHeight = STANDING_HEIGHT + (CROUCH_HEIGHT - STANDING_HEIGHT) * startCrouchScale` **before** ramping `crouchScale`.
 2. **Digital Throttle Unpacking (`FUN_004d7b60`):**
    - 4-bit wire mask: bit 3 (`0x8`) forward, bit 2 (`0x4`) back, bit 1 (`0x2`) left, bit 0 (`0x1`) right.
    - `fwd = (+forward) - (-back)`, `strafe = (+left) - (-right)`.
    - Normalize `(fwd, strafe)` onto the unit circle if `hypot(fwd, strafe) >= 0.0001`; otherwise zero both. Diagonal inputs therefore have component magnitude `1/√2 ≈ 0.7071`.
-3. **Independent Axis Scaling & Yaw Basis (`FUN_00560490` + `FUN_00562490`):**
-   - Using the **start-of-tick** `c = crouchScale` (`invC = 1 - c`):
+3. **Desired Velocity & Yaw Basis (`FUN_0050eff0` + `FUN_00510ff0`):**
+   - Using **start-of-tick** `c = startCrouchScale` (`invC = 1 - c`) and `TICK_DT = Math.fround(1 / 30)`:
      - `fwdMax = (fwd > 0) ? (0.9 * c + 2.25 * invC) : (0.65 * c + 2.0 * invC)`
      - `strafeMax = 0.6 * c + 2.0 * invC`
-     - `localFwd = fwd * (fwdMax / 30)`, `localStrafe = strafe * (strafeMax / 30)`.
+     - `localFwd = fwd * fwdMax * TICK_DT`, `localStrafe = strafe * strafeMax * TICK_DT`.
    - World-space horizontal basis: forward along `(cos yaw, sin yaw)`, left strafe along `(-sin yaw, cos yaw)`.
    - `horizVx = cosY * localFwd - sinY * localStrafe`, `horizVy = sinY * localFwd + cosY * localStrafe`.
-   - Note: because forward (`2.25`) and strafe (`2.0`) scale independently after unit-circle normalization, diagonal `W+A` speed is strictly less than cardinal forward speed `0.075` wu/tick.
-4. **Velocity Acceleration Ramp (`FUN_00562490`):**
-   - `maxAccel = onGroundBefore ? ((0.16 / 30) * c + (0.32 / 30) * invC) : (0.035 / 30)`.
+   - Because forward (`2.25`) and strafe (`2.0`) scale independently after unit-circle normalization, diagonal `W+A` speed is strictly less than cardinal forward speed `0.075` wu/tick.
+4. **Acceleration Ramp & Pre-Sweep Gravity (`FUN_00510ff0`):**
+   - `maxAccel = onGroundBefore ? ((0.16 * TICK_DT) * c + (0.32 * TICK_DT) * invC) : (0.035 * TICK_DT)`.
    - **Grounded (`onGroundBefore && groundNz > 0.0001`):**
      - Project desired direction onto the ground tangent plane: `dirZ = -(dirX * groundNx + dirY * groundNy) / groundNz`, then normalize `(dirX, dirY, dirZ)` in 3D.
-     - Compute asymmetric slope speed multiplier `computeSlopeSpeedScale(dirZ)` (`0x005629d4..0x00562a6a`):
+     - Compute asymmetric slope speed multiplier `computeSlopeSpeedScale(dirZ)`:
        - `dirZ <= -sin 45°` → `1.25`
        - `-sin 45° < dirZ < -sin 20°` → linear interpolation from `1.0` to `1.25`
        - `-sin 20° <= dirZ <= +sin 20°` → `1.0`
@@ -174,34 +195,33 @@ Matches `WorldState.stepPlayer` in [world.ts](../server/src/game/world.ts#L253-L
        - `dirZ >= +sin 45°` → `0.65`
      - `targetV = dir * (hypot(localFwd, localStrafe) * slopeScale)`.
      - Clamp 3D velocity delta `targetV - v` to magnitude `maxAccel`.
-   - **Airborne:** Clamp 2D horizontal velocity delta `(horizVx - vx, horizVy - vy)` to `AIR_ACCEL_PER_TICK` (`0.035 / 30`). `vz` is untouched here.
-5. **Crouch Transition Ramp (`+0x50c`, `FUN_00560490`):**
+   - **Airborne:** Clamp 2D horizontal velocity delta `(horizVx - vx, horizVy - vy)` to `AIR_ACCEL_PER_TICK` (`0.035 * TICK_DT`), then apply `vz -= GRAVITY_PER_TICK_SQ` (`_DAT_005ad5bc` = `0.0035651792f`) **before** the collision sweep.
+5. **Crouch Transition Ramp & `local_614` Offset (`FUN_0050eff0`):**
    - Step `crouchScale` linearly toward `1.0` (if `CONTROL_FLAG_CROUCH` held) or `0.0` (released) by `1/6` (`0x3e2aaaab`) per tick, snapping cleanly at the bounds (`6` ticks full transition).
-   - Track `deltaCrouchScale = crouchScale - prevCrouchScale`.
-6. **Horizontal Move & Wall/Floor Resolution:**
-   - Candidate `(nextX, nextY) = (x + vx, y + vy)`.
-   - Run `resolveWallCollision` using `radius = 0.2`, `capsuleHeight = 0.7 * (1 - c) + 0.5 * c`, `stepUpHeight = 0.25`. On hit, apply depenetrated `(x, y)` and clip horizontal velocity against each returned normal (`if v·n < 0: v -= (v·n)n`).
-   - Sample floor at `(nextX, nextY, z)` with `minWalkableNormalZ = cos 45°`.
-     - If hit is non-walkable and `sample.z > z + 0.05`, reject horizontal move and zero `(vx, vy, vz)` (re-sampling current floor).
-     - Otherwise commit `(nextX, nextY)`. If grounded and the center dropped (`!sample || z - sample.z > 0.05`), check `sampleFloorFootprint` (`radius = 0.2`, `epsilon = 0`) so the biped remains supported while any point of its `0.2`-radius base overlaps a walkable ledge surface.
-7. **Vertical Integration, Ceiling Slide & Ledge Step-Off (`FUN_00562490`):**
-   - **Downhill Stickiness:** A grounded player on a walkable slope (`groundNz >= cos 45°`) stays grounded when `z - floorZ <= max(0.02, |vz| + 0.01, slopeStepDown + 0.01)`, where `slopeStepDown = max(0, -(vx * groundNx + vy * groundNy) / groundNz)`.
-   - **Airborne Branch:**
-     1. `vz -= GRAVITY_PER_TICK_SQ` (`0.0035651792`), then `z += vz`.
-     2. **Airborne crouch-jump Z offset (`local_614` in `FUN_00560490`):** if `|deltaCrouchScale| > 0.01`, add `(0.7 - 0.5) * deltaCrouchScale` (`+0.2 * Δc`) to `z`.
-     3. If `z > prevZ`, run `resolveCeilingCollision`; push `(x, y, z)` along each 3D contact normal and clip full 3D velocity (`if v·n < 0: v -= (v·n)n`, matching `FUN_0050a0c0`).
-     4. If `z <= floorZ`, clamp `z = floorZ`, `vz = 0`, `airborne = false`.
-   - **Ledge Step-Off Branch (`LAB_00563504`):** When grounded and `z - floorZ > 0` without `staysGroundedOnSlope`, preserve `(vx, vy)`, set `airborne = true`, `vz = 0`, and **defer gravity until the next tick**.
-   - **Grounded Branch:** Clamp `z = floorZ`.
-8. **Jump Initiation — Runs AFTER Integration (`FUN_00562150` → `FUN_005621b0`):**
-   - Only when `!airborne` (after step 7): increment `jumpTimer` (`+0x504`), capped at `127` (`0x7f`).
+   - Compute `deltaCrouch = crouchScale - startCrouchScale`.
+   - Compute `local614 = (airborne && Math.abs(deltaCrouch) > 0.01) ? (STANDING_HEIGHT - CROUCH_HEIGHT) * deltaCrouch : 0`.
+6. **Unified 3D Pill Sweep, Floor Clamp & `local_614` Subtraction (`FUN_004f08f0` / `FUN_004f00f0`):**
+   - Form `sweepDisp = (vx, vy, vz + local614)` and run `resolvePillCollision(prevPos, sweepDisp, 0.2, pillHeight, 0.25)` using **start-of-tick** `pillHeight`.
+   - All `nz < 0` downward-facing/ceiling/underside triangles (including sloped undersides with `-0.5 < nz < 0`) are resolved in 3D against the full pill (lower sphere `z + r`, cylinder, upper sphere `z + pillHeight - r`) without gating on `z > prevZ`.
+   - Clip `sweepDisp` against the active plane set matching `FUN_004f00f0` (1-plane slide `v - (v·n)n`, 2-plane crease projection along `cross(n0, n1)`, 3-plane stop `(0, 0, 0)`).
+   - Subtract `local614` back out of persistent vertical velocity: `vz = outVel.z - local614`.
+   - Sample floor at `(nextX, nextY, prevPos.z)` with `minWalkableNormalZ = cos 45°`. Reject horizontal move and zero `(vx, vy, vz)` if non-walkable and `sample.z > prevPos.z + 0.05`. If grounded and the center drops (`!sample || prevPos.z - sample.z > 0.05`), check `sampleFloorFootprint` (`radius = 0.2`, `epsilon = 0`).
+   - **Floor clamping / ledge step-off:**
+     - **Airborne:** if `z <= floorZ`, clamp `z = floorZ`, `vz = 0`, `airborne = false`.
+     - **Ledge step-off (`LAB_00563504`):** when grounded and `dropBelowPrevZ > 0` without `staysGroundedOnSlope`, preserve `(vx, vy)`, set `airborne = true`, `vz = 0`, keep `z = prevPos.z`, and defer gravity until the next tick.
+     - **Grounded:** clamp `z = floorZ`.
+7. **Uncrouch Headroom Check (`outputFlags & 4` in `FUN_00510ff0`):**
+   - When `crouchScale !== 0` and crouch is released, call `hasStandingHeadroom(position, 0.2, STANDING_HEIGHT)` against all `nz < 0` ceiling/underside triangles.
+   - If blocked: keep crouched (`crouchScale = startCrouchScale`), set `crouchBlocked = true`, and **skip** step 8 (jump timer & takeoff).
+8. **Jump Timer & Ground-Normal Takeoff (`FUN_00510cb0` → `FUN_00510d10`):**
+   - Only when `!crouchBlocked && !airborne`: increment `jumpTimer` (`+0x504`), capped at `127` (`0x7f`).
    - If `CONTROL_FLAG_JUMP` is **held** (no rising-edge requirement — allows continuous bunny-hopping) **and** `jumpTimer > 5` (6th grounded tick):
-     - If `vz < 0.07`, set `vz = 0.07` (`bipd+0x3b4`).
+     - Let `n = (groundNx, groundNy, groundNz)` and `vn = dot(v, n)`.
+     - If `vn < 0.07` (`bipd+0x3b4`), apply impulse `v += (0.07 - vn) * n` (equivalent to `vz = 0.07` on flat ground; exact on walkable ramps).
      - Set `airborne = true` and reset `jumpTimer = 0`.
-     - Do **not** modify `z` or subtract gravity on takeoff tick `T`.
-   - **Discrete Jump Arc (`v0 = 0.07`, `g = 0.0035651792`):**
+   - **Discrete Jump Arc (`v0 = 0.07`, `g = 0.0035651792f`):**
      - Tick `T`: `z = floorZ`, `vz = 0.07`, `airborne = true`, `jumpTimer = 0`.
-     - Tick `T + 1`: `vz = 0.07 - g = 0.0664348208`, `z = floorZ + vz`.
+     - Tick `T + 1`: `vz = 0.07 - g = 0.0664348208f`, `z = floorZ + vz`.
      - Apex: tick `T + 19` (`sum_{k=1}^{19} (v0 - k·g) ≈ 0.652616` wu).
      - Landing: ticks `T + 38..41` on flat ground (grounded tick `1` sets `jumpTimer = 1`).
 9. **Counters:** Increment `inputTickCounter` and advance 4-bit `remoteSeq`.
@@ -244,10 +264,10 @@ Implemented in [bsp.ts](../server/src/game/bsp.ts) (`SbspFloorSampler`).
 | Class | Normal Z Criterion | Stored Representation |
 | --- | --- | --- |
 | **Floor candidate** | `nz >= 0.25` | `FloorTri` with upward-oriented unit normal. **Walkable** if `nz >= 0.70710677` (`cos 45°`). |
-| **Wall candidate** | `-0.5 < nz < 0.70710677` | `WallTri` with normalized horizontal normal `(hnx, hny)` and full 3D normal. |
-| **Ceiling candidate** | `nz <= -0.5` | `CeilingTri` with downward 3D normal (`nz < 0`); covers flat ceilings (`nz <= -0.95`) and angled undersides/tree branches. |
+| **Wall candidate** | `-0.5 < nz < 0.70710677` | `WallTri` with normalized horizontal normal `(hnx, hny)` and full 3D normal (legacy 2D API compatibility; `nz < 0` faces are skipped in `resolvePillCollision` in favor of `ceilingGrid`). |
+| **Ceiling / Underside candidate** | `nz < 0` (`nz < -1e-4`) | `CeilingTri` with downward 3D normal (`nz < 0`); covers flat ceilings (`nz <= -0.95`), shallow undersides (`nz <= -0.5`), and steep sloped undersides (`-0.5 < nz < 0`). |
 
-*(The band `0.25 <= nz < 0.70710677` is intentionally indexed as both a non-walkable floor sample and a wall face.)*
+*(The band `0.25 <= nz < 0.70710677` is intentionally indexed as both a non-walkable floor sample and a wall face; the band `-0.5 < nz < 0` is indexed into `ceilingGrid` so it is always resolved in 3D.)*
 
 - **Spatial Grid:** Walls and ceilings are indexed in separate 2D XY uniform grids (`WALL_GRID_CELL_SIZE = 4.0`) with monotonic integer stamp deduplication (`seenStamps` / `ceilSeenStamps`).
 
@@ -258,30 +278,33 @@ Biped collision volume: radius `r = 0.2` (`bipd+0x42c`), height `h = 0.7 * (1 - 
 - **Floor Sampling (`sampleFloor` / `sampleFloorFootprint`):**
   - 2D barycentric point-in-triangle test selecting the highest floor triangle with `z <= refZ + maxStepUp` (`0.65`).
   - Footprint sampling evaluates the center plus 8 perimeter points at radius `0.2` (`45°` spacing), returning max `z + epsilon` (`epsilon = 0.03` by default; `0` for ledge edge support).
-- **Wall Resolution (`resolveWallCollision`):**
-  - Vertical cylinder `[z + stepUpHeight, z + height]` (`stepUpHeight = 0.25`).
-  - Each candidate wall triangle is clipped to the Z slab via Sutherland-Hodgman clipping, then tested against the 2D XY closest point on the resulting convex polygon.
-  - Front/back plane-crossing check prevents tunneling (`pen = radius + d` when crossing from front to back or vice versa).
-  - Up to **3 deepest-penetration iterations** push `(x, y)` out along `(pushNx, pushNy)` and record normals for 2D velocity clipping: `v' = v - (v·n)n`.
-- **Ceiling / Underside Resolution (`resolveCeilingCollision`):**
-  - Triggered when airborne and moving upward (`z > prevZ`).
-  - Models the biped pill's top hemisphere: center `(x, y, z + height - radius)`, radius `0.2`.
-  - Exact 3D closest point on triangle via Ericson's Voronoi region test (RTCD §5.1.5) with front/back signed-plane crossing check (`pen = radius - curSigned`).
-  - Up to **3 deepest-penetration iterations** push `(x, y, z)` out along the full 3D contact normal `(nx, ny, nz)`.
-  - `world.ts` applies full 3D velocity slide matching `haloce.exe` `FUN_0050a0c0`: for each contact normal with `v·n < 0`, `v' = v - (v·n)n`.
+- **Unified 3D Pill Resolution (`resolvePillCollision`):**
+  - Invoked every tick by `WorldState.stepPlayer` with start-of-tick `pillHeight`, `sweepDisp = (vx, vy, vz + local614)`, and no `z > prevZ` gating.
+  - Tests lower sphere (`z + r`), cylinder band (exact Z-slab polygon XY distance), and upper sphere (`z + pillHeight - r`) against both `ceilingGrid` (all `nz < 0` triangles in full 3D) and `wallGrid` (`nz >= 0` triangles honoring `stepUpHeight`).
+  - Clips `sweepDisp` via `clipVelocityAgainstPlanes` matching `FUN_004f00f0`: 1-plane slide `v - (v·n)n`, 2-plane crease projection along `cross(n0, n1)`, and 3-plane complete stop `(0, 0, 0)`.
+- **Standing Headroom Check (`hasStandingHeadroom`):**
+  - Tests the standing pill (`[z + r, z + STANDING_HEIGHT - r]`) against all `nz < 0` triangles in `ceilingGrid` when crouched and crouch is released (`outputFlags & 4`).
+- **Legacy Direct Queries (`resolveWallCollision` / `resolveCeilingCollision`):** Retained for backward compatibility with direct callers; `resolveCeilingCollision` also benefits from `ceilingGrid` indexing all `nz < 0` triangles.
 
 ---
 
 ## 6. Known Parity Gaps / Open Work
 
-- **Split vs. Unified 3D Pill Sweep:** Current collision splits floor (point / 9-point footprint), wall (vertical cylinder with `stepUpHeight = 0.25`), and ceiling (top hemisphere, upward-only `z > prevZ`). Full `haloce.exe` swept 3D pill-vs-triangle contacts — including lateral movement into sloped ceilings, downward/head-glancing contacts, and continuous anti-tunneling at high speeds — are not yet unified.
-- **Steep-Slope Velocity Response:** When a floor sample ahead is non-walkable and `sample.z > z + 0.05`, `world.ts` currently zeroes `(vx, vy, vz)` outright rather than projecting/sliding velocity tangentially along the slope.
+### Recently Resolved (Matches `haloceded.exe` `FUN_0050eff0` → `FUN_00510ff0` → `FUN_004f08f0`/`FUN_004f00f0` → `FUN_00510cb0`/`FUN_00510d10`)
+
+- ✅ **Exact 30 Hz Tick Ordering:** Start-of-tick `crouchScale` / `pillHeight` snapshot before ramping; pre-sweep gravity (`-_DAT_005ad5bc`); `local_614` folded into `sweepDisp.z` and subtracted back out of `p.vz` after clipping.
+- ✅ **Unified 3D Pill & Underside Resolution:** All `nz < 0` triangles (including `-0.5 < nz < 0` sloped undersides) are indexed in `ceilingGrid` and resolved in full 3D without `z > prevZ` gating using the lower sphere, cylinder, and upper sphere with 1-plane slide, 2-plane crease projection, and 3-plane stop (`FUN_004f00f0`).
+- ✅ **Uncrouch Headroom Gate & Ground-Normal Jump:** Standing-height clearance check blocks uncrouching and skips jump timer/takeoff (`outputFlags & 4`); jump takeoff applies `(jumpVel - dot(v, n)) * n` along the ground normal (`FUN_00510d10`).
+- ✅ **Float32 Precision & JSDoc Drift:** `TICK_DT = Math.fround(1 / 30)` (`0.033333335f`), per-tick constants, and `vx/vy/vz`/`position`/`crouchScale` updates wrapped in `Math.fround()`. Fixed stale `0.25` radius JSDoc comment in `bsp.ts`.
+
+### Remaining Open Work
+
+- **Continuous Swept TOI (Anti-Tunneling):** `resolvePillCollision` currently performs iterative discrete depenetration at `prevPos + sweepDisp` with front/back plane-crossing checks rather than exact swept time-of-impact (`t ∈ [0, 1]`) ray/capsule casting matching `FUN_004ee4f0` at extreme velocities.
+- **Steep-Slope Velocity Response:** When a floor sample ahead is non-walkable and `sample.z > prevPos.z + 0.05`, `world.ts` currently zeroes `(vx, vy, vz)` outright rather than projecting/sliding velocity tangentially along the slope.
 - **Floor Spatial Indexing:** `sampleFloor` linearly scans all floor triangles; unlike walls and ceilings, floors are not yet placed in a 2D XY spatial grid.
 - **Empirical Step-Up Constants:** `DEFAULT_STEP_UP_HEIGHT` (`0.25`) and `DEFAULT_MAX_STEP_UP` (`0.65`) are empirical server values; exact `bipd` step-up tag offsets and stair-smoothing rules have not been confirmed from `haloce.exe`.
 - **Static World Geometry Only:** No dynamic/moving objects, `bipd`-vs-`bipd` collision/pushing, elevators/devices/machinery, teleporters, water/physics volumes, or BSP/portal PVS acceleration.
 - **Unimplemented Gameplay Physics:** Vehicles (`0x05`, `0x09`, `0x1e`, `0x24`, `0x28`, `0x2a`), weapons/projectiles/grenades (`0x03`, `0x1f`, `0x20`), melee/damage/knockback/fall damage (`0x0b`, `0x0c`), death/respawn state machine, dynamic `player+0x6c` speed multipliers (flag/oddball/overshield), and server-side `0x26` input-queue replay / lag compensation.
-- **Numeric Precision & Minor Repo Drift:**
-  - `world.ts` uses JS `float64` arithmetic in several integration steps rather than strict IEEE-754 `float32` (`Math.fround`) everywhere.
-  - `bsp.ts` line 899 JSDoc comment reads `0.25` while `DEFAULT_BIPED_RADIUS` is `0.2` (`bipd+0x42c`).
+- **Remaining Minor Repo Drift:**
   - `BLOODGULCH_SPAWN_POINTS` in `world.ts` hardcodes only the first 16 of 72 `scnr+0x354` entries.
 - **Multi-Map & Trace Coverage:** Automated physics/collision tests currently exercise only `bloodgulch.map` (not `beavercreek.map`, `sidewinder.map`, `boardingaction.map`, etc.). Raw `.map` IEEE-754 hex encodings for `bipd+0x3b4`, `bipd+0x42c`, and the 9 `matg` floats, plus standalone RE trace documents for the runtime globals/offsets in §2, have not yet been captured in `docs/`.
