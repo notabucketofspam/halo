@@ -45,6 +45,13 @@ export const SLOPE_UP_MAX = Math.fround(0.70710677); // bipd+0x4e0 = 0x3f3504f3 
 export const SLOPE_UP_SCALE = Math.fround(0.65); // bipd+0x370 = 0x3f266666 (uphill min speed scale)
 export const JUMP_VELOCITY_PER_TICK = Math.fround(0.07); // bipd+0x3b4 (FUN_00510d10 / FUN_005621b0)
 export const JUMP_COOLDOWN_TICKS = 5; // FUN_00510cb0 / FUN_00562150 requires jumpTimer > 5 (6-tick cooldown)
+export const SOFT_LANDING_VELOCITY = Math.fround(1.5 * TICK_DT); // 0.05 wu/tick; bipd+0x3dc = 0x3fc00000
+export const HARD_LANDING_VELOCITY = Math.fround(5.0 * TICK_DT); // 0.16666667 wu/tick; bipd+0x3e0 = 0x40a00000
+export const MAX_FALL_VELOCITY = Math.fround(8.0 * TICK_DT); // 0.26666667 wu/tick; bipd+0x3e4 = 0x41000000
+export const SOFT_LANDING_MAX_DURATION_TICKS = Math.fround(Math.fround(0.6) * 30.0); // 18.0 ticks; bipd+0x3d4 = 0x3f19999a
+export const HARD_LANDING_MAX_DURATION_TICKS = Math.fround(1.0 * 30.0); // 30.0 ticks; bipd+0x3d8 = 0x3f800000
+export const STANDING_CAMERA_HEIGHT = Math.fround(0.62); // bipd+0x400 = 0x3f1eb852
+export const CROUCHING_CAMERA_HEIGHT = Math.fround(0.35); // bipd+0x404 = 0x3eb33333
 export const GRAVITY_PER_TICK_SQ = Math.fround(0.0035651792); // haloceded.exe _DAT_005ad5bc / haloce.exe DAT_00637be4 (0x3b69a5c8)
 export const GROUND_STICK_BIAS = Math.fround(0.0078125); // haloceded.exe DAT_0056b088 (1/128)
 export const TICK_INTERVAL_MS = 33; // ~30 Hz
@@ -117,6 +124,9 @@ export interface PlayerWorldState {
   crouchScale: number; // puVar4[0x143]: 0 = standing, 1 = crouched
   crouchBlocked: boolean; // param_2[1] / outputFlags & 4: uncrouch blocked by ceiling
   airborne: boolean;
+  landingType: -1 | 0 | 1; // obj+0x508: -1 = none, 0 = soft, 1 = hard
+  landingTimer: number; // obj+0x4d0: ticks elapsed since landing
+  landingDuration: number; // obj+0x4d1: recovery duration in ticks
   jumpTimer: number; // ticks since last jump takeoff; must be > 5 to jump
   wasJumpPressed: boolean;
   yaw: number;
@@ -193,6 +203,9 @@ export class WorldState {
       crouchScale: 0,
       crouchBlocked: false,
       airborne: false,
+      landingType: -1,
+      landingTimer: 0,
+      landingDuration: 0,
       jumpTimer: JUMP_COOLDOWN_TICKS + 1,
       wasJumpPressed: false,
       yaw: 0,
@@ -325,6 +338,14 @@ export class WorldState {
     const horizVx = Math.fround(Math.fround(cosY * localFwd) - Math.fround(sinY * localStrafe));
     const horizVy = Math.fround(Math.fround(sinY * localFwd) + Math.fround(cosY * localStrafe));
 
+    // Hard-landing movement lock (FUN_0050eff0 lines 152-158):
+    // Zero desired horizontal velocity so grounded accel decelerates the biped
+    // toward 0 while still stepping the crouch ramp normally.
+    const desiredVx = p.landingType === 1 ? 0 : horizVx;
+    const desiredVy = p.landingType === 1 ? 0 : horizVy;
+    const desiredLocalFwd = p.landingType === 1 ? 0 : localFwd;
+    const desiredLocalStrafe = p.landingType === 1 ? 0 : localStrafe;
+
     // Ramp velocity toward desired velocity clamped by ground (lerped run/sneak) or air accel.
     const maxAccel = onGroundBefore
       ? Math.fround(
@@ -335,9 +356,9 @@ export class WorldState {
 
     if (onGroundBefore && p.groundNz > 0.0001) {
       // Grounded tangent-plane projection & asymmetric slope scaling (FUN_00510ff0).
-      const desiredSpeed = Math.fround(Math.hypot(localFwd, localStrafe));
-      let dirX = horizVx;
-      let dirY = horizVy;
+      const desiredSpeed = Math.fround(Math.hypot(desiredLocalFwd, desiredLocalStrafe));
+      let dirX = desiredVx;
+      let dirY = desiredVy;
       let dirZ = -(dirX * p.groundNx + dirY * p.groundNy) / p.groundNz || 0;
       const dirLen = Math.hypot(dirX, dirY, dirZ);
       if (dirLen >= 0.0001) {
@@ -372,12 +393,12 @@ export class WorldState {
     } else {
       // Airborne branch of FUN_00510ff0: 2D horizontal velocity ramp, then
       // subtract gravity (-_DAT_005ad5bc) BEFORE collision sweep.
-      const dvx = Math.fround(horizVx - p.vx);
-      const dvy = Math.fround(horizVy - p.vy);
+      const dvx = Math.fround(desiredVx - p.vx);
+      const dvy = Math.fround(desiredVy - p.vy);
       const dvLen = Math.hypot(dvx, dvy);
       if (dvLen <= maxAccel) {
-        p.vx = horizVx;
-        p.vy = horizVy;
+        p.vx = desiredVx;
+        p.vy = desiredVy;
       } else if (dvLen > 0) {
         const scale = Math.fround(maxAccel / dvLen);
         p.vx = Math.fround(p.vx + Math.fround(dvx * scale));
@@ -387,6 +408,10 @@ export class WorldState {
         p.vz = Math.fround(p.vz - GRAVITY_PER_TICK_SQ);
       }
     }
+
+    const preSweepVx = p.vx;
+    const preSweepVy = p.vy;
+    const preSweepVz = p.vz;
 
     // Ramp crouch transition factor puVar4[0x143] by bipd+0x4cc (1/6) per tick (FUN_0050eff0).
     let nextCrouchScale = startCrouchScale;
@@ -526,6 +551,41 @@ export class WorldState {
       }
     }
 
+    // Landing recovery trigger (FUN_00510ac0) and tick-down (FUN_00510bb0).
+    if (!onGroundBefore && !p.airborne) {
+      const impactSpeed = Math.max(
+        0,
+        -(preSweepVx * p.groundNx + preSweepVy * p.groundNy + preSweepVz * p.groundNz),
+      );
+      if (impactSpeed >= SOFT_LANDING_VELOCITY) {
+        if (impactSpeed < HARD_LANDING_VELOCITY) {
+          const den = HARD_LANDING_VELOCITY - SOFT_LANDING_VELOCITY;
+          if (den > 0) {
+            const t = Math.min(1, Math.max(0, (impactSpeed - SOFT_LANDING_VELOCITY) / den));
+            p.landingType = 0;
+            p.landingTimer = 0;
+            p.landingDuration = Math.trunc(SOFT_LANDING_MAX_DURATION_TICKS * t);
+          }
+        } else {
+          const den = MAX_FALL_VELOCITY - HARD_LANDING_VELOCITY;
+          if (den > 0) {
+            const t = Math.min(1, Math.max(0, (impactSpeed - HARD_LANDING_VELOCITY) / den));
+            p.landingType = 1;
+            p.landingTimer = 0;
+            p.landingDuration = Math.trunc(HARD_LANDING_MAX_DURATION_TICKS * t);
+          }
+        }
+      }
+    } else if (!p.airborne && p.landingType !== -1) {
+      p.landingTimer += 1;
+      if (p.landingTimer >= p.landingDuration) {
+        p.landingType = -1;
+      }
+    }
+    if (!p.airborne && p.landingType !== -1 && p.landingDuration <= 0) {
+      p.landingType = -1;
+    }
+
     // Step 4: Uncrouch headroom check (outputFlags & 4 in FUN_00510ff0).
     // When crouchScale != 0 and crouch is released, verify standing-height clearance
     // against ceiling geometry. If blocked, stay crouched and skip jump step.
@@ -626,6 +686,22 @@ export class WorldState {
     for (const playerIndex of this.players.keys()) {
       this.stepPlayer(playerIndex);
     }
+  }
+
+  getPlayerCameraZ(p: PlayerWorldState): number {
+    return Math.fround(
+      p.position.z +
+        STANDING_CAMERA_HEIGHT * (1 - p.crouchScale) +
+        CROUCHING_CAMERA_HEIGHT * p.crouchScale,
+    );
+  }
+
+  getPlayerEyePosition(p: PlayerWorldState): Vec3 {
+    return {
+      x: p.position.x,
+      y: p.position.y,
+      z: this.getPlayerCameraZ(p),
+    };
   }
 
   aimNormal(p: PlayerWorldState): Vec3 {

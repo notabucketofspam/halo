@@ -37,9 +37,13 @@ import {
   CROUCH_HEIGHT,
   CROUCH_SPEED_MULT,
   CROUCH_TRANSITION_PER_TICK,
+  CROUCHING_CAMERA_HEIGHT,
   GRAVITY_PER_TICK_SQ,
   GROUND_STICK_BIAS,
+  HARD_LANDING_MAX_DURATION_TICKS,
+  HARD_LANDING_VELOCITY,
   JUMP_VELOCITY_PER_TICK,
+  MAX_FALL_VELOCITY,
   RUN_BACKWARD_SPEED,
   RUN_FORWARD_SPEED,
   RUN_SIDEWAYS_SPEED,
@@ -47,6 +51,9 @@ import {
   SNEAK_BACKWARD_SPEED,
   SNEAK_FORWARD_SPEED,
   SNEAK_SIDEWAYS_SPEED,
+  SOFT_LANDING_MAX_DURATION_TICKS,
+  SOFT_LANDING_VELOCITY,
+  STANDING_CAMERA_HEIGHT,
   STANDING_HEIGHT,
   WALK_SPEED_PER_TICK,
   WorldState,
@@ -3099,5 +3106,154 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     assert.equal(res.vx, 0);
     assert.equal(res.vy, 0);
     assert.equal(res.vz, 0);
+  });
+});
+
+describe("Phase 3: Landing Recovery & Camera Height", () => {
+  it("triggers soft landing without locking movement and clears after landingDuration ticks", () => {
+    const world = new WorldState();
+    const p = world.spawnPlayer(0, "Chief", 0);
+    const floorZ = p.floorZ;
+
+    // Simulate a normal jump drop (~0.07 wu/tick impact after pre-sweep gravity).
+    p.airborne = true;
+    p.position.z = floorZ + 0.01;
+    p.vz = -0.07 + GRAVITY_PER_TICK_SQ; // preSweepVz will be -0.07
+
+    const expectedT =
+      (0.07 - SOFT_LANDING_VELOCITY) / (HARD_LANDING_VELOCITY - SOFT_LANDING_VELOCITY);
+    const expectedDuration = Math.trunc(SOFT_LANDING_MAX_DURATION_TICKS * expectedT);
+
+    world.applyInput(0, {
+      updateId: 1,
+      yaw: 0,
+      controlFlags: 0,
+      digitalThrottle: { forward: true, back: false, left: false, right: false },
+    });
+    world.tick();
+
+    assert.equal(p.airborne, false);
+    assert.equal(p.landingType, 0);
+    assert.equal(p.landingTimer, 0);
+    assert.equal(p.landingDuration, expectedDuration);
+
+    // Soft landing must NOT lock horizontal movement.
+    world.tick();
+    assert.ok(p.vx > 0, `expected soft landing to permit forward movement, got vx=${p.vx}`);
+    assert.equal(p.landingTimer, 1);
+
+    // Clear after landingDuration grounded ticks.
+    for (let i = 1; i < expectedDuration; i++) {
+      world.tick();
+    }
+    assert.equal(p.landingType, -1);
+  });
+
+  it("triggers hard landing, locks horizontal movement while allowing crouch, and restores acceleration after recovery", () => {
+    const world = new WorldState();
+    const p = world.spawnPlayer(0, "Chief", 0);
+    const floorZ = p.floorZ;
+
+    // Simulate a high drop with impact speed ~0.2167 wu/tick (midpoint -> 15 ticks).
+    const impact = Math.fround(0.2167);
+    p.airborne = true;
+    p.position.z = floorZ + 0.01;
+    p.vx = 0.05;
+    p.vz = Math.fround(-impact + GRAVITY_PER_TICK_SQ);
+
+    world.applyInput(0, {
+      updateId: 1,
+      yaw: 0,
+      controlFlags: CONTROL_FLAG_CROUCH,
+      digitalThrottle: { forward: true, back: false, left: false, right: false },
+    });
+    world.tick();
+
+    assert.equal(p.airborne, false);
+    assert.equal(p.landingType, 1);
+    assert.equal(p.landingDuration, 15);
+    assert.equal(p.landingTimer, 0);
+
+    // Holding forward during hard landing must decelerate to 0 while crouch still advances.
+    const crouchAfterLand = p.crouchScale;
+    const vxAfterLand = p.vx;
+    world.tick();
+    assert.ok(p.vx < vxAfterLand, `expected deceleration during hard landing: ${p.vx} vs ${vxAfterLand}`);
+    assert.ok(
+      p.crouchScale > crouchAfterLand,
+      `expected crouch ramp to still advance during hard landing`,
+    );
+
+    // Finish recovery (remaining ticks).
+    for (let i = 1; i < 15; i++) {
+      world.tick();
+    }
+    assert.equal(p.landingType, -1);
+    assert.equal(p.vx, 0);
+
+    // Next tick with crouch released and forward held should accelerate forward again.
+    world.applyInput(0, {
+      updateId: 2,
+      yaw: 0,
+      controlFlags: 0,
+      digitalThrottle: { forward: true, back: false, left: false, right: false },
+    });
+    world.tick();
+    assert.ok(p.vx > 0, `expected forward accel after hard landing recovery, got vx=${p.vx}`);
+  });
+
+  it("caps hard-landing duration at 30 ticks for impact >= MAX_FALL_VELOCITY", () => {
+    const world = new WorldState();
+    const p = world.spawnPlayer(0, "Chief", 0);
+    p.airborne = true;
+    p.position.z = p.floorZ + 0.01;
+    p.vz = -(MAX_FALL_VELOCITY + 0.1);
+
+    world.tick();
+    assert.equal(p.landingType, 1);
+    assert.equal(p.landingDuration, Math.trunc(HARD_LANDING_MAX_DURATION_TICKS));
+    assert.equal(p.landingDuration, 30);
+  });
+
+  it("clears a zero-duration soft landing cleanly without locking movement", () => {
+    const world = new WorldState();
+    const p = world.spawnPlayer(0, "Chief", 0);
+    p.airborne = true;
+    p.position.z = p.floorZ + 0.01;
+    // Exactly at SOFT_LANDING_VELOCITY -> t = 0 -> landingDuration = 0.
+    p.vz = -(SOFT_LANDING_VELOCITY - GRAVITY_PER_TICK_SQ);
+
+    world.tick();
+    assert.equal(p.airborne, false);
+    assert.equal(p.landingType, -1);
+  });
+
+  it("interpolates camera height linearly across the 6-tick crouch ramp", () => {
+    const world = new WorldState();
+    const p = world.spawnPlayer(0, "Chief", 0);
+    const baseZ = p.position.z;
+
+    assert.equal(world.getPlayerCameraZ(p), Math.fround(baseZ + STANDING_CAMERA_HEIGHT));
+    assert.deepEqual(world.getPlayerEyePosition(p), {
+      x: p.position.x,
+      y: p.position.y,
+      z: Math.fround(baseZ + STANDING_CAMERA_HEIGHT),
+    });
+
+    world.applyInput(0, {
+      updateId: 1,
+      controlFlags: CONTROL_FLAG_CROUCH,
+    });
+    for (let tick = 1; tick <= 6; tick++) {
+      world.tick();
+      const expected = Math.fround(
+        p.position.z +
+          STANDING_CAMERA_HEIGHT * (1 - p.crouchScale) +
+          CROUCHING_CAMERA_HEIGHT * p.crouchScale,
+      );
+      assert.equal(world.getPlayerCameraZ(p), expected);
+    }
+    assert.equal(p.crouchScale, 1.0);
+    assert.equal(world.getPlayerCameraZ(p), Math.fround(baseZ + CROUCHING_CAMERA_HEIGHT));
   });
 });
