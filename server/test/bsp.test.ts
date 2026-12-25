@@ -1,8 +1,15 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  DEFAULT_BIPED_RADIUS,
   DEFAULT_GROUND_EPSILON,
+  DEFAULT_MAX_WALKABLE_NORMAL_Z,
   SbspFloorSampler,
+  clipVelocityAgainstPlanes,
+  makeWallTri,
+  testSweptSphereEdge,
+  testSweptSphereTri,
+  testSweptSphereVertex,
   tryLoadMapFloorSampler,
 } from "../src/game/bsp.js";
 import { GROUND_STICK_BIAS, WorldState } from "../src/game/world.js";
@@ -96,5 +103,168 @@ describe("Blood Gulch sbsp floor height sampler", () => {
     world.tick();
     assert.equal(p.position.z, 0, "expected steep slope floor sample not to snap z upward");
     assert.ok(p.vx > 0, `expected velocity not to be zeroed by steep floor sample, got vx=${p.vx}`);
+  });
+});
+
+describe("Analytical swept sphere/capsule TOI and 16-iteration slide solver", () => {
+  it("computes exact vertex TOI on head-on, grazing miss, and initial penetration", () => {
+    const r = 0.2;
+    const v = { x: 1.0, y: 0.0, z: 0.0 };
+
+    // Head-on: starts at x=0, disp=+1.0, hits vertex sphere at x=0.8 -> t=0.8
+    const headOn = testSweptSphereVertex({ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, v, r);
+    assert.ok(headOn, "expected head-on vertex hit");
+    assert.ok(Math.abs(headOn.t - 0.8) < 1e-6, `expected t=0.8, got ${headOn.t}`);
+    assert.ok(Math.abs(headOn.nx - -1) < 1e-6);
+
+    // Grazing miss: y=0.25 > r=0.2
+    const miss = testSweptSphereVertex({ x: 0, y: 0.25, z: 0 }, { x: 1, y: 0, z: 0 }, v, r);
+    assert.equal(miss, null, "expected miss when lateral offset > radius");
+
+    // Initial penetration: dist=0.1 < r=0.2 -> t=0
+    const pen = testSweptSphereVertex({ x: 0.9, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, v, r);
+    assert.ok(pen, "expected initial-penetration hit");
+    assert.equal(pen.t, 0);
+  });
+
+  it("computes exact edge TOI on head-on and axial miss", () => {
+    const r = 0.2;
+    const edgeA = { x: 1.0, y: -1.0, z: 0.0 };
+    const edgeB = { x: 1.0, y: 1.0, z: 0.0 };
+
+    // Head-on perpendicular to edge -> hits at x=0.8 -> t=0.8
+    const hit = testSweptSphereEdge({ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, edgeA, edgeB, r);
+    assert.ok(hit, "expected edge hit");
+    assert.ok(Math.abs(hit.t - 0.8) < 1e-6, `expected t=0.8, got ${hit.t}`);
+    assert.ok(Math.abs(hit.nx - -1) < 1e-6);
+
+    // Outside axial span (y=2.0 > 1.0) -> miss
+    const miss = testSweptSphereEdge({ x: 0, y: 2.0, z: 0 }, { x: 1, y: 0, z: 0 }, edgeA, edgeB, r);
+    assert.equal(miss, null, "expected miss outside edge axial span");
+  });
+
+  it("computes exact triangle surface TOI on head-on and initial penetration", () => {
+    const r = 0.2;
+    const a = { x: 1, y: -2, z: -2 };
+    const b = { x: 1, y: 2, z: -2 };
+    const c = { x: 1, y: 0, z: 2 };
+    const normal = { nx: -1, ny: 0, nz: 0 };
+
+    // Starts at x=0, disp=+1.0, surface at x=1 -> hits at x=0.8 -> t=0.8
+    const hit = testSweptSphereTri({ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, a, b, c, normal, r);
+    assert.ok(hit, "expected triangle surface hit");
+    assert.ok(Math.abs(hit.t - 0.8) < 1e-6, `expected t=0.8, got ${hit.t}`);
+    assert.ok(Math.abs(hit.nx - -1) < 1e-6);
+
+    // Initial penetration: starts at x=0.9 (sd = 0.1 in [0, r)) -> t=0
+    const pen = testSweptSphereTri({ x: 0.9, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, a, b, c, normal, r);
+    assert.ok(pen, "expected initial-penetration triangle hit");
+    assert.equal(pen.t, 0);
+  });
+
+  it("separates output velocity from (1 - t) position scaling on mid-tick 45-degree wall hit", () => {
+    const invSqrt2 = Math.SQRT1_2;
+    // Large 45-degree wall facing (-invSqrt2, -invSqrt2, 0) passing through (0.5, 0, 0)
+    const wall = makeWallTri(
+      0.5, 0, -2,
+      -1.5, 2, -2,
+      -1.5, 2, 2,
+      -invSqrt2, -invSqrt2, 0,
+    );
+    const wall2 = makeWallTri(
+      0.5, 0, -2,
+      -1.5, 2, 2,
+      0.5, 0, 2,
+      -invSqrt2, -invSqrt2, 0,
+    );
+    assert.ok(wall && wall2);
+    const sampler = new SbspFloorSampler([], [wall, wall2]);
+
+    // Distance from origin to wall plane is 0.5 * invSqrt2.
+    // Subtract r=0.2 so sphere contacts plane at dist = 0.5 * invSqrt2 - 0.2.
+    // Moving along +X by dispX = 2 * (0.5 * invSqrt2 - 0.2) * sqrt(2) hits at t = 0.5!
+    const distToPlane = 0.5 * invSqrt2 - DEFAULT_BIPED_RADIUS;
+    const dispX = (distToPlane / invSqrt2) * 2;
+    const res = sampler.resolvePillCollisionSwept(
+      { x: 0, y: 0, z: 0 },
+      { x: dispX, y: 0, z: 0 },
+      DEFAULT_BIPED_RADIUS,
+    );
+    assert.equal(res.hit, true);
+    // Full-tick slide projection of (dispX, 0, 0) onto n = (-invSqrt2, -invSqrt2, 0)
+    // is (dispX * 0.5, -dispX * 0.5, 0) — NOT attenuated by (1 - t) = 0.5.
+    const expectedVx = dispX * 0.5;
+    const expectedVy = -dispX * 0.5;
+    assert.ok(
+      Math.abs(res.outVx - expectedVx) < 1e-4 && Math.abs(res.outVy - expectedVy) < 1e-4,
+      `expected full-tick slide vel (${expectedVx.toFixed(5)}, ${expectedVy.toFixed(5)}), got (${res.outVx.toFixed(5)}, ${res.outVy.toFixed(5)})`,
+    );
+  });
+
+  it("handles emergent step-up geometry for 0.05, 0.15, and 0.25 wu risers", () => {
+    const r = DEFAULT_BIPED_RADIUS; // 0.2
+    const makeRiserSampler = (h: number) => {
+      // Vertical riser face at x=0.5 spanning z in [0, h]
+      const w1 = makeWallTri(0.5, -2, 0, 0.5, 2, 0, 0.5, 2, h, -1, 0, 0);
+      const w2 = makeWallTri(0.5, -2, 0, 0.5, 2, h, 0.5, -2, h, -1, 0, 0);
+      assert.ok(w1 && w2);
+      return new SbspFloorSampler([], [w1, w2]);
+    };
+
+    // 1. h = 0.05 wu riser -> lower sphere center at z=0.2 hits top edge at z=0.05:
+    //    nz = (0.2 - 0.05) / 0.2 = 0.75 >= cos 45° (0.7071)
+    const s05 = makeRiserSampler(0.05);
+    const r05 = s05.resolvePillCollisionSwept({ x: 0.25, y: 0, z: 0 }, { x: 0.2, y: 0, z: 0 }, r);
+    assert.equal(r05.hit, true);
+    assert.ok(
+      Math.abs(r05.normals[0].nz - 0.75) < 1e-3,
+      `expected nz≈0.75 on 0.05 riser, got ${r05.normals[0].nz.toFixed(4)}`,
+    );
+    assert.ok(r05.normals[0].nz >= DEFAULT_MAX_WALKABLE_NORMAL_Z);
+
+    // 2. h = 0.15 wu riser -> nz = 0.25 < cos 45°, deflects upward
+    const s15 = makeRiserSampler(0.15);
+    const r15 = s15.resolvePillCollisionSwept({ x: 0.25, y: 0, z: 0 }, { x: 0.2, y: 0, z: 0 }, r);
+    assert.equal(r15.hit, true);
+    assert.ok(
+      Math.abs(r15.normals[0].nz - 0.25) < 1e-3,
+      `expected nz≈0.25 on 0.15 riser, got ${r15.normals[0].nz.toFixed(4)}`,
+    );
+    assert.ok(r15.outVz > 0, `expected upward deflection on 0.15 riser, got outVz=${r15.outVz}`);
+
+    // 3. h = 0.25 wu vertical riser -> blocks cleanly with horizontal normal
+    const s25 = makeRiserSampler(0.25);
+    const r25 = s25.resolvePillCollisionSwept({ x: 0.25, y: 0, z: 0 }, { x: 0.2, y: 0, z: 0 }, r);
+    assert.equal(r25.hit, true);
+    assert.ok(Math.abs(r25.normals[0].nx - -1) < 1e-4);
+    assert.ok(Math.abs(r25.outVx) < 1e-5, `expected blocked vx≈0 on 0.25 riser, got ${r25.outVx}`);
+  });
+
+  it("preserves slide velocity on convex 3-plane seam and halts on concave 3-plane corner", () => {
+    const s = Math.SQRT1_2;
+    // Convex 3-plane rock seam: all normals face slightly back in -X, spread around Y/Z.
+    // Moving diagonally along (0.2, 1, 0) satisfies a 1-plane slide along one face.
+    const convexPlanes = [
+      { nx: -0.9, ny: 0.3, nz: 0.316 },
+      { nx: -0.9, ny: -0.3, nz: 0.316 },
+      { nx: -0.9, ny: 0.0, nz: -0.436 },
+    ];
+    const convexRes = clipVelocityAgainstPlanes({ x: 0.2, y: 1.0, z: 0.0 }, convexPlanes);
+    assert.ok(
+      Math.hypot(convexRes.vx, convexRes.vy, convexRes.vz) > 0.1,
+      `expected convex seam to preserve slide velocity, got (${convexRes.vx}, ${convexRes.vy}, ${convexRes.vz})`,
+    );
+
+    // Concave 3-plane corner: orthogonal walls facing -X, -Y, -Z.
+    const concavePlanes = [
+      { nx: -1, ny: 0, nz: 0 },
+      { nx: 0, ny: -1, nz: 0 },
+      { nx: 0, ny: 0, nz: -1 },
+    ];
+    const concaveRes = clipVelocityAgainstPlanes({ x: s, y: s, z: s }, concavePlanes);
+    assert.equal(concaveRes.vx, 0);
+    assert.equal(concaveRes.vy, 0);
+    assert.equal(concaveRes.vz, 0);
+    assert.equal(concaveRes.activePlaneCount, 3);
   });
 });

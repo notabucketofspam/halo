@@ -132,6 +132,283 @@ export interface PillCollisionResult {
   activePlaneCount: number;
 }
 
+export interface Vec3 {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface SweptToiHit {
+  t: number;
+  nx: number;
+  ny: number;
+  nz: number;
+  planeD: number;
+}
+
+export const BROADPHASE_PADDING = Math.fround(0.0625); // 1/16, FUN_004efd80
+export const MAX_SLIDE_ITERATIONS = 16; // FUN_004f00f0 / FUN_00510ff0
+export const NORMAL_OPPOSE_DOT_EPS = -0.0001; // 0xb8d1b717, FUN_004ee4f0
+export const SLIDE_EARLY_OUT_EPS = 0.0001; // 0x38d1b717, FUN_004f00f0
+
+/**
+ * Analytical swept sphere vs. vertex TOI test (`t ∈ [0, 1]`),
+ * matching `haloceded.exe` `FUN_004edd70`.
+ */
+export function testSweptSphereVertex(
+  start: Vec3,
+  disp: Vec3,
+  v: Vec3,
+  r: number,
+): SweptToiHit | null {
+  const dx = v.x - start.x;
+  const dy = v.y - start.y;
+  const dz = v.z - start.z;
+  const c = dx * dx + dy * dy + dz * dz - r * r;
+
+  let t: number;
+  if (c < 0) {
+    t = 0;
+  } else {
+    const b = dx * disp.x + dy * disp.y + dz * disp.z;
+    if (b <= 0) {
+      return null;
+    }
+    const a = disp.x * disp.x + disp.y * disp.y + disp.z * disp.z;
+    const disc = b * b - a * c;
+    if (disc < 0) {
+      return null;
+    }
+    const num = b - Math.sqrt(disc);
+    if (num >= a) {
+      return null;
+    }
+    t = num / a;
+    if (t < 0) t = 0;
+  }
+
+  let nx = t * disp.x - dx;
+  let ny = t * disp.y - dy;
+  let nz = t * disp.z - dz;
+  const nLen = Math.hypot(nx, ny, nz);
+  if (nLen > 1e-12) {
+    nx /= nLen;
+    ny /= nLen;
+    nz /= nLen;
+  } else {
+    nx = 0;
+    ny = 0;
+    nz = 1;
+  }
+
+  const planeD = v.x * nx + v.y * ny + v.z * nz + r;
+  return { t, nx, ny, nz, planeD };
+}
+
+/**
+ * Analytical swept sphere vs. edge segment TOI test (`t ∈ [0, 1]`),
+ * matching `haloceded.exe` `FUN_004edf00`.
+ */
+export function testSweptSphereEdge(
+  start: Vec3,
+  disp: Vec3,
+  edgeA: Vec3,
+  edgeB: Vec3,
+  r: number,
+): SweptToiHit | null {
+  const ex = edgeB.x - edgeA.x;
+  const ey = edgeB.y - edgeA.y;
+  const ez = edgeB.z - edgeA.z;
+  const lenSq = ex * ex + ey * ey + ez * ez;
+  if (lenSq < 1e-12) {
+    return null;
+  }
+
+  const mx = start.x - edgeA.x;
+  const my = start.y - edgeA.y;
+  const mz = start.z - edgeA.z;
+
+  const dDotE = ex * disp.x + ey * disp.y + ez * disp.z;
+  const mDotE = ex * mx + ey * my + ez * mz;
+  const dispLenSq = disp.x * disp.x + disp.y * disp.y + disp.z * disp.z;
+  const mDotD = mx * disp.x + my * disp.y + mz * disp.z;
+  const mLenSq = mx * mx + my * my + mz * mz;
+
+  const a = dispLenSq * lenSq - dDotE * dDotE;
+  const halfB = mDotD * lenSq - mDotE * dDotE;
+  const c = mLenSq * lenSq - mDotE * mDotE - r * r * lenSq;
+
+  let t0 = 0;
+  let t1 = 1;
+
+  if (a > 1e-12) {
+    const disc = halfB * halfB - a * c;
+    if (disc < 0) {
+      return null;
+    }
+    const sqrtDisc = Math.sqrt(disc);
+    const ct0 = (-halfB - sqrtDisc) / a;
+    const ct1 = (-halfB + sqrtDisc) / a;
+    if (ct0 > 1 || ct1 < 0) {
+      return null;
+    }
+    if (ct0 > t0) t0 = ct0;
+    if (ct1 < t1) t1 = ct1;
+  } else {
+    if (c >= 0) {
+      return null;
+    }
+  }
+
+  // Clip against axial end-planes: 0 <= dot(m + t*disp, edgeVec) <= lenSq
+  if (Math.abs(dDotE) < 1e-12) {
+    if (mDotE < 0 || mDotE >= lenSq) {
+      return null;
+    }
+  } else {
+    let et0 = -mDotE / dDotE;
+    let et1 = (lenSq - mDotE) / dDotE;
+    if (et0 > et1) {
+      const tmp = et0;
+      et0 = et1;
+      et1 = tmp;
+    }
+    if (et0 > t0) t0 = et0;
+    if (et1 < t1) t1 = et1;
+  }
+
+  if (t0 >= t1) {
+    return null;
+  }
+
+  const t = t0;
+  const px = mx + t * disp.x;
+  const py = my + t * disp.y;
+  const pz = mz + t * disp.z;
+  const proj = (px * ex + py * ey + pz * ez) / lenSq;
+
+  let nx = px - proj * ex;
+  let ny = py - proj * ey;
+  let nz = pz - proj * ez;
+  const nLen = Math.hypot(nx, ny, nz);
+  if (nLen > 1e-12) {
+    nx /= nLen;
+    ny /= nLen;
+    nz /= nLen;
+  } else {
+    nx = 1;
+    ny = 0;
+    nz = 0;
+  }
+
+  const planeD = edgeA.x * nx + edgeA.y * ny + edgeA.z * nz + r;
+  return { t, nx, ny, nz, planeD };
+}
+
+/**
+ * Analytical swept sphere vs. triangle surface TOI test (`t ∈ [0, 1]`),
+ * matching `haloceded.exe` `FUN_004ee210`.
+ */
+export function testSweptSphereTri(
+  start: Vec3,
+  disp: Vec3,
+  a: Vec3,
+  b: Vec3,
+  c: Vec3,
+  normal: { nx: number; ny: number; nz: number },
+  r: number,
+): SweptToiHit | null {
+  const nx = normal.nx;
+  const ny = normal.ny;
+  const nz = normal.nz;
+  const d = a.x * nx + a.y * ny + a.z * nz;
+
+  let t0 = 0;
+  let t1 = 1;
+
+  // Slab clip against 0 <= dot(start + t*disp, n) - d <= r
+  const sd = start.x * nx + start.y * ny + start.z * nz - d;
+  const dn = disp.x * nx + disp.y * ny + disp.z * nz;
+  if (Math.abs(dn) < 1e-12) {
+    if (sd < 0 || sd >= r) {
+      return null;
+    }
+  } else {
+    let st0 = -sd / dn;
+    let st1 = -(sd - r) / dn;
+    if (st0 > st1) {
+      const tmp = st0;
+      st0 = st1;
+      st1 = tmp;
+    }
+    if (st0 > t0) t0 = st0;
+    if (st1 < t1) t1 = st1;
+  }
+
+  if (t0 >= t1) {
+    return null;
+  }
+
+  // Dominant normal axis 2D projection for Cyrus-Beck clipping
+  const anx = Math.abs(nx);
+  const any = Math.abs(ny);
+  const anz = Math.abs(nz);
+
+  let au: number, av: number, bu: number, bv: number, cu: number, cv: number;
+  let su: number, sv: number, du: number, dv: number;
+  if (anx >= any && anx >= anz) {
+    au = a.y; av = a.z;
+    bu = b.y; bv = b.z;
+    cu = c.y; cv = c.z;
+    su = start.y; sv = start.z;
+    du = disp.y; dv = disp.z;
+  } else if (any >= anx && any >= anz) {
+    au = a.x; av = a.z;
+    bu = b.x; bv = b.z;
+    cu = c.x; cv = c.z;
+    su = start.x; sv = start.z;
+    du = disp.x; dv = disp.z;
+  } else {
+    au = a.x; av = a.y;
+    bu = b.x; bv = b.y;
+    cu = c.x; cv = c.y;
+    su = start.x; sv = start.y;
+    du = disp.x; dv = disp.y;
+  }
+
+  const area = (bu - au) * (cv - av) - (bv - av) * (cu - au);
+  const sign = area >= 0 ? 1 : -1;
+
+  const pu = [au, bu, cu];
+  const pv = [av, bv, cv];
+  for (let i = 0; i < 3; i++) {
+    const j = (i + 1) % 3;
+    const eu = pu[j] - pu[i];
+    const ev = pv[j] - pv[i];
+    // Inward 2D normal
+    const inu = -ev * sign;
+    const inv = eu * sign;
+    const sdEdge = (su - pu[i]) * inu + (sv - pv[i]) * inv;
+    const dnEdge = du * inu + dv * inv;
+    if (Math.abs(dnEdge) < 1e-12) {
+      if (sdEdge < 0) {
+        return null;
+      }
+    } else if (dnEdge > 0) {
+      const et0 = -sdEdge / dnEdge;
+      if (et0 > t0) t0 = et0;
+    } else {
+      const et1 = -sdEdge / dnEdge;
+      if (et1 < t1) t1 = et1;
+    }
+    if (t0 >= t1) {
+      return null;
+    }
+  }
+
+  return { t: t0, nx, ny, nz, planeD: d + r };
+}
+
 /**
  * Clips displacement/velocity `disp` against a set of contact plane normals
  * matching `haloceded.exe` `FUN_004f00f0` / `haloce.exe` `FUN_0050a0c0` (`PM_SlideMove`):
@@ -2186,6 +2463,358 @@ export class SbspFloorSampler {
       normals,
       hits,
       activePlaneCount: clipped.activePlaneCount,
+    };
+  }
+
+  /**
+   * Analytical swept capsule TOI + 16-iteration 3D contact-plane slide solver
+   * matching `haloceded.exe` `FUN_004ee4f0` + `FUN_004f00f0`.
+   *
+   * Separates position displacement (`remDisp *= (1 - t)` per bounce) from
+   * output velocity (projected from the original full-tick `sweepDisp` against
+   * the final active plane set at exit).
+   */
+  resolvePillCollisionSwept(
+    prevPos: Vec3,
+    sweepDisp: Vec3,
+    radius = DEFAULT_BIPED_RADIUS,
+    pillHeight = DEFAULT_STANDING_HEIGHT,
+    includeWalkableFloors = true,
+  ): PillCollisionResult {
+    const normals: CeilingNormal[] = [];
+    const hits: PillHit[] = [];
+
+    if (
+      (this.wallTriangles.length === 0 &&
+        this.ceilingTriangles.length === 0 &&
+        this.triangles.length === 0) ||
+      radius <= 0
+    ) {
+      return {
+        x: prevPos.x + sweepDisp.x,
+        y: prevPos.y + sweepDisp.y,
+        z: prevPos.z + sweepDisp.z,
+        outVx: sweepDisp.x,
+        outVy: sweepDisp.y,
+        outVz: sweepDisp.z,
+        hit: false,
+        hitCeiling: false,
+        ceilingZ: Infinity,
+        normals,
+        hits,
+        activePlaneCount: 0,
+      };
+    }
+
+    const footOffset = radius;
+    const headOffset = Math.max(radius, pillHeight - radius);
+    const hasUpperSphere = headOffset > footOffset + 1e-6;
+
+    let posX = prevPos.x;
+    let posY = prevPos.y;
+    let posZ = prevPos.z;
+    let remX = sweepDisp.x;
+    let remY = sweepDisp.y;
+    let remZ = sweepDisp.z;
+
+    let hitAny = false;
+    let hitCeiling = false;
+    let primaryCeilingZ = Infinity;
+
+    const testSphereAgainstTri = (
+      sPos: Vec3,
+      disp: Vec3,
+      segOff: number,
+      t: Tri3Like,
+    ): { hit: SweptToiHit; isInterior: boolean } | null => {
+      const va: Vec3 = { x: t.ax, y: t.ay, z: t.az };
+      const vb: Vec3 = { x: t.bx, y: t.by, z: t.bz };
+      const vc: Vec3 = { x: t.cx, y: t.cy, z: t.cz };
+      const norm = { nx: t.nx, ny: t.ny, nz: t.nz };
+
+      let best: SweptToiHit | null = null;
+      let bestInterior = false;
+
+      const consider = (cand: SweptToiHit | null, isInterior: boolean) => {
+        if (!cand) return;
+        const dot = cand.nx * disp.x + cand.ny * disp.y + cand.nz * disp.z;
+        if (dot >= NORMAL_OPPOSE_DOT_EPS) return;
+        if (!best || cand.t < best.t) {
+          best = cand;
+          bestInterior = isInterior;
+        }
+      };
+
+      consider(testSweptSphereTri(sPos, disp, va, vb, vc, norm, radius), true);
+      consider(testSweptSphereEdge(sPos, disp, va, vb, radius), false);
+      consider(testSweptSphereEdge(sPos, disp, vb, vc, radius), false);
+      consider(testSweptSphereEdge(sPos, disp, vc, va, radius), false);
+      consider(testSweptSphereVertex(sPos, disp, va, radius), false);
+      consider(testSweptSphereVertex(sPos, disp, vb, radius), false);
+      consider(testSweptSphereVertex(sPos, disp, vc, radius), false);
+
+      if (!best) return null;
+      const bHit: SweptToiHit = best;
+      return {
+        hit: {
+          t: bHit.t,
+          nx: bHit.nx,
+          ny: bHit.ny,
+          nz: bHit.nz,
+          // Express planeD in capsule base pos frame: dot(pos, n) = dot(sPos, n) - n.z * segOff
+          planeD: bHit.planeD - bHit.nz * segOff,
+        },
+        isInterior: bestInterior,
+      };
+    };
+
+    for (let iter = 0; iter < MAX_SLIDE_ITERATIONS; iter++) {
+      if (
+        Math.abs(remX) < SLIDE_EARLY_OUT_EPS &&
+        Math.abs(remY) < SLIDE_EARLY_OUT_EPS &&
+        Math.abs(remZ) < SLIDE_EARLY_OUT_EPS
+      ) {
+        break;
+      }
+
+      const disp: Vec3 = { x: remX, y: remY, z: remZ };
+      const lowerStart: Vec3 = { x: posX, y: posY, z: posZ + footOffset };
+      const upperStart: Vec3 = { x: posX, y: posY, z: posZ + headOffset };
+
+      // Broadphase sphere padding: 0.0625 (1/16, FUN_004efd80)
+      const pad = radius + BROADPHASE_PADDING;
+      const minX = Math.min(posX, posX + remX) - pad;
+      const maxX = Math.max(posX, posX + remX) + pad;
+      const minY = Math.min(posY, posY + remY) - pad;
+      const maxY = Math.max(posY, posY + remY) + pad;
+      const minZ = Math.min(posZ + footOffset, posZ + footOffset + remZ) - pad;
+      const maxZ = Math.max(posZ + headOffset, posZ + headOffset + remZ) + pad;
+
+      const minCx = Math.floor(minX / WALL_GRID_CELL_SIZE);
+      const maxCx = Math.floor(maxX / WALL_GRID_CELL_SIZE);
+      const minCy = Math.floor(minY / WALL_GRID_CELL_SIZE);
+      const maxCy = Math.floor(maxY / WALL_GRID_CELL_SIZE);
+
+      let bestHit: SweptToiHit | null = null;
+      let bestIsCeiling = false;
+      let bestSource: string | undefined;
+      let bestIsInterior = false;
+
+      const testCapsuleTri = (t: Tri3Like & { source?: string }, isCeiling: boolean) => {
+        if (
+          maxX < t.minX ||
+          minX > t.maxX ||
+          maxY < t.minY ||
+          minY > t.maxY ||
+          maxZ < t.minZ ||
+          minZ > t.maxZ
+        ) {
+          return;
+        }
+
+        const resLo = testSphereAgainstTri(lowerStart, disp, footOffset, t);
+        if (resLo && (!bestHit || resLo.hit.t < bestHit.t)) {
+          bestHit = resLo.hit;
+          bestIsCeiling = isCeiling;
+          bestSource = t.source;
+          bestIsInterior = resLo.isInterior;
+        }
+
+        if (hasUpperSphere) {
+          const resHi = testSphereAgainstTri(upperStart, disp, headOffset, t);
+          if (resHi && (!bestHit || resHi.hit.t < bestHit.t)) {
+            bestHit = resHi.hit;
+            bestIsCeiling = isCeiling;
+            bestSource = t.source;
+            bestIsInterior = resHi.isInterior;
+          }
+        }
+      };
+
+      const stamp = ++this.queryStamp;
+      if (stamp >= 0x7fffffff) {
+        this.seenStamps.fill(0);
+        this.queryStamp = 1;
+      }
+      const cStamp = ++this.ceilQueryStamp;
+      if (cStamp >= 0x7fffffff) {
+        this.ceilSeenStamps.fill(0);
+        this.ceilQueryStamp = 1;
+      }
+      const fStamp = ++this.floorQueryStamp;
+      if (fStamp >= 0x7fffffff) {
+        this.floorSeenStamps.fill(0);
+        this.floorQueryStamp = 1;
+      }
+
+      // 1. Ceiling/underside grid
+      if (this.ceilingTriangles.length > 0) {
+        for (let cx = minCx; cx <= maxCx; cx++) {
+          for (let cy = minCy; cy <= maxCy; cy++) {
+            const bucket = this.ceilingGrid.get(packCellKey(cx, cy));
+            if (!bucket) continue;
+            for (let b = 0; b < bucket.length; b++) {
+              const idx = bucket[b];
+              if (this.ceilSeenStamps[idx] === this.ceilQueryStamp) continue;
+              this.ceilSeenStamps[idx] = this.ceilQueryStamp;
+              testCapsuleTri(this.ceilingTriangles[idx], true);
+            }
+          }
+        }
+      }
+
+      // 2. Wall grid
+      if (this.wallTriangles.length > 0) {
+        for (let cx = minCx; cx <= maxCx; cx++) {
+          for (let cy = minCy; cy <= maxCy; cy++) {
+            const bucket = this.wallGrid.get(packCellKey(cx, cy));
+            if (!bucket) continue;
+            for (let b = 0; b < bucket.length; b++) {
+              const idx = bucket[b];
+              if (this.seenStamps[idx] === this.queryStamp) continue;
+              this.seenStamps[idx] = this.queryStamp;
+              const t = this.wallTriangles[idx];
+              if (t.nz < -1e-4) continue;
+              testCapsuleTri(t, false);
+            }
+          }
+        }
+      }
+
+      // 3. Floor grid
+      if (includeWalkableFloors && this.triangles.length > 0) {
+        for (let cx = minCx; cx <= maxCx; cx++) {
+          for (let cy = minCy; cy <= maxCy; cy++) {
+            const bucket = this.floorGrid.get(packCellKey(cx, cy));
+            if (!bucket) continue;
+            for (let b = 0; b < bucket.length; b++) {
+              const idx = bucket[b];
+              if (this.floorSeenStamps[idx] === this.floorQueryStamp) continue;
+              this.floorSeenStamps[idx] = this.floorQueryStamp;
+              const t = this.triangles[idx];
+              if (t.nz < DEFAULT_MAX_WALKABLE_NORMAL_Z) continue;
+              const triMinZ = Math.min(t.az, t.bz, t.cz) - 1e-4;
+              const triMaxZ = Math.max(t.az, t.bz, t.cz) + 1e-4;
+              if (maxZ < triMinZ || minZ > triMaxZ) continue;
+              const n = computeUpwardUnitNormal(t);
+              testCapsuleTri(
+                {
+                  minX: t.minX,
+                  maxX: t.maxX,
+                  minY: t.minY,
+                  maxY: t.maxY,
+                  minZ: triMinZ,
+                  maxZ: triMaxZ,
+                  nx: n.nx,
+                  ny: n.ny,
+                  nz: n.nz,
+                  ax: t.ax,
+                  ay: t.ay,
+                  az: t.az,
+                  bx: t.bx,
+                  by: t.by,
+                  bz: t.bz,
+                  cx: t.cx,
+                  cy: t.cy,
+                  cz: t.cz,
+                  source: t.source,
+                },
+                false,
+              );
+            }
+          }
+        }
+      }
+
+      if (!bestHit) {
+        posX += remX;
+        posY += remY;
+        posZ += remZ;
+        break;
+      }
+
+      const wHit: SweptToiHit = bestHit;
+      hitAny = true;
+      if (bestIsCeiling && !hitCeiling) {
+        hitCeiling = true;
+        primaryCeilingZ = posZ + headOffset + wHit.t * remZ;
+      }
+
+      // Advance to TOI and project directly onto the hit plane (no extra epsilon)
+      posX += wHit.t * remX;
+      posY += wHit.t * remY;
+      posZ += wHit.t * remZ;
+      const planeDist = posX * wHit.nx + posY * wHit.ny + posZ * wHit.nz - wHit.planeD;
+      posX -= planeDist * wHit.nx;
+      posY -= planeDist * wHit.ny;
+      posZ -= planeDist * wHit.nz;
+
+      // Scale remaining displacement by (1 - t)
+      const scale = 1 - wHit.t;
+      remX *= scale;
+      remY *= scale;
+      remZ *= scale;
+
+      // Update active plane set (max 3 planes, deduplicate near-parallel normals)
+      let isDup = false;
+      for (let hIdx = 0; hIdx < normals.length; hIdx++) {
+        const ex = normals[hIdx];
+        if (ex.nx * wHit.nx + ex.ny * wHit.ny + ex.nz * wHit.nz > 0.999) {
+          isDup = true;
+          break;
+        }
+      }
+      if (!isDup && normals.length < 3) {
+        normals.push({ nx: wHit.nx, ny: wHit.ny, nz: wHit.nz });
+        hits.push({
+          nx: wHit.nx,
+          ny: wHit.ny,
+          nz: wHit.nz,
+          source: bestSource,
+          isInterior: bestIsInterior,
+        });
+      }
+
+      // Project remaining displacement against the active plane set
+      const remClip = clipVelocityAgainstPlanes({ x: remX, y: remY, z: remZ }, normals);
+      remX = remClip.vx;
+      remY = remClip.vy;
+      remZ = remClip.vz;
+    }
+
+    if (!hitAny) {
+      return {
+        x: prevPos.x + sweepDisp.x,
+        y: prevPos.y + sweepDisp.y,
+        z: prevPos.z + sweepDisp.z,
+        outVx: sweepDisp.x,
+        outVy: sweepDisp.y,
+        outVz: sweepDisp.z,
+        hit: false,
+        hitCeiling: false,
+        ceilingZ: Infinity,
+        normals,
+        hits,
+        activePlaneCount: 0,
+      };
+    }
+
+    // Velocity-vs-displacement separation: project the ORIGINAL full-tick sweepDisp
+    // against the final active plane set so (1 - t) scaling does not attenuate outVel.
+    const outClip = clipVelocityAgainstPlanes(sweepDisp, normals);
+    return {
+      x: posX,
+      y: posY,
+      z: posZ,
+      outVx: outClip.vx,
+      outVy: outClip.vy,
+      outVz: outClip.vz,
+      hit: true,
+      hitCeiling,
+      ceilingZ: primaryCeilingZ,
+      normals,
+      hits,
+      activePlaneCount: outClip.activePlaneCount,
     };
   }
 
