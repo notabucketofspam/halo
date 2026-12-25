@@ -2,6 +2,6 @@
 CD server
 CALL build
 TITLE server
-node . --verbose
+node .
 REM node . --verbose
 timeout /t 10
