@@ -694,6 +694,64 @@ function buildSceneryTransform(
   };
 }
 
+function multiplyTransform3(a: Transform3, b: Transform3): Transform3 {
+  return {
+    m00: a.m00 * b.m00 + a.m01 * b.m10 + a.m02 * b.m20,
+    m01: a.m00 * b.m01 + a.m01 * b.m11 + a.m02 * b.m21,
+    m02: a.m00 * b.m02 + a.m01 * b.m12 + a.m02 * b.m22,
+    m10: a.m10 * b.m00 + a.m11 * b.m10 + a.m12 * b.m20,
+    m11: a.m10 * b.m01 + a.m11 * b.m11 + a.m12 * b.m21,
+    m12: a.m10 * b.m02 + a.m11 * b.m12 + a.m12 * b.m22,
+    m20: a.m20 * b.m00 + a.m21 * b.m10 + a.m22 * b.m20,
+    m21: a.m20 * b.m01 + a.m21 * b.m11 + a.m22 * b.m21,
+    m22: a.m20 * b.m02 + a.m21 * b.m12 + a.m22 * b.m22,
+    tx: a.m00 * b.tx + a.m01 * b.ty + a.m02 * b.tz + a.tx,
+    ty: a.m10 * b.tx + a.m11 * b.ty + a.m12 * b.tz + a.ty,
+    tz: a.m20 * b.tx + a.m21 * b.ty + a.m22 * b.tz + a.tz,
+  };
+}
+
+function quaternionToTransform3(
+  tx: number,
+  ty: number,
+  tz: number,
+  qx: number,
+  qy: number,
+  qz: number,
+  qw: number,
+): Transform3 {
+  const len = Math.hypot(qx, qy, qz, qw);
+  if (len > 1e-6) {
+    qx /= len;
+    qy /= len;
+    qz /= len;
+    qw /= len;
+  }
+  const xx = qx * qx;
+  const yy = qy * qy;
+  const zz = qz * qz;
+  const xy = qx * qy;
+  const xz = qx * qz;
+  const yz = qy * qz;
+  const wx = qw * qx;
+  const wy = qw * qy;
+  const wz = qw * qz;
+  return {
+    m00: 1 - 2 * (yy + zz),
+    m01: 2 * (xy - wz),
+    m02: 2 * (xz + wy),
+    m10: 2 * (xy + wz),
+    m11: 1 - 2 * (xx + zz),
+    m12: 2 * (yz - wx),
+    m20: 2 * (xz - wy),
+    m21: 2 * (yz + wx),
+    m22: 1 - 2 * (xx + yy),
+    tx,
+    ty,
+    tz,
+  };
+}
+
 function readTagId(buf: Buffer, offset: number): string {
   return (
     String.fromCharCode(buf[offset + 3]) +
@@ -1890,8 +1948,9 @@ export class SbspFloorSampler {
         const spOff = tagPtrToOff(spPtr);
         const palOff = tagPtrToOff(palPtr);
 
-        // Pre-resolve each palette entry's `coll` tag metadata offset.
+        // Pre-resolve each palette entry's `coll` tag metadata offset and `mod2` default node transforms.
         const palCollOffs: Array<number | null> = new Array(palCount).fill(null);
+        const palNodeXforms: Array<Transform3[] | null> = new Array(palCount).fill(null);
         for (let i = 0; i < palCount; i++) {
           const eo = palOff + i * 0x30;
           if (eo + 0x10 > buf.length) {
@@ -1925,6 +1984,52 @@ export class SbspFloorSampler {
           const collMetaOff = tagPtrToOff(buf.readUInt32LE(collTagEntry + 0x14));
           if (collMetaOff + 0x298 <= buf.length) {
             palCollOffs[i] = collMetaOff;
+          }
+
+          // Resolve `mod2` (`gbxmodel`) default node hierarchy (matching `haloceded.exe` `FUN_004eeb40`).
+          if (readTagId(buf, scenMetaOff + 0x28) === "mod2") {
+            const mod2Datum = buf.readUInt32LE(scenMetaOff + 0x34);
+            if (mod2Datum !== 0xffffffff) {
+              const mod2Idx = mod2Datum & 0xffff;
+              if (mod2Idx < tagCount) {
+                const mod2TagEntry = indexOffset + 0x28 + mod2Idx * 0x20;
+                const mod2MetaOff = tagPtrToOff(buf.readUInt32LE(mod2TagEntry + 0x14));
+                if (mod2MetaOff + 0xc0 <= buf.length) {
+                  const mNodeCount = buf.readUInt32LE(mod2MetaOff + 0xb8);
+                  const mNodePtr = buf.readUInt32LE(mod2MetaOff + 0xbc);
+                  if (mNodeCount > 0 && mNodePtr !== 0) {
+                    const mNodeOff = tagPtrToOff(mNodePtr);
+                    const localXforms: Transform3[] = [];
+                    const parents: number[] = [];
+                    for (let mn = 0; mn < mNodeCount; mn++) {
+                      const mno = mNodeOff + mn * 0x9c;
+                      if (mno + 0x44 > buf.length) {
+                        break;
+                      }
+                      const parentIdx = buf.readInt16LE(mno + 0x24);
+                      const ntx = buf.readFloatLE(mno + 0x28);
+                      const nty = buf.readFloatLE(mno + 0x2c);
+                      const ntz = buf.readFloatLE(mno + 0x30);
+                      const nqx = buf.readFloatLE(mno + 0x34);
+                      const nqy = buf.readFloatLE(mno + 0x38);
+                      const nqz = buf.readFloatLE(mno + 0x3c);
+                      const nqw = buf.readFloatLE(mno + 0x40);
+                      parents.push(parentIdx);
+                      localXforms.push(quaternionToTransform3(ntx, nty, ntz, nqx, nqy, nqz, nqw));
+                    }
+                    const modelXforms: Transform3[] = new Array(localXforms.length);
+                    for (let mn = 0; mn < localXforms.length; mn++) {
+                      const p = parents[mn];
+                      modelXforms[mn] =
+                        p >= 0 && p < mn
+                          ? multiplyTransform3(modelXforms[p], localXforms[mn])
+                          : localXforms[mn];
+                    }
+                    palNodeXforms[i] = modelXforms;
+                  }
+                }
+              }
+            }
           }
         }
 
@@ -1976,6 +2081,11 @@ export class SbspFloorSampler {
             if (bo + 0x60 > buf.length) {
               continue;
             }
+            const nodeXforms = palNodeXforms[typeIdx];
+            const finalXform =
+              nodeXforms && n < nodeXforms.length
+                ? multiplyTransform3(xform, nodeXforms[n])
+                : xform;
             extractCollisionBsp(
               buf,
               bo,
@@ -1984,7 +2094,7 @@ export class SbspFloorSampler {
               triangles,
               wallTriangles,
               ceilingTriangles,
-              xform,
+              finalXform,
             );
             loadedAnyBsp = true;
           }

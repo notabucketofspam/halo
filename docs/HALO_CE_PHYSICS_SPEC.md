@@ -256,6 +256,7 @@ Implemented in [bsp.ts](../server/src/game/bsp.ts) (`SbspFloorSampler`).
 - `scnr+0x21c`: scenery palette reflexive (stride `0x30`, `+0x0c` = `scenDatum`).
 - `scen+0x70`: tag ID `"coll"`, `scen+0x7c`: `collDatum` (`model_collision_geometry`).
 - `coll+0x28c`: nodes reflexive (stride `0x40`, `+0x34` = `bsps` count/ptr, BSP stride `0x60`; selects `desiredPerm < count ? desiredPerm : 0`).
+- **`mod2` Default Node Transforms (matches `haloceded.exe` `FUN_004eeb40`):** `scen+0x28` tag ID `"mod2"`, `scen+0x34` `mod2Datum`, `mod2+0xb8` nodes reflexive (stride `0x9c`: `+0x24` `int16 parentIndex`, `+0x28..0x30` default translation, `+0x34..0x40` default rotation quaternion `(qx, qy, qz, qw)`). Node transforms are composed along the parent chain and multiplied onto the placement transform (`placement * nodeModelTransform`). On Blood Gulch, `boulder_crouch` has node 0 translation `(0, 0, +0.16186)` and `boulder_doublewide` has `(0, 0, +0.28688)`.
 - **Transform Convention:** `M * v + t` with `R = Rz(yaw) * Ry(-pitch) * Rx(-roll)`. Surface normals are rotated by `R` and re-normalized.
 - **Blood Gulch Verification (`phase3.test.ts`):** `19` scenery placements loaded (verified against `boulder_large_grey[3]` at `(94.55, -97.67, 3.75)`, `boulder[0]` at `(37.93, -88.69, 0.09)`, and `tree_desert_whitebark[19]` underside at `(39.59, -96.76)`).
 

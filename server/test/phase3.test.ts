@@ -1426,6 +1426,26 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
     assert.ok(topBoulder !== null, "expected floor sample on top of boulder[0]");
     assert.equal(topBoulder.walkable, true);
     assert.ok(topBoulder.z > 0.5 && topBoulder.z < 1.0, `unexpected boulder top z=${topBoulder.z}`);
+
+    // Walkable top of boulder_crouch placement[1] at (48.9855, -81.3745, 0.0918)
+    // includes mod2 node 0 Z translation (+0.16186).
+    const topCrouch = sampler.sampleFloor(48.9855, -81.3745, 3.0, 1.0);
+    assert.ok(topCrouch !== null, "expected floor sample on top of boulder_crouch[1]");
+    assert.equal(topCrouch.walkable, true);
+    assert.ok(
+      Math.abs(topCrouch.z - 0.6103) < 0.01,
+      `expected boulder_crouch[1] top z ~ 0.6103 (with +0.16186 mod2 offset), got ${topCrouch.z}`,
+    );
+
+    // Walkable top of boulder_doublewide placement[2] at (43.8854, -69.0909, 0.3111)
+    // includes mod2 node 0 Z translation (+0.28688).
+    const topDoublewide = sampler.sampleFloor(43.8854, -69.0909, 3.0, 1.0);
+    assert.ok(topDoublewide !== null, "expected floor sample on top of boulder_doublewide[2]");
+    assert.equal(topDoublewide.walkable, true);
+    assert.ok(
+      Math.abs(topDoublewide.z - 1.4853) < 0.01,
+      `expected boulder_doublewide[2] top z ~ 1.4853 (with +0.28688 mod2 offset), got ${topDoublewide.z}`,
+    );
   });
 
   it("holds steady standing and walking on top of a Blood Gulch rock", (t) => {
