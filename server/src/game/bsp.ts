@@ -165,7 +165,7 @@ export function clipVelocityAgainstPlanes(
     let dup = false;
     for (let j = 0; j < active.length; j++) {
       const a = active[j];
-      if (a.nx * n.nx + a.ny * n.ny + a.nz * n.nz > 0.9999) {
+      if (a.nx * n.nx + a.ny * n.ny + a.nz * n.nz > 0.999) {
         dup = true;
         break;
       }
@@ -2083,14 +2083,24 @@ export class SbspFloorSampler {
         curX += bestNx * bestPen;
         curY += bestNy * bestPen;
         curZ += bestNz * bestPen;
-        normals.push({ nx: bestNx, ny: bestNy, nz: bestNz });
-        hits.push({
-          nx: bestNx,
-          ny: bestNy,
-          nz: bestNz,
-          source: bestSource,
-          isInterior: bestIsInterior,
-        });
+        let isDupNormal = false;
+        for (let hIdx = 0; hIdx < hits.length; hIdx++) {
+          const ex = hits[hIdx];
+          if (ex.nx * bestNx + ex.ny * bestNy + ex.nz * bestNz > 0.999) {
+            isDupNormal = true;
+            break;
+          }
+        }
+        if (!isDupNormal) {
+          normals.push({ nx: bestNx, ny: bestNy, nz: bestNz });
+          hits.push({
+            nx: bestNx,
+            ny: bestNy,
+            nz: bestNz,
+            source: bestSource,
+            isInterior: bestIsInterior,
+          });
+        }
       }
 
       stepStartX = curX;

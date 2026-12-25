@@ -445,6 +445,7 @@ export class WorldState {
     let walkablePillHit: PillHit | null = null;
     let pillHit = false;
     let liftedOffFloor = false;
+    let pillNextZ = prevPos.z;
 
     if (this.floorSampler) {
       // Before running the 3D capsule sweep, clamp descending airborne sweeps against
@@ -503,6 +504,7 @@ export class WorldState {
       const nextX = Math.fround(pillRes.x);
       const nextY = Math.fround(pillRes.y);
       const nextZ = Math.fround(pillRes.z);
+      pillNextZ = nextZ;
 
       if (pillRes.hit) {
         const cvx = Math.fround(pillRes.outVx);
@@ -661,7 +663,21 @@ export class WorldState {
       p.airborne = true;
       p.position.z = Math.fround(prevPos.z + p.vz);
     } else {
-      p.position.z = Math.fround(p.floorZ);
+      const clampedZ = Math.fround(p.floorZ);
+      p.position.z = clampedZ;
+      if (onGroundBefore && !walkablePillHit && Number.isFinite(clampedZ) && pillNextZ > clampedZ) {
+        const dz = pillNextZ - clampedZ;
+        for (const hit of lastHits) {
+          if (hit.nz > 0 && hit.nz < MAX_WALKABLE_NORMAL_Z) {
+            const horizSq = hit.nx * hit.nx + hit.ny * hit.ny;
+            if (horizSq > 1e-6) {
+              const push = (dz * hit.nz) / horizSq;
+              p.position.x = Math.fround(p.position.x + Math.fround(hit.nx * push));
+              p.position.y = Math.fround(p.position.y + Math.fround(hit.ny * push));
+            }
+          }
+        }
+      }
     }
 
     // Grounded 2-plane crease clip (FUN_004f00f0): when staying grounded after

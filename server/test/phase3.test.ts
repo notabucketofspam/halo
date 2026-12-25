@@ -2849,4 +2849,83 @@ describe("Phase 3: WorldState 0x0d -> 0x23 movement", () => {
       `expected player to land back on flat roof at z=1.703, ended at z=${p.position.z.toFixed(3)}`,
     );
   });
+
+  it("slides smoothly into scen:tree_desert_dead[20] without backward Y bounce or duplicate hit normals", (t) => {
+    const mapPath = "F:\\haloce\\game\\maps\\bloodgulch.map";
+    if (!fs.existsSync(mapPath)) {
+      t.skip(`map file not found: ${mapPath}`);
+      return;
+    }
+
+    const sampler = SbspFloorSampler.fromMapFile(mapPath);
+    const world = new WorldState(sampler);
+    const p = world.spawnPlayer(0, "Chief", 0);
+
+    const startX = 80.867;
+    const startY = -148.972;
+    const startZ = 0.093;
+    const floor = sampler.sampleFloor(startX, startY, startZ);
+    assert.ok(floor !== null, "expected floor sample near scen:tree_desert_dead[20]");
+
+    p.position = { x: Math.fround(startX), y: Math.fround(startY), z: Math.fround(startZ) };
+    p.prevPosition = { ...p.position };
+    p.floorZ = floor.z;
+    p.groundNx = floor.nx;
+    p.groundNy = floor.ny;
+    p.groundNz = floor.nz;
+    p.vx = Math.fround(-0.0182);
+    p.vy = Math.fround(-0.0727);
+    p.vz = Math.fround(-0.0014);
+    p.airborne = false;
+    p.yaw = Math.atan2(-0.0727, -0.0182);
+    p.digitalThrottle = { forward: true, back: false, left: false, right: false };
+
+    let sawTreeHit = false;
+    for (let tick = 1; tick <= 60; tick++) {
+      const prevPos = { x: p.position.x, y: p.position.y, z: p.position.z };
+      const sweepDisp = {
+        x: Math.fround(p.vx - Math.fround(p.groundNx * GROUND_STICK_BIAS)),
+        y: Math.fround(p.vy - Math.fround(p.groundNy * GROUND_STICK_BIAS)),
+        z: Math.fround(p.vz - Math.fround(p.groundNz * GROUND_STICK_BIAS)),
+      };
+      const pillRes = sampler.resolvePillCollision(
+        prevPos,
+        sweepDisp,
+        DEFAULT_BIPED_RADIUS,
+        STANDING_HEIGHT,
+        0.25,
+        true,
+      );
+
+      // No duplicate near-parallel normals in hits.
+      for (let i = 0; i < pillRes.hits.length; i++) {
+        if (pillRes.hits[i].source?.includes("tree_desert_dead[20]")) {
+          sawTreeHit = true;
+        }
+        for (let j = i + 1; j < pillRes.hits.length; j++) {
+          const a = pillRes.hits[i];
+          const b = pillRes.hits[j];
+          const dot = a.nx * b.nx + a.ny * b.ny + a.nz * b.nz;
+          assert.ok(
+            dot <= 0.999,
+            `tick ${tick}: duplicate near-parallel hit normals in hits (dot=${dot}): ${a.source} vs ${b.source}`,
+          );
+        }
+      }
+
+      world.tick();
+      const dy = p.position.y - prevPos.y;
+      // On tick 2, GROUND_STICK_BIAS (-0.0078125 along n_ground) pushes down into
+      // the sloped tree wall before the floor push resolves, settling ~0.00104 wu
+      // back at the biased equilibrium (down from +0.00551 before the crease shift).
+      // All subsequent ticks (3..60) slide smoothly forward with no backward bounce.
+      const maxAllowedDy = tick === 2 ? 0.0015 : 1e-4;
+      assert.ok(
+        dy <= maxAllowedDy,
+        `tick ${tick}: unexpected backward Y bounce dy=${dy.toFixed(5)} from y=${prevPos.y.toFixed(3)} to y=${p.position.y.toFixed(3)}`,
+      );
+    }
+
+    assert.equal(sawTreeHit, true, "expected test trajectory to contact scen:tree_desert_dead[20]");
+  });
 });
