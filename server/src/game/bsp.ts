@@ -11,6 +11,11 @@
 import fs from "node:fs";
 import path from "node:path";
 
+export const SURFACE_FLAG_TWO_SIDED = 0x01;
+export const SURFACE_FLAG_INVISIBLE = 0x02;
+export const SURFACE_FLAG_CLIMBABLE = 0x04;
+export const SURFACE_FLAG_BREAKABLE = 0x08;
+
 interface FloorTri {
   minX: number;
   maxX: number;
@@ -29,6 +34,7 @@ interface FloorTri {
   cy: number;
   cz: number;
   source?: string;
+  surfaceFlags?: number;
 }
 
 export interface FloorSample {
@@ -62,6 +68,7 @@ export interface WallTri {
   cy: number;
   cz: number;
   source?: string;
+  surfaceFlags?: number;
 }
 
 export interface WallNormal {
@@ -89,6 +96,7 @@ export interface CeilingTri {
   cy: number;
   cz: number;
   source?: string;
+  surfaceFlags?: number;
 }
 
 export interface CeilingNormal {
@@ -103,6 +111,7 @@ export interface PillHit {
   nz: number;
   source?: string;
   isInterior: boolean;
+  surfaceFlags?: number;
 }
 
 export interface CeilingCollisionResult {
@@ -562,6 +571,7 @@ export function makeCeilingTri(
   ny: number,
   nz: number,
   source?: string,
+  surfaceFlags = 0,
 ): CeilingTri | null {
   const nLen = Math.hypot(nx, ny, nz);
   if (nLen > 1e-6) {
@@ -592,6 +602,7 @@ export function makeCeilingTri(
     cy,
     cz,
     source,
+    surfaceFlags,
   };
 }
 
@@ -617,6 +628,7 @@ export function makeWallTri(
   ny: number,
   nz: number,
   source?: string,
+  surfaceFlags = 0,
 ): WallTri | null {
   const nLen = Math.hypot(nx, ny, nz);
   if (nLen > 1e-6) {
@@ -650,6 +662,7 @@ export function makeWallTri(
     cy,
     cz,
     source,
+    surfaceFlags,
   };
 }
 
@@ -1204,12 +1217,15 @@ function extractCollisionBsp(
       ny /= nLen;
       nz /= nLen;
     }
+    const surfaceFlags = buf.readUInt8(so + 8);
+    const twoSided = (surfaceFlags & SURFACE_FLAG_TWO_SIDED) !== 0;
+
     const isFloorCandidate = nz >= minNormalZ;
     // Index ALL downward-facing triangles (nz < 0, including sloped undersides -0.5 < nz < 0)
     // into the 3D underside/ceiling grid so none are trapped in a 2D-only XY wall pass.
     const isCeilingCandidate = nz < -1e-4;
     const isWallCandidate = nz < DEFAULT_MAX_WALKABLE_NORMAL_Z && nz > DEFAULT_CEILING_MAX_NORMAL_Z;
-    if (!isFloorCandidate && !isWallCandidate && !isCeilingCandidate) {
+    if (!isFloorCandidate && !isWallCandidate && !isCeilingCandidate && !twoSided) {
       continue;
     }
 
@@ -1258,38 +1274,55 @@ function extractCollisionBsp(
       const cx = vx[ic];
       const cy = vy[ic];
       const cz = vz[ic];
-      if (isFloorCandidate) {
-        triangles.push({
-          minX: Math.min(ax, bx, cx) - 1e-4,
-          maxX: Math.max(ax, bx, cx) + 1e-4,
-          minY: Math.min(ay, by, cy) - 1e-4,
-          maxY: Math.max(ay, by, cy) + 1e-4,
-          nx,
-          ny,
-          nz,
-          ax,
-          ay,
-          az,
-          bx,
-          by,
-          bz,
-          cx,
-          cy,
-          cz,
-          source,
-        });
-      }
-      if (isWallCandidate) {
-        const wt = makeWallTri(ax, ay, az, bx, by, bz, cx, cy, cz, nx, ny, nz, source);
-        if (wt) {
-          wallTriangles.push(wt);
+      const emitTri = (
+        tax: number, tay: number, taz: number,
+        tbx: number, tby: number, tbz: number,
+        tcx: number, tcy: number, tcz: number,
+        tnx: number, tny: number, tnz: number,
+      ) => {
+        if (tnz >= minNormalZ) {
+          triangles.push({
+            minX: Math.min(tax, tbx, tcx) - 1e-4,
+            maxX: Math.max(tax, tbx, tcx) + 1e-4,
+            minY: Math.min(tay, tby, tcy) - 1e-4,
+            maxY: Math.max(tay, tby, tcy) + 1e-4,
+            nx: tnx,
+            ny: tny,
+            nz: tnz,
+            ax: tax,
+            ay: tay,
+            az: taz,
+            bx: tbx,
+            by: tby,
+            bz: tbz,
+            cx: tcx,
+            cy: tcy,
+            cz: tcz,
+            source,
+            surfaceFlags,
+          });
         }
-      }
-      if (isCeilingCandidate) {
-        const ct = makeCeilingTri(ax, ay, az, bx, by, bz, cx, cy, cz, nx, ny, nz, source);
-        if (ct) {
-          ceilingTriangles.push(ct);
+        if (tnz < DEFAULT_MAX_WALKABLE_NORMAL_Z && tnz > DEFAULT_CEILING_MAX_NORMAL_Z) {
+          const wt = makeWallTri(
+            tax, tay, taz, tbx, tby, tbz, tcx, tcy, tcz, tnx, tny, tnz, source, surfaceFlags,
+          );
+          if (wt) {
+            wallTriangles.push(wt);
+          }
         }
+        if (tnz < -1e-4) {
+          const ct = makeCeilingTri(
+            tax, tay, taz, tbx, tby, tbz, tcx, tcy, tcz, tnx, tny, tnz, source, surfaceFlags,
+          );
+          if (ct) {
+            ceilingTriangles.push(ct);
+          }
+        }
+      };
+
+      emitTri(ax, ay, az, bx, by, bz, cx, cy, cz, nx, ny, nz);
+      if (twoSided) {
+        emitTri(ax, ay, az, cx, cy, cz, bx, by, bz, -nx, -ny, -nz);
       }
     }
   }
@@ -2206,8 +2239,12 @@ export class SbspFloorSampler {
         let bestQz = Infinity;
         let bestSource: string | undefined;
         let bestIsInterior = false;
+        let bestSurfaceFlags = 0;
 
-        const testCapsuleTri = (t: Tri3Like & { source?: string }, isCeiling: boolean) => {
+        const testCapsuleTri = (
+          t: Tri3Like & { source?: string; surfaceFlags?: number },
+          isCeiling: boolean,
+        ) => {
           if (
             curX + radius < t.minX ||
             curX - radius > t.maxX ||
@@ -2263,6 +2300,7 @@ export class SbspFloorSampler {
             bestQz = isCeiling ? cp.qz : Infinity;
             bestSource = t.source;
             bestIsInterior = isFrontToBackCrossing ? true : cp.isInterior;
+            bestSurfaceFlags = t.surfaceFlags ?? 0;
           }
         };
 
@@ -2358,7 +2396,7 @@ export class SbspFloorSampler {
                   continue;
                 }
                 const n = computeUpwardUnitNormal(t);
-                const tri3: Tri3Like & { source?: string } = {
+                const tri3: Tri3Like & { source?: string; surfaceFlags?: number } = {
                   minX: t.minX,
                   maxX: t.maxX,
                   minY: t.minY,
@@ -2378,6 +2416,7 @@ export class SbspFloorSampler {
                   cy: t.cy,
                   cz: t.cz,
                   source: t.source,
+                  surfaceFlags: t.surfaceFlags,
                 };
                 testCapsuleTri(tri3, false);
               }
@@ -2417,6 +2456,7 @@ export class SbspFloorSampler {
             nz: bestNz,
             source: bestSource,
             isInterior: bestIsInterior,
+            surfaceFlags: bestSurfaceFlags,
           });
         }
       }
@@ -2616,8 +2656,12 @@ export class SbspFloorSampler {
       let bestIsCeiling = false;
       let bestSource: string | undefined;
       let bestIsInterior = false;
+      let bestSurfaceFlags = 0;
 
-      const testCapsuleTri = (t: Tri3Like & { source?: string }, isCeiling: boolean) => {
+      const testCapsuleTri = (
+        t: Tri3Like & { source?: string; surfaceFlags?: number },
+        isCeiling: boolean,
+      ) => {
         if (
           maxX < t.minX ||
           minX > t.maxX ||
@@ -2648,6 +2692,7 @@ export class SbspFloorSampler {
           bestIsCeiling = isCeiling;
           bestSource = t.source;
           bestIsInterior = resLo.isInterior;
+          bestSurfaceFlags = t.surfaceFlags ?? 0;
         }
 
         if (hasUpperSphere) {
@@ -2657,6 +2702,7 @@ export class SbspFloorSampler {
             bestIsCeiling = isCeiling;
             bestSource = t.source;
             bestIsInterior = resHi.isInterior;
+            bestSurfaceFlags = t.surfaceFlags ?? 0;
           }
         }
       };
@@ -2748,6 +2794,7 @@ export class SbspFloorSampler {
                   cy: t.cy,
                   cz: t.cz,
                   source: t.source,
+                  surfaceFlags: t.surfaceFlags,
                 },
                 false,
               );
@@ -2802,6 +2849,7 @@ export class SbspFloorSampler {
           nz: wHit.nz,
           source: bestSource,
           isInterior: bestIsInterior,
+          surfaceFlags: bestSurfaceFlags,
         });
       }
 

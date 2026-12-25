@@ -6,6 +6,7 @@
 import { CONTROL_FLAG_CROUCH, CONTROL_FLAG_JUMP, type DigitalThrottle, type Vec3 } from "../net/codecs.js";
 import {
   DEFAULT_BIPED_RADIUS,
+  SURFACE_FLAG_CLIMBABLE,
   type FloorSample,
   type PillHit,
   type SbspFloorSampler,
@@ -390,6 +391,89 @@ export class WorldState {
         p.vy = Math.fround(p.vy + Math.fround(dvy * scale));
         p.vz = Math.fround(p.vz + Math.fround(dvz * scale));
       }
+    } else if (onGroundBefore && p.groundNz <= 0.0001) {
+      // Vertical-plane climbing movement branch (FUN_00510ff0 0x00511050..0x00511150).
+      // Project the 3D aim vector onto the ladder tangent plane to form (fwdVec, leftVec).
+      const nx = p.groundNx;
+      const ny = p.groundNy;
+      const nz = p.groundNz;
+      const cosP = Math.fround(Math.cos(p.pitch));
+      const sinP = Math.fround(Math.sin(p.pitch));
+      const aimX = Math.fround(cosP * cosY);
+      const aimY = Math.fround(cosP * sinY);
+      const aimZ = sinP;
+
+      const aimDotN = aimX * nx + aimY * ny + aimZ * nz;
+      let fwdX = aimX - aimDotN * nx;
+      let fwdY = aimY - aimDotN * ny;
+      let fwdZ = aimZ - aimDotN * nz;
+      let fwdLen = Math.hypot(fwdX, fwdY, fwdZ);
+      if (fwdLen < 1e-4) {
+        // Fallback: project world-up (0, 0, 1) onto the ladder plane.
+        fwdX = -nz * nx;
+        fwdY = -nz * ny;
+        fwdZ = 1 - nz * nz;
+        fwdLen = Math.hypot(fwdX, fwdY, fwdZ);
+      }
+      if (fwdLen >= 1e-4) {
+        fwdX /= fwdLen;
+        fwdY /= fwdLen;
+        fwdZ /= fwdLen;
+      } else {
+        fwdX = 0;
+        fwdY = 0;
+        fwdZ = 1;
+      }
+
+      // leftVec = normalize(cross(n, fwdVec))
+      let leftX = ny * fwdZ - nz * fwdY;
+      let leftY = nz * fwdX - nx * fwdZ;
+      let leftZ = nx * fwdY - ny * fwdX;
+      const leftLen = Math.hypot(leftX, leftY, leftZ);
+      if (leftLen >= 1e-4) {
+        leftX /= leftLen;
+        leftY /= leftLen;
+        leftZ /= leftLen;
+      } else {
+        leftX = 0;
+        leftY = 0;
+        leftZ = 0;
+      }
+
+      const rawX = fwdX * desiredLocalFwd + leftX * desiredLocalStrafe;
+      const rawY = fwdY * desiredLocalFwd + leftY * desiredLocalStrafe;
+      const rawZ = fwdZ * desiredLocalFwd + leftZ * desiredLocalStrafe;
+      const rawLen = Math.hypot(rawX, rawY, rawZ);
+      const desiredSpeed = Math.fround(Math.hypot(desiredLocalFwd, desiredLocalStrafe));
+
+      let dirX = 0;
+      let dirY = 0;
+      let dirZ = 0;
+      if (rawLen >= 0.0001) {
+        dirX = Math.fround(rawX / rawLen);
+        dirY = Math.fround(rawY / rawLen);
+        dirZ = Math.fround(rawZ / rawLen);
+      }
+
+      const scaledSpeed = Math.fround(desiredSpeed * Math.fround(computeSlopeSpeedScale(dirZ)));
+      const targetVx = Math.fround(dirX * scaledSpeed);
+      const targetVy = Math.fround(dirY * scaledSpeed);
+      const targetVz = Math.fround(dirZ * scaledSpeed);
+
+      const dvx = Math.fround(targetVx - p.vx);
+      const dvy = Math.fround(targetVy - p.vy);
+      const dvz = Math.fround(targetVz - p.vz);
+      const dvLen = Math.hypot(dvx, dvy, dvz);
+      if (dvLen <= maxAccel) {
+        p.vx = targetVx;
+        p.vy = targetVy;
+        p.vz = targetVz;
+      } else if (dvLen > 0) {
+        const scale = Math.fround(maxAccel / dvLen);
+        p.vx = Math.fround(p.vx + Math.fround(dvx * scale));
+        p.vy = Math.fround(p.vy + Math.fround(dvy * scale));
+        p.vz = Math.fround(p.vz + Math.fround(dvz * scale));
+      }
     } else {
       // Airborne branch of FUN_00510ff0: 2D horizontal velocity ramp, then
       // subtract gravity (-_DAT_005ad5bc) BEFORE collision sweep.
@@ -485,26 +569,45 @@ export class WorldState {
       p.vy = Math.abs(cvy) < 1e-7 ? 0 : cvy;
       p.vz = Math.abs(cvz) < 1e-7 ? 0 : cvz;
 
-      // Grounded contact selection matching haloceded.exe FUN_00510ff0 (0x00511e65..0x005120a8):
-      // Prefer walkable contacts (hit.nz >= MAX_WALKABLE_NORMAL_Z) with dot(moveDir2D, n2D) <= 0.5
-      // and largest -(dot(vel, n)); fallback to highest nz when moveDir2D is zero.
-      const moveLen2D = Math.hypot(horizVx, horizVy);
+      // Grounded contact selection matching haloceded.exe FUN_00510ff0 (0x00511e00..0x005120a8):
+      // Prefer walkable contacts (hit.nz >= MAX_WALKABLE_NORMAL_Z) or climbable surfaces
+      // ((hit.surfaceFlags & 0x04) !== 0) with pushDot <= 0.5.
+      const moveLen2D = Math.hypot(desiredVx, desiredVy);
       const hasMoveDir2D = moveLen2D >= 0.0001;
+      const desiredDirX = hasMoveDir2D ? desiredVx / moveLen2D : 0;
+      const desiredDirY = hasMoveDir2D ? desiredVy / moveLen2D : 0;
 
       let bestWalkable: PillHit | null = null;
       let bestScore = -Infinity;
+      let bestIsClimbable = false;
       for (const hit of lastHits) {
-        if (hit.nz < MAX_WALKABLE_NORMAL_Z) {
+        const isClimbable = ((hit.surfaceFlags ?? 0) & SURFACE_FLAG_CLIMBABLE) !== 0;
+        if (isClimbable) {
+          const pushDot = desiredDirX * hit.nx + desiredDirY * hit.ny;
+          if (pushDot > 0.5) {
+            continue;
+          }
+        } else if (hit.nz < MAX_WALKABLE_NORMAL_Z) {
           continue;
         }
         if (hasMoveDir2D) {
           const score = -(p.vx * hit.nx + p.vy * hit.ny + p.vz * hit.nz);
-          if (!bestWalkable || score > bestScore) {
+          if (
+            !bestWalkable ||
+            (isClimbable && !bestIsClimbable) ||
+            (isClimbable === bestIsClimbable && score > bestScore)
+          ) {
             bestWalkable = hit;
             bestScore = score;
+            bestIsClimbable = isClimbable;
           }
-        } else if (!bestWalkable || hit.nz > bestWalkable.nz) {
+        } else if (
+          !bestWalkable ||
+          (isClimbable && !bestIsClimbable) ||
+          (isClimbable === bestIsClimbable && hit.nz > bestWalkable.nz)
+        ) {
           bestWalkable = hit;
+          bestIsClimbable = isClimbable;
         }
       }
 

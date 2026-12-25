@@ -3257,3 +3257,199 @@ describe("Phase 3: Landing Recovery & Camera Height", () => {
     assert.equal(world.getPlayerCameraZ(p), Math.fround(baseZ + CROUCHING_CAMERA_HEIGHT));
   });
 });
+
+describe("Phase 3: Climbable Surfaces / Ladders (surface.flags & 0x04)", () => {
+  const makeSyntheticLadderSampler = (): SbspFloorSampler => {
+    // Large flat floor at z = 0
+    const floorTris = [
+      {
+        minX: -5,
+        maxX: 5,
+        minY: -5,
+        maxY: 5,
+        nx: 0,
+        ny: 0,
+        nz: 1,
+        ax: -5,
+        ay: -5,
+        az: 0,
+        bx: 5,
+        by: -5,
+        bz: 0,
+        cx: 5,
+        cy: 5,
+        cz: 0,
+        source: "floor",
+        surfaceFlags: 0,
+      },
+      {
+        minX: -5,
+        maxX: 5,
+        minY: -5,
+        maxY: 5,
+        nx: 0,
+        ny: 0,
+        nz: 1,
+        ax: -5,
+        ay: -5,
+        az: 0,
+        bx: 5,
+        by: 5,
+        bz: 0,
+        cx: -5,
+        cy: 5,
+        cz: 0,
+        source: "floor",
+        surfaceFlags: 0,
+      },
+    ];
+    // Vertical climbable ladder at x = 0, facing +X (n = (1, 0, 0)), z in [0, 10]
+    const w1 = makeWallTri(0, -1, 0, 0, 1, 0, 0, 1, 10, 1, 0, 0, "ladder", 0x04);
+    const w2 = makeWallTri(0, -1, 0, 0, 1, 10, 0, -1, 10, 1, 0, 0, "ladder", 0x04);
+    assert.ok(w1 && w2);
+    return new SbspFloorSampler(floorTris, [w1, w2], []);
+  };
+
+  it("attaches to a vertical ladder, holds position with zero gravity, climbs up/down, detaches, and jumps off", () => {
+    const sampler = makeSyntheticLadderSampler();
+    const world = new WorldState(sampler);
+    const p = world.spawnPlayer(0, "Chief", 0);
+    p.position.x = 0.25;
+    p.position.y = 0;
+    p.position.z = 1.0;
+    p.floorZ = 0;
+    p.airborne = false;
+    p.groundNx = 0;
+    p.groundNy = 0;
+    p.groundNz = 1;
+    p.vx = 0;
+    p.vy = 0;
+    p.vz = 0;
+
+    // 1. Walk into ladder (-X direction, facing yaw = PI)
+    world.applyInput(0, {
+      updateId: 1,
+      yaw: Math.PI,
+      pitch: 0,
+      digitalThrottle: { forward: true, back: false, left: false, right: false },
+      controlFlags: 0,
+    });
+    for (let i = 0; i < 10; i++) {
+      world.tick();
+    }
+    assert.equal(p.airborne, false, "player should attach to climbable surface");
+    assert.ok(Math.abs(p.groundNx - 1) < 1e-3, `groundNx=${p.groundNx}`);
+    assert.ok(Math.abs(p.groundNz) < 1e-3, `groundNz=${p.groundNz}`);
+
+    // 2. Release movement -> holds position with zero gravity drop
+    world.applyInput(0, {
+      updateId: 2,
+      yaw: Math.PI,
+      pitch: 0,
+      digitalThrottle: { forward: false, back: false, left: false, right: false },
+      controlFlags: 0,
+    });
+    for (let i = 0; i < 15; i++) {
+      world.tick();
+    }
+    const zHold = p.position.z;
+    for (let i = 0; i < 10; i++) {
+      world.tick();
+    }
+    assert.equal(p.airborne, false, "player should remain attached while stationary");
+    assert.ok(Math.abs(p.position.z - zHold) < 1e-4, `z dropped from ${zHold} to ${p.position.z}`);
+
+    // 3. Look straight up (pitch = PI/2) and hold forward -> climbs upward at ~0.075 * 0.65 = 0.04875 wu/tick
+    world.applyInput(0, {
+      updateId: 3,
+      yaw: Math.PI,
+      pitch: Math.PI / 2,
+      digitalThrottle: { forward: true, back: false, left: false, right: false },
+      controlFlags: 0,
+    });
+    for (let i = 0; i < 15; i++) {
+      world.tick();
+    }
+    assert.equal(p.airborne, false, "player should stay attached while climbing up");
+    assert.ok(p.vz > 0, `expected vz > 0, got ${p.vz}`);
+    const expectedUp = 0.075 * 0.65;
+    assert.ok(
+      Math.abs(p.vz - expectedUp) < 0.002,
+      `expected vz ≈ ${expectedUp}, got ${p.vz}`,
+    );
+
+    // 4. Look straight down (pitch = -PI/2) and hold forward -> climbs downward at ~0.075 * 1.25 = 0.09375 wu/tick
+    world.applyInput(0, {
+      updateId: 4,
+      yaw: Math.PI,
+      pitch: -Math.PI / 2,
+      digitalThrottle: { forward: true, back: false, left: false, right: false },
+      controlFlags: 0,
+    });
+    for (let i = 0; i < 20; i++) {
+      world.tick();
+    }
+    assert.equal(p.airborne, false, "player should stay attached while climbing down");
+    assert.ok(p.vz < 0, `expected vz < 0, got ${p.vz}`);
+    const expectedDown = -0.075 * 1.25;
+    assert.ok(
+      Math.abs(p.vz - expectedDown) < 0.002,
+      `expected vz ≈ ${expectedDown}, got ${p.vz}`,
+    );
+
+    // 5. Press Jump while on ladder -> leaps off (vz >= 0.07, airborne = true)
+    p.jumpTimer = 10;
+    world.applyInput(0, {
+      updateId: 5,
+      yaw: Math.PI,
+      pitch: 0,
+      digitalThrottle: { forward: false, back: false, left: false, right: false },
+      controlFlags: CONTROL_FLAG_JUMP,
+    });
+    world.tick();
+    assert.equal(p.airborne, true, "jumping off ladder should set airborne = true");
+    assert.ok(p.vz >= JUMP_VELOCITY_PER_TICK - 1e-5, `expected vz >= 0.07, got ${p.vz}`);
+
+    // 6. Re-attach and move directly away (pushDot > 0.5) -> detaches
+    p.position.x = 0.205;
+    p.position.y = 0;
+    p.position.z = 3.0;
+    p.airborne = false;
+    p.groundNx = 1;
+    p.groundNy = 0;
+    p.groundNz = 0;
+    p.vx = 0;
+    p.vy = 0;
+    p.vz = 0;
+    world.applyInput(0, {
+      updateId: 6,
+      yaw: 0,
+      pitch: 0,
+      digitalThrottle: { forward: true, back: false, left: false, right: false },
+      controlFlags: 0,
+    });
+    world.tick();
+    assert.equal(p.airborne, true, "moving away from ladder should detach");
+  });
+
+  it("parses real climbable ladder triangles from boardingaction.map or prisoner.map when present", () => {
+    const candidates = [
+      { file: "maps/boardingaction.map", pos: { x: -2.09 + 0.19, y: 2.88, z: 5.22 } },
+      { file: "maps/prisoner.map", pos: { x: -8.84 + 0.19, y: -6.4, z: 3.0 } },
+    ];
+    for (const c of candidates) {
+      if (!fs.existsSync(c.file)) continue;
+      const sampler = SbspFloorSampler.fromMapFile(c.file);
+      assert.ok(sampler, `failed to load ${c.file}`);
+      const res = sampler.resolvePillCollisionSwept(
+        c.pos,
+        { x: -0.05, y: 0, z: 0 },
+        DEFAULT_BIPED_RADIUS,
+        STANDING_HEIGHT,
+      );
+      const climbHit = res.hits.find((h) => ((h.surfaceFlags ?? 0) & 0x04) !== 0);
+      assert.ok(climbHit, `${c.file} should report a climbable hit near ${JSON.stringify(c.pos)}`);
+      break;
+    }
+  });
+});
