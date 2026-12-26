@@ -5,7 +5,9 @@
 **Scope:** End-to-end wire protocol covering UDP transport demultiplexing, GameSpy discovery and CD-key authentication, session lifecycle, bitstream codecs, all 57 bitstream messages (`0x00`–`0x38`), and minimum viable client/server checklists.
 
 > **Convention:** All normative text uses neutral specification terminology. Binary virtual addresses and reverse-engineering trace references are consolidated in [Appendix A: Cross-References & Source Documents](#appendix-a-cross-references--source-documents).  
-> **Companion Spec:** See [HALO_CE_PHYSICS_SPEC.md](../physics/HALO_CE_PHYSICS_SPEC.md) for biped movement, physics integration, `0x23` reconciliation details, tag constants, and world collision geometry.
+> **Companion Specs (3-Pillar Architecture):**  
+> - [HALO_CE_PHYSICS_SPEC.md](../physics/HALO_CE_PHYSICS_SPEC.md) — Biped/vehicle movement, physics integration, `0x23` reconciliation details, tag constants, and world collision geometry.  
+> - [HALO_CE_GAMEPLAY_SPEC.md](../gameplay/HALO_CE_GAMEPLAY_SPEC.md) — Vitality/shields/damage, weapons/headshots/melee/grenades, pickups/powerups, `game_variant` complete layout, gametypes, multikills/sprees/betrayals, and match lifecycle.
 
 ---
 
@@ -178,10 +180,23 @@ In addition to `0x0e` (documented in [§3.1](#31-pre-game-join-request-0x0e-chan
 
 | `packet_type` | Class | Name | Wire Fields (after 1B version, before trailing 1B `packet_type`) |
 | --- | --- | --- | --- |
+| `0x01` (`1`) | `0` *(unreliable)* | `message_client_ping_packet` | `client_time` (`uint32` BE, `4` B). Sent post-`0x1a` with `outer_mode = 0`, flags nibble `0xC`. |
+| `0x03` (`3`) | `0` *(unreliable)* | `message_server_pong_packet` (`FUN_004ccac0`) | **14-byte decrypted body:** `2` B outer prefix (`frame_len = 14`, `outer_mode = 0`) + nibble-shifted `12` B sub-packet (`2` B header `flags = 0xC`, `1` B version, `client_time` `uint32` BE echoed from `0x01`, `server_time` `uint32` BE monotonic ms from `QueryPerformanceCounter`, `1` B `packet_type = 0x03`). |
 | `0x04` (`4`) | `2` | `message_server_new_client_challenge_packet` | `challenge` (`bytes[8]`, null-padded), `pad` (`1` B NUL on wire), `field_a` (`uint32` BE), `field_b` (`uint32` BE), `map_name` (null-terminated C string, up to 127 B). |
 | `0x06` (`6`) | `2` | `message_server_machine_rejected_packet` | `reason_code` (`uint32` BE; see [§3.5](#35-kick-ban--rejection-reason-codes-0x000x07)). |
 | `0x0a` (`10`) | `2` | `message_server_begin_game_packet` | `value` (`uint32` BE, `0` on join acceptance confirmation). |
 | `0x1a` (`26`) | `5` | `message_client_loaded_packet` | `value` (`uint32` BE, `0` — signals map loaded & assets precached / ready). |
+| `0x21` (`33`) | `2` *(reliable)* | `message_server_map_rotation_packet` | Mid-session map rotation (flags nibble `0xC`, priority `3`), carries new `map_name` and `game_variant` without tearing down GT2 (see [§3.4](#34-pgcr-state-machine-0x16-sv_map_reset-0x17--map-rotation)). |
+
+#### GT2 / Client Inactivity Timeouts (`FUN_004cbb70`, `FUN_004c7950`, `FUN_004c98f0`)
+
+| Constant | Value | Meaning |
+| --- | --- | --- |
+| Warning / idle flag | `5000` ms (`5.0 s`) | Sets `conn[0x2a3] |= 0x20` when `now_ms > last_rx_ms + 5000`. |
+| Client inactivity timeout | **`15000` ms (`0x3a98`, `15.0 s`)** | Passed to `FUN_004c7950` by `FUN_004cbb70`; triggers disconnect if exceeded after startup grace. |
+| Match startup grace | `90` ticks (`3.0 s`) | `DAT_005a8e60 = 3` (`3 * 30` ticks) before inactivity timeout activates. |
+| Kick / ban / reject close delay | `1000` ms (`1.0 s`) | `FUN_004cb460` → `FUN_004c98f0(1000)` allows Ch0 rejection packet ACK before teardown. |
+| Failed health check close | `0` ms *(immediate)* | `FUN_004cbb70` → `FUN_004c98f0(0)` on failed GT2 flags or `FUN_004cbc40 == 0`. |
 
 ---
 
@@ -764,7 +779,7 @@ Numeric rejection codes are **not** placed inside GT2 close packets. Instead, th
 - **`0x21` (Server Info & Initial Roster, 11 fields):**
   - `[0]` `network_game_name` (Kind 6: 7-bit len + UTF-16LE, max 64 chars)
   - `[1]` `network_map` (Kind 9: `[integer_large (32b), map_name (8-bit len + ASCII, max 128)]`)
-  - `[2]` `game_variant` (Kind 9: `[description (5-bit len + UTF-16LE, max 24), integer_large (32b), universal_variant (24 fields, 484b: bool, u8×3, 9b flags, u32, bool, u8×3, u32×4, real, u32×5, u8, u32, bool, u32), game_engine_variant (56 × u8 = 448b), game_variant_flags (1b)]`)
+  - `[2]` `game_variant` (Kind 9: `[description (5-bit len + UTF-16LE, max 24), integer_large (32b), universal_variant (24 fields, 484b: bool, u8×3, 9b flags, u32, bool, u8×3, u32×4, real, u32×5, u8, u32, bool, u32), game_engine_variant (56 × u8 = 448b), game_variant_flags (1b)]`; see [HALO_CE_GAMEPLAY_SPEC.md](../gameplay/HALO_CE_GAMEPLAY_SPEC.md) §5.3 for the full field-by-field layout and union structs.
   - `[3..4]` `integer_small × 2` (server state, `max_players`)
   - `[5..6]` `integer_medium × 2` (flags/password word, `current_player_count`)
   - `[7]` `network_game_players` (Kind 8 array, 16 × `network_player`: `[name (4-bit len + UTF-16LE, max 12), integer_medium × 2, integer_small × 4 (machine_index, controller_index, team, player_list_index)]`)

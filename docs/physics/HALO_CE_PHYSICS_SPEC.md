@@ -331,6 +331,7 @@ Consolidated from [11_vehicles_physics_and_sync.md](11_vehicles_physics_and_sync
 Consolidated from [12_weapons_projectiles_and_melee.md](12_weapons_projectiles_and_melee.md). See [HALO_CE_GAMEPLAY_SPEC.md](../gameplay/HALO_CE_GAMEPLAY_SPEC.md) §2 for weapon/damage/fuse tables.
 
 - **Per-tick integration (`'proj'`, vtable `0x005aca30`, `FUN_004aa9f0`):** Compiled `.map` tags store `proj+0x1e4` (`initial_velocity`) and `proj+0x1e8` (`final_velocity`) already in **wu/tick** (`wu/s ÷ 30`). Each tick applies `vel.z -= GRAVITY_PER_TICK_SQ * proj.air_gravity_scale` (`proj+0x1e0`), sweeps the segment `[prev_pos, prev_pos + vel]` against `sbsp`, `scen` `coll`, and dynamic `bipd`/`vehi` capsules, and decelerates toward `final_velocity` when no hit occurs.
+- **Plasma Pistol charged-bolt homing (`FUN_004aa9f0`, `proj` idx `1544` / `0xe77c0608`):** `proj+0x1ec` (`0x3f137207`) = **`0.575959` rad/s (`33.0°/s`)** = **`0.019199` rad/tick** at 30 Hz. Lead factor ramps linearly from `0.0` at `<= 2.0 wu` to `1.0` at `>= 10.0 wu` (`clamp((d - 2.0) * 0.125, 0.0, 1.0)`), adds a periodic wobble, checks front hemisphere (`dot(to_target, vel) > 0.0f`), and rotates velocity toward the target via `FUN_004b9b30`.
 - **Grenade throw velocity (`FUN_00520380`):** Spawns along unit aiming vector (`obj+0x23c..0x244`) at **`*(float*)(bipd + 0x2c0) * (1/30)`** (`0x3d088889`). For `cyborg_mp` (`bipd+0x2c0 = 10.0f`), base throw speed is **`0.33333334f` wu/tick (`0x3eaaaaab`)** with no `+0.05` Z boost. Partial/dropped throws blend toward `0.02..0.04666667` wu/tick.
 
 ---

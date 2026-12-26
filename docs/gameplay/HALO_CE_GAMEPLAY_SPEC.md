@@ -174,22 +174,38 @@ if (overflow > 0.0f && !(obj->damage_flags_hi & 0x08 /* cannot_die */)) {
 
 - **Unit inventory:** Up to 4 weapon slots (`primary`/`secondary` in standard MP), active weapon index (`0..3` or `NONE`), grenade counts (`frag` 3-bit, `plasma` 3-bit), active grenade index (`0` = frag, `1` = plasma).
 - **Weapon object (`'weap'`, vtable `0x005ac790`):** Tracks `rounds_in_magazine`, `rounds_reserve`, `age` (battery `0.0..1.0`), `heat` (`0.0..1.0`, overheats at `1.0`), `reload_timer`, and `fire_cooldown` (`30.0 / rps` ticks).
-- **Plasma Pistol `trg[1]` charge:** Holding `primary_trigger` (`0x0800`) charges the overcharge projectile (`0xe77c0608`, `70.0` dmg, `jpt!+0x1c4 = 0x000a0003`).
+  - **Plasma heat & cooling (`bloodgulch.map` `weap`):** `weap+0x34c` `heat_recovery_threshold` = `0.25` (PR & PP); `weap+0x350` `overheat_threshold` = `1.0` (PR & PP); `weap+0x354` `heat_loss_per_second` (overheated/active) = `1.0` (`1/30` per tick, PR & PP); `weap+0x35c` `heat_loss_per_second` (passive) = `0.30` (Plasma Rifle, `0x3e99999a`) / `0.65` (Plasma Pistol, `0x3f266666`); `weap+0x360` `heat_illumination` = `1.0`.
+  - **Trigger spread error (`trg`, stride `0x114`):** `trg+0x04..0x08` `rounds_per_second` min..max; `trg+0x10` `acceleration_time` (`0.1` s AR, `0.25` s PR); `trg+0x7c` `minimum_error` (rad) and `trg+0x80` `error_angle` lo (rad) — see §2.1 table.
+- **Plasma Pistol `trg[1]` charge:** Holding `primary_trigger` (`0x0800`) charges the overcharge projectile (`0xe77c0608`, `70.0` dmg, `jpt!+0x1c4 = 0x000a0003`, homing `proj+0x1ec = 0.575959` rad/s — see §2.5).
 - **`0x0d` wire `control_flags`:** `0x0040` (`action` / swap), `0x0080` (`melee`), `0x0400` (`reload`), `0x0800` (`primary_trigger`), `0x1000` (`secondary_trigger` / throw grenade), `0x2000` (`grenade`), `0x4000` (`exchange_weapon`).
 
 ### 2.5 Headshots (`coll+0x234`), Melee (`FUN_00521210` / `FUN_0051dc10`) & Grenade Fuses
 
-- **Headshots:** Each `coll` model (`obj_tag+0x7c`) defines `materials` at **`coll+0x234`** (count) / `+0x238` (ptr, stride `0x48`; e.g., `cyborg`: `['head', 'body', 'legs', 'shield generator']`). Hits matching `"head"` trigger headshot damage rules.
+- **Headshots & `coll+0x234` Material Multipliers (`FUN_004db080`, `FUN_004dc2c0`, `FUN_004dbd40`):** Each `coll` model (`obj_tag+0x7c`) defines `materials` at **`coll+0x234`** (count) / `+0x238` (ptr, stride `0x48`):
+
+  | Index | Material Name | `flags` (`+0x20`) | `mtype` (`+0x24`) | `shield_leak` (`+0x28`) | `shield_mult` (`+0x2c`) | `body_mult` (`+0x3c`) |
+  | ---: | --- | --- | ---: | ---: | ---: | ---: |
+  | `0` | `head` | `0x1` *(headshot-eligible)* | `21` | `0.000` | `1.000` | `1.000` |
+  | `1` | `body` | `0x0` | `21` | `0.000` | `1.000` | `1.000` |
+  | `2` | `legs` | `0x0` | `21` | `0.000` | `1.000` | **`0.800`** |
+  | `3` | `shield generator` | `0x0` | `21` | `0.000` | `1.000` | `1.000` |
+
+  - **`jpt!+0x1c8` headshot/damage flags (`FUN_004dbd40`):**
+    - Bit `1` (`0x00000002`): **Instant-kill headshot** when hitting a `mat+0x20 & 0x1` material (sets `body_vitality = 0.0f`, flags `0x40`/`0xc0` in MP) — **Pistol** (`0x00000002`), **Sniper Rifle** (`0x00000002`).
+    - Bit `11` (`0x00000800`): **2× MP body damage** when hitting a `mat+0x20 & 0x1` material (flags `0x80` if lethal) — **Plasma Rifle** (`0x00000804`).
+    - Bit `5` (`0x00000020`): Explosive / bypasses friendly-fire mode `3` — **Rocket**, **Frag**, **Plasma Explosion**.
+- **Plasma Pistol Charged-Bolt Homing (`FUN_004aa9f0`, `proj` idx `1544` / `0xe77c0608`):** `proj+0x1ec` = `0x3f137207` (**`0.575959` rad/s = `33.0°/s`**, `0.019199` rad/tick at 30 Hz). Lead factor ramps linearly from `0.0` at `<= 2.0 wu` to `1.0` at `>= 10.0 wu` (`clamp((d - 2.0) * 0.125, 0.0, 1.0)`), adds a small periodic wobble, checks `dot(to_target, vel) > 0.0f` (front hemisphere), and rotates velocity toward the target via `FUN_004b9b30` (see also [HALO_CE_PHYSICS_SPEC.md](../physics/HALO_CE_PHYSICS_SPEC.md) §7).
 - **Melee (`FUN_00521210`):** Dispatched from `FUN_005173b0` cases `0x1e`, `0x1f`, `0x29`; animation-driven cooldown via `FUN_00520b50`. Resolves the unit's `"melee"` marker (`FUN_004e0810`), falling back to `obj+0xa0..0xa8`. Default `jpt!` is `bipd+0x294` (`0xe24c00d8`, radius `0.2f`), overridden by `weap+0x3a0` (radius `0.5f`, category `2`) when `weap+0x308 & 0x8000` is set.
 - **Back-smack (`FUN_0051dc10`, called from `FUN_004db080` when `jpt!+0x1c4 == 2`):**
   ```c
   dot = (victim.pos[0x28..0x2a] - attacker.pos) · victim.aim[0x98..0x9a];
   is_back_smack = (dot > 0.0f) || (anim_state == "asleep"); // 0x00000000, 90° rear hemisphere
   ```
-- **Grenade fuses:**
+- **Grenade fuses & chain detonation:**
   - **Frag (`0xe7aa0636`):** `+0x1bc/+0x1c0` = **`0.5` s (`15` ticks, `0x3f000000`)** after first bounce.
   - **Plasma (`0xe7b70643`):** Sticky attachment (`FUN_00521e90`) on `bipd`/`vehi`; `+0x1bc/+0x1c0` = **`2.0` s (`60` ticks, `0x40000000`)**.
-  - *(For throw velocity & swept ballistics, see [HALO_CE_PHYSICS_SPEC.md](../physics/HALO_CE_PHYSICS_SPEC.md).)*
+  - **Chain detonation:** Explosion damage (`FUN_004db080`) applied to nearby un-detonated grenade projectiles reduces their fuse/vitality (`obj+0xe0 < 0.0f`), triggering immediate detonation via `FUN_004ad460` / `FUN_004e0200` on the same or next tick.
+  - *(For throw velocity & swept ballistics, see [HALO_CE_PHYSICS_SPEC.md](../physics/HALO_CE_PHYSICS_SPEC.md) §7.)*
 
 ---
 
@@ -265,14 +281,17 @@ Hard clamp on `player+0x2c` (`respawn_timer`): **`[90, 9000]` ticks** (`[3.0 s, 
 
 ---
 
-## 5. Gametypes & Match Lifecycle
+## 5. Gametypes, Variant Layout & Match Lifecycle
 
-### 5.1 Core Gametypes
+### 5.1 Core Gametypes (`haloceded.exe` vtable `0x00599288`)
 
-- **Slayer (`0x10` scoreboard):** `+1` kill, `-1` suicide/betrayal; supports speed handicap (`FUN_00472000`).
-- **Capture the Flag (`0x11` scoreboard, `H_CTF`):** Red/Blue bases from `scnr+0x378`; events via `0x18` (`0x2d` on round reset).
-- **Oddball (`0x12` scoreboard):** Carrier speed via `FUN_0046f010`; hold timer ticks at 30 Hz (`DAT_0064c0bc`), scoring every `150` ticks (`5.0 s`).
-- **King of the Hill (`0x13` scoreboard):** Hill volumes from `scnr+0x378`; tracks control time per player/team; HUD events via `0x18` (`0x26`).
+| ID | Gametype | Scoreboard | Vtable | Key Rules & Constants |
+| ---: | --- | --- | --- | --- |
+| `1` | **Capture the Flag** | `0x11` (`H_CTF`) | `0x00598ca0` | Red/Blue bases from `scnr+0x378`. **Capture radius:** **`1.0` wu** 3D Euclidean sphere (`FUN_004630b0`). **Dropped-flag reset timer (`FUN_00463310`):** `0x1fe < (game_time - drop_tick)` = **`511` ticks (`17.0 s`)**. **Single-flag round timer:** `game_variant+0xa0` (`0xe10` = `3600` ticks / `120.0 s`). Checks `must_be_at_home` (`obj+0x22c & 0x40`) before scoring. Broadcasts `0x18` (`0x2d`) on round reset/switch. |
+| `2` | **Slayer** | `0x10` | `0x00599078` | `+1` kill, `-1` suicide/betrayal; supports trailing speed handicap (`FUN_00472000`, `0.9f..1.5f`). |
+| `3` | **Oddball** | `0x12` | `0x005991d8` | Up to **`16`** skulls (`DAT_005bdf1c..005bdf5c`). **Hold-score cadence (`FUN_00466980`):** `iVar1 % 0x96 == 0` = **`150` ticks (`5.0 s`)**. **Dropped-skull reset (`FUN_00466b70`):** `0x4b0 < (game_time - drop_tick)` = **`1200` ticks (`40.0 s`)**. **Carrier speed (`player+0x6c`):** `1.0f` (normal), `1.25f` (fast), `0.75f` (slow). HUD events `0x18` (`0x29` mode `0`, `0x23` mode `1/2`, `0x26` skull reset). |
+| `4` | **King of the Hill** | `0x13` | `0x00598e48` | Hill volume test (`FUN_00465060`): Z-bounds `[_DAT_005bdd70, _DAT_005bdd6c]` + 2D point-in-polygon (`FUN_004b76b0`). **Scoring cadence (`FUN_00465100`):** **`150` ticks (`5.0 s`)**, win target `score_to_win * 1800` ticks (`1` point = `60.0 s`). **Contested hill (`FUN_004652b0`):** state `4` when `> 1` player (FFA) or both teams occupy hill; announces after `300` ticks (`10.0 s`) uncontested control (`DAT_005bdd64`). **Moving-hill rotation (`0x004654e0`):** **`0x708` = `1800` ticks (`60.0 s`)**. Countdown warnings at `900`/`1800` ticks remaining. |
+| `5` | **Race** | `0x14` | `0x00599128` | `scnr+0x378` flag type **`3`**, up to **`32` (`0x20`)** checkpoints (`DAT_005bdfa0`, marker `+0.63` Z). **Trigger radius (`0x00468610`):** **`2.5` wu** (`0x40200000`) in vehicle (`FUN_0045c9b0`), **`1.5` wu** horizontal + **`0.6` wu** Z (`0x3fc00000`, `0x3f19999a`) on foot (`FUN_0045cab0`). Modes (`game_variant+0x9c`): `0` = normal sequential, `1` = any order, `2` = rally. Lap/best-time scoring (`FUN_00468290`, `* 1/30`); HUD events `0x18` (`0x16`, `0x20`–`0x26`). |
 
 ### 5.2 Match-State Machine (`0x16` / `0x17` / PGCR)
 
@@ -284,3 +303,76 @@ See [HALO_CE_NETWORK_SPEC.md](../network/HALO_CE_NETWORK_SPEC.md) §3.4 & §5.1�
 | `1` | `7.0 s` (`210` ticks) | Broadcast `0x16 (1)` | Game Over / Pre-PGCR. Pause `0x0d` inputs. |
 | `2` | `5.0 s` (`150` ticks) | Broadcast `0x16 (2)` | PGCR Active. |
 | `3` | Configurable | Broadcast `0x16 (3)` | Post-PGCR / Ready to cycle via Channel 0 `0x21` (no GT2 teardown). |
+
+### 5.3 `game_variant` Complete Field Layout (`0x005f5478`, `0xd8` bytes)
+
+Extracted from `FUN_00460dd0` (validator/clamps), `FUN_00461a00`–`FUN_00462390` (defaults), and wire descriptor `0x21` (`0x005986f8` / `0x00598770`).
+
+| Offset | Size | Type | Field | Default / Clamp (`FUN_00460dd0`) |
+| --- | ---: | --- | --- | --- |
+| `+0x00` | `48` B | `wchar_t[24]` | `name` | Wire: 5-bit len + UTF-16LE (max 24 chars) |
+| `+0x30` | `4` B | `int32` | `game_engine_type` | `1`=CTF, `2`=Slayer, `3`=Oddball, `4`=King, `5`=Race (clamped `1..5`) |
+| `+0x34` | `1` B | `bool` | `universal_variant.teams` | Forced `1` for CTF |
+| `+0x35..0x37` | `3` B | `uint8[3]` | *(padding / reserved)* | Wire: 3 × `integer_small` (24b) |
+| `+0x38` | `4` B | `uint32` | `universal_variant.flags` | Wire: 9 bits (`0x103` default: `other_players_on_radar`, `friends_indicate`, etc.) |
+| `+0x3c` | `4` B | `int32` | `universal_variant.goal_radar` | `0`=motion_tracker, `1`=nav_points, `2`=none |
+| `+0x40` | `1` B | `bool` | `universal_variant.odd_man_out` | `0` |
+| `+0x44` | `4` B | `int32` | `universal_variant.respawn_time_growth` | `0` (clamped `>= 0` ticks) |
+| `+0x48` | `4` B | `int32` | `universal_variant.respawn_time` | `0` Slayer, `150` Oddball/KOTH, `300` CTF (clamped `>= 0` ticks) |
+| `+0x4c` | `4` B | `int32` | `universal_variant.suicide_penalty` | `150` (`5.0 s`; `300` Race; clamped `>= 0` ticks) |
+| `+0x50` | `4` B | `int32` | `universal_variant.lives` | `0` = unlimited (clamped `>= 0`) |
+| `+0x54` | `4` B | `float` | `universal_variant.maximum_health` | `1.0f` (clamped `[0.25f, 4.0f]`) |
+| `+0x58` | `4` B | `int32` | `universal_variant.score_to_win` | `25` Slayer, `5` CTF, `2` Oddball/KOTH (`15` in `0x461cd0`), `3` Race |
+| `+0x5c` | `4` B | `int32` | `universal_variant.weapon_set` | `0` (clamped `0..13`) |
+| `+0x60` | `4` B | `uint32` | `universal_variant.red_vehicle_set` | `0x249240` (low 4 bits clamped `0..8`) |
+| `+0x64` | `4` B | `uint32` | `universal_variant.blue_vehicle_set` | `0x249240` |
+| `+0x68` | `4` B | `int32` | `universal_variant.vehicle_respawn_time` | `1800` (`60.0 s`) Slayer/Oddball/KOTH, `900` (`30.0 s`) CTF/Race |
+| `+0x6c` | `1` B | `uint8` | `universal_variant.friendly_fire` | `0`=off, `1`=on (default), `2`=shields_only, `3`=explosives_only |
+| `+0x70` | `4` B | `int32` | `universal_variant.friendly_fire_penalty` | `0` Slayer/Oddball/KOTH, `300` (`10.0 s`) CTF/Race |
+| `+0x74` | `1` B | `bool` | `universal_variant.force_even_teams` | `0` FFA, `1` CTF/team games |
+| `+0x78` | `4` B | `int32` | `universal_variant.time_limit` | `36000` ticks (`20 min`) |
+| `+0x7c..0x9b` | `32` B | `uint8[32]` | *(reserved)* | Zeroed |
+| `+0x9c..0xd3` | `56` B | `union` | `game_engine_variant` | Wire: `56 × uint8` (`448` bits); see table below |
+| `+0xd4` | `2` B | `uint16` | `game_variant_flags` | `1` (wire: `1` bit) |
+
+#### `game_engine_variant` Union (`+0x9c..0xd3`, `0x38` = `56` bytes)
+
+| Gametype | Offset | Size | Type | Field & Default |
+| --- | --- | ---: | --- | --- |
+| **CTF** (`1`, `FUN_00461a00`) | `+0x9c` | `1` B | `bool` | `challenge` / `assault` (`1`) |
+| | `+0x9d` | `1` B | `bool` | `flag_must_reset` (`0`) |
+| | `+0x9e` | `1` B | `bool` | `flag_at_home_to_score` (`0`) |
+| | `+0x9f` | `1` B | `bool` | `single_flag` (`0`) |
+| | `+0xa0` | `4` B | `int32` | `flag_reset_time` (`0xe10` = `3600` ticks / `120.0 s`, clamped `>= 0`) |
+| **Slayer** (`2`, `FUN_004620b0`) | `+0x9c` | `1` B | `bool` | `death_bonus` (`1`) |
+| | `+0x9d` | `1` B | `bool` | `kill_penalty` (`1`) |
+| | `+0x9e` | `1` B | `bool` | `kill_in_order` (`0`) |
+| **Oddball** (`3`, `FUN_00461ec0`/`FUN_00461cd0`) | `+0x9c` | `1` B | `bool` | `random_start` (`0`) |
+| | `+0xa0` | `4` B | `int32` | `speed_with_ball` (`1`=normal, `2`=fast, `0`=slow) |
+| | `+0xa4` | `4` B | `int32` | `trait_with_ball` (`0`; `2` in `0x461cd0`) |
+| | `+0xa8` | `4` B | `int32` | `trait_without_ball` (`0`) |
+| | `+0xac` | `4` B | `int32` | `ball_type` (`0`; `2` in `0x461cd0`) |
+| | `+0xb0` | `4` B | `int32` | `ball_count` (`1`) |
+| **King** (`4`, `FUN_00461de0`/`FUN_00461b00`) | `+0x9c` | `1` B | `bool` | `moving_hill` (`0` = static, `1` = moving every `1800` ticks) |
+| **Race** (`5`, `FUN_00461fc0`/`FUN_00462390`) | `+0x9c` | `4` B | `int32` | `order` (`0`=normal, `1`=any, `2`=rally) |
+| | `+0xa0` | `4` B | `int32` | `team_scoring` (`0`=minimum, `1`=maximum, `2`=sum) |
+
+### 5.4 Multikills, Sprees, Betrayal Auto-Ban & Team Switch (`0x18`, `0x1a`)
+
+- **Multikill Window (`FUN_0046a4b0`):** **`0x78` = `120` ticks (`4.0 s` at 30 Hz)** between kills (`player+0x9a`). Kills within `120` ticks increment `multikill_count` (`player+0x98`), otherwise reset to `1`:
+  - `2` → `0x18` `0x07` (`Double Kill!`, team remap `0x10`)
+  - `3` → `0x18` `0x09` (`Triple Kill!`, team remap `0x0f`)
+  - `>= 4` → `0x18` `0x0a` (`Killtacular!`, team remap `0x0e`)
+- **Killing Sprees (`FUN_0045bba0`):** `player+0x96` increments on every enemy kill and resets to `0` on death. Triggers `0x18` when `spree == 5 || spree % 5 == 0`:
+  - `5` → `0x18` `0x0b` (`You are on a killing spree!`, team remap `0x12`)
+  - `10` (and multiples of `5`) → `0x18` `0x0c` (`Running Riot!`, team remap `0x11`)
+- **Kill Attribution & Assists (`FUN_0046a4b0`):** Stores up to 4 recent attackers (`biped+0x430..0x46f`, stride `0x10`) within **`0xb4` = `180` ticks (`6.0 s`)**. Assist awarded when another enemy dealt **`> 40%` (`* 0.4f`)** of the top attacker's damage.
+- **Betrayal Auto-Ban (`FUN_00474450` → `FUN_004ce580`):**
+  - `sv_tk_ban` (`DAT_0059a428`): default **`4`** betrayals. Reaching `betrayal_count >= sv_tk_ban` bans the attacker's CD-key and disconnects with Channel 0 rejection code **`6` (`BANNED`)**.
+  - `sv_tk_grace` (`DAT_005aa504`): default **`0x5a` = `90` ticks (`3.0 s`)** — ignores rapid multi-betrayals (e.g., single grenade) within 3 seconds (`player+0xe4 = -90`).
+  - `sv_tk_cooldown` (`DAT_005aa508`): default **`0x2328` = `9000` ticks (`300.0 s`)** fallback when `sv_tk_grace == 0`.
+- **Team Switch (`0x1a`, `FUN_0046ae90`):**
+  - Valid only in active team games (`DAT_005f5554 != 0 && DAT_005f54ac != 0`).
+  - Verifies slot ownership (`slot_machine == sender_machine`).
+  - When `force_even_teams` (`DAT_005f54ec`) is enabled, `FUN_0046ae10` blocks switching to a team with strictly more players unless the target team is trailing in score by `> 20%` (`target_score_deficit > other_score * 0.2f`).
+  - On accepted switch, kills the player's current biped as a suicide (`FUN_0045ec60` → `FUN_00470870(0)`), updates team assignment, and broadcasts bitstream message **`0x1a`** reliably (priority `3`).
