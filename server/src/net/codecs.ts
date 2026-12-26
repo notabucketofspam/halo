@@ -132,6 +132,28 @@ export function readTranslationalVelocity(r: BitReader): Vec3 {
   return { x: readAxis(), y: readAxis(), z: readAxis() };
 }
 
+/**
+ * Encodes `angular_velocity` (48 bits: 3 × 16-bit quantized floats in `[-8.0, +8.0]`).
+ */
+export function writeAngularVelocity(w: BitWriter, v: Vec3): void {
+  const writeAxis = (val: number) => {
+    const c = clamp(val, -8.0, 8.0);
+    const q = clamp(Math.round(((c + 8.0) / 16.0) * 65535), 0, 65535);
+    w.writeUint16(q);
+  };
+  writeAxis(v.x);
+  writeAxis(v.y);
+  writeAxis(v.z);
+}
+
+/**
+ * Decodes `angular_velocity` (48 bits: 3 × 16-bit quantized floats in `[-8.0, +8.0]`).
+ */
+export function readAngularVelocity(r: BitReader): Vec3 {
+  const readAxis = () => (r.readUint16() / 65535.0) * 16.0 - 8.0;
+  return { x: readAxis(), y: readAxis(), z: readAxis() };
+}
+
 function writeLocalityAbsoluteAxes(w: BitWriter, pos: Vec3): void {
   const writeAxis = (val: number) => {
     const c = clamp(val, LOCALITY_MIN, LOCALITY_MIN + LOCALITY_RANGE);

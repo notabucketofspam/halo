@@ -14,8 +14,13 @@ import {
 } from "./game/pregame.js";
 import { parseBitstreamHeader } from "./net/bitstream.js";
 import {
+  ACTION_EVENT_GRENADE,
+  ACTION_EVENT_MELEE,
+  ACTION_EVENT_WEAPON_SWAP,
   DEFAULT_DISTANCE_DAMAGE_DEF_ID,
   DEFAULT_FALLING_DAMAGE_DEF_ID,
+  HUD_EVENT_BETRAYED,
+  HUD_EVENT_KILLED,
   HUD_EVENT_NONE_HANDLE,
   HUD_EVENT_SUICIDE,
   MSG_CLIENT_INPUT,
@@ -25,17 +30,21 @@ import {
   encodeChat0f,
   encodeDamageEvent0b,
   encodeHudGameEvent18,
+  encodeItemCreate1f,
   encodeLocalPlayerPos23,
   encodeMotd36,
   encodeObjectDelete00,
+  encodePlayerActionEvent0a,
   encodePlayerAdd07,
   encodePlayerStats15,
   encodePlayerUnitBind08,
   encodeRemotePlayerActionUpdate26,
   encodeRemotePlayerState29,
   encodeSlayerScoreboard10,
+  encodeUnitActiveWeapon1b,
   encodeUnitCreate1d,
   encodeUnitStateUpdate0c,
+  encodeWeaponCreate20,
 } from "./game/messages.js";
 import { TICK_INTERVAL_MS, WorldState, type PlayerWorldState } from "./game/world.js";
 import {
@@ -268,6 +277,10 @@ function flushWorldEvents(): void {
     return;
   }
   for (const ev of events) {
+    if (ev.type === "projectile_detonated") {
+      broadcastReliable(encodeObjectDelete00(ev.projectileId & 0x1ff));
+      continue;
+    }
     const netPlayerIndex = ev.playerIndex + 1;
     if (ev.type === "damaged") {
       const damageDefinition =
@@ -305,6 +318,50 @@ function flushWorldEvents(): void {
           damageFlags: ev.damageFlags,
         }),
       );
+    } else if (ev.type === "weapon_swapped") {
+      broadcastReliable(
+        encodePlayerActionEvent0a({
+          playerIndex: netPlayerIndex,
+          actionType: ACTION_EVENT_WEAPON_SWAP,
+          targetObjectIndex: ev.weaponObjectId,
+          secondaryObjectIndex: ev.replacedWeaponObjectId,
+        }),
+      );
+      broadcastReliable(
+        encodeUnitActiveWeapon1b({
+          unitObjectIndex: ev.objectIndex,
+          weaponObjectIndex: ev.weaponObjectId,
+          flag: true,
+        }),
+      );
+    } else if (ev.type === "melee_attack") {
+      broadcastReliable(
+        encodePlayerActionEvent0a({
+          playerIndex: netPlayerIndex,
+          actionType: ACTION_EVENT_MELEE,
+          targetObjectIndex: ev.objectIndex,
+          seatOrParam: ev.isBackSmack ? 1 : 0,
+        }),
+      );
+    } else if (ev.type === "grenade_thrown") {
+      broadcastReliable(
+        encodePlayerActionEvent0a({
+          playerIndex: netPlayerIndex,
+          actionType: ACTION_EVENT_GRENADE,
+          targetObjectIndex: ev.objectIndex,
+          seatOrParam: ev.grenadeType === "plasma" ? 1 : 0,
+        }),
+      );
+      broadcastReliable(
+        encodeItemCreate1f({
+          definitionIndex: ev.definitionIndex,
+          objectIndex: ev.projectileId & 0x1ff,
+          playerIndex: netPlayerIndex,
+          parentObjectIndex: ev.objectIndex,
+          position: ev.position,
+          velocity: ev.velocity,
+        }),
+      );
     } else if (ev.type === "died") {
       broadcastReliable(
         encodeUnitStateUpdate0c({
@@ -317,22 +374,47 @@ function flushWorldEvents(): void {
           damageFlags: 0x04 | 0x08,
         }),
       );
+      const isAttackerKill = ev.attackerId !== null && ev.attackerId !== ev.playerIndex;
+      const eventId = isAttackerKill
+        ? ev.isBetrayal
+          ? HUD_EVENT_BETRAYED
+          : HUD_EVENT_KILLED
+        : HUD_EVENT_SUICIDE;
+      const targetHandle = isAttackerKill
+        ? ((ev.attackerId as number) + 1) >>> 0
+        : HUD_EVENT_NONE_HANDLE;
       broadcastReliable(
         encodeHudGameEvent18({
           playerIndex: netPlayerIndex,
-          eventId: HUD_EVENT_SUICIDE,
-          targetHandle: HUD_EVENT_NONE_HANDLE,
+          eventId,
+          targetHandle,
         }),
       );
-      const stats14 = new Array<number>(14).fill(0);
-      stats14[2] = ev.deaths;
-      stats14[3] = ev.suicides;
+      const victimStats = new Array<number>(14).fill(0);
+      victimStats[0] = ev.kills;
+      victimStats[2] = ev.deaths;
+      victimStats[3] = ev.suicides;
       broadcastReliable(
         encodePlayerStats15({
           playerIndex: netPlayerIndex,
-          stats14,
+          stats14: victimStats,
         }),
       );
+      if (isAttackerKill) {
+        const attacker = world.getPlayer(ev.attackerId as number);
+        if (attacker) {
+          const attackerStats = new Array<number>(14).fill(0);
+          attackerStats[0] = attacker.kills;
+          attackerStats[2] = attacker.deaths;
+          attackerStats[3] = attacker.suicides;
+          broadcastReliable(
+            encodePlayerStats15({
+              playerIndex: attacker.playerIndex + 1,
+              stats14: attackerStats,
+            }),
+          );
+        }
+      }
     } else if (ev.type === "respawned") {
       broadcastReliable(encodeObjectDelete00(ev.oldObjectIndex));
       broadcastReliable(
@@ -354,6 +436,10 @@ function flushWorldEvents(): void {
           bipedObjectIndex: ev.newObjectIndex,
         }),
       );
+      const respawned = world.getPlayer(ev.playerIndex);
+      if (respawned) {
+        sendPlayerWeapons((pkt) => broadcastReliable(pkt), respawned);
+      }
     }
   }
 }
@@ -366,6 +452,38 @@ function sendSnapshotPacket(
   const hex = `0x${msgId.toString(16).padStart(2, "0")}`;
   console.log(`[SNAP ->] ${hex} len=${payload.length}`);
   send(payload);
+}
+
+function sendPlayerWeapons(send: (payload: Buffer) => void, p: PlayerWorldState): void {
+  const netPlayerIndex = p.playerIndex + 1;
+  for (const w of p.weapons) {
+    sendSnapshotPacket(
+      send,
+      0x20,
+      encodeWeaponCreate20({
+        definitionIndex: w.definitionIndex,
+        objectIndex: w.objectIndex,
+        playerIndex: netPlayerIndex,
+        parentObjectIndex: p.objectIndex,
+        position: p.position,
+        velocity: { x: 0, y: 0, z: 0 },
+        roundsLoaded: w.roundsLoaded,
+        roundsReserve: w.roundsReserve,
+      }),
+    );
+  }
+  const active = p.weapons[p.weaponIndex];
+  if (active) {
+    sendSnapshotPacket(
+      send,
+      0x1b,
+      encodeUnitActiveWeapon1b({
+        unitObjectIndex: p.objectIndex,
+        weaponObjectIndex: active.objectIndex,
+        flag: true,
+      }),
+    );
+  }
 }
 
 function sendPlayerSpawnBundle(
@@ -412,6 +530,7 @@ function sendPlayerSpawnBundle(
         bipedObjectIndex: p.objectIndex,
       }),
     );
+    sendPlayerWeapons(send, p);
   }
 }
 

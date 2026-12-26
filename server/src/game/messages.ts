@@ -11,8 +11,13 @@ import {
 } from "../net/bitstream.js";
 import {
   DEFAULT_CHANGE_COLORS,
+  readAngularVelocity,
   readControlFlags,
   readDigitalThrottle,
+  readNormal8,
+  readPoint3d,
+  readTranslationalVelocity,
+  writeAngularVelocity,
   writeControlFlags,
   writeDigitalThrottle,
   writeGrenadeCounts,
@@ -27,8 +32,10 @@ import {
 } from "../net/codecs.js";
 
 export const MSG_OBJECT_DELETE = 0x00;
+export const MSG_OBJECT_WEAPON_UPDATE = 0x03;
 export const MSG_PLAYER_ADD = 0x07;
 export const MSG_PLAYER_UNIT_BIND = 0x08;
+export const MSG_PLAYER_ACTION_EVENT = 0x0a;
 export const MSG_DAMAGE_EVENT = 0x0b;
 export const MSG_UNIT_STATE_UPDATE = 0x0c;
 export const MSG_CLIENT_INPUT = 0x0d;
@@ -36,11 +43,24 @@ export const MSG_HUD_CHAT = 0x0f;
 export const MSG_SLAYER_SCOREBOARD = 0x10;
 export const MSG_PLAYER_STATS = 0x15;
 export const MSG_HUD_GAME_EVENT = 0x18;
+export const MSG_UNIT_ACTIVE_WEAPON = 0x1b;
 export const MSG_UNIT_CREATE = 0x1d;
+export const MSG_ITEM_CREATE = 0x1f;
+export const MSG_WEAPON_CREATE = 0x20;
 export const MSG_LOCAL_PLAYER_POS = 0x23;
 export const MSG_REMOTE_PLAYER_ACTION_UPDATE = 0x26;
 export const MSG_REMOTE_PLAYER_STATE = 0x29;
 export const MSG_MOTD = 0x36;
+
+/** `0x0a` `action_type` values (spec §5.4). */
+export const ACTION_EVENT_USE = 5;
+export const ACTION_EVENT_WEAPON_SWAP = 6;
+export const ACTION_EVENT_PICKUP = 7;
+export const ACTION_EVENT_ENTER_VEHICLE_A = 8;
+export const ACTION_EVENT_ENTER_VEHICLE_B = 9;
+export const ACTION_EVENT_FLIP_VEHICLE = 11;
+export const ACTION_EVENT_MELEE = 12;
+export const ACTION_EVENT_GRENADE = 13;
 
 /** Default `0x18` `event_id` values (`ui\multiplayer_game_text`, spec §5.5). */
 export const HUD_EVENT_WELCOME = 0x00;
@@ -601,4 +621,262 @@ export function decodeHudGameEvent18FromReader(r: BitReader): DecodedHudGameEven
   const eventId = r.readUint32();
   const targetHandle = r.readUint32();
   return { playerIndex, eventId, targetHandle };
+}
+
+// ---------------------------------------------------------------------------
+// Combat Network Codecs: 0x03, 0x0a, 0x1b, 0x1f, 0x20
+// ---------------------------------------------------------------------------
+
+export interface ObjectWeaponUpdate03 {
+  // H_OBJ header (26b)
+  objectIndex: number; // 9b
+  headerField1?: number; // 8b
+  headerField2?: number; // 8b
+  headerFlag?: boolean; // 1b
+  // Body (5 fields)
+  position: Vec3; // point3d (96b)
+  velocity?: Vec3; // translational_velocity (1b/49b)
+  field2?: number; // 16b
+  field3?: number; // 16b
+  field4?: number; // 6b
+}
+
+/**
+ * `0x03` (Headered Weapon / Item Update): `H_OBJ` (26b) + 5 body fields.
+ * `[object_index (9b), u8, u8, bool] + [point3d, translational_velocity, u16, u16, fixed_width_6bits]`.
+ */
+export function encodeObjectWeaponUpdate03(u: ObjectWeaponUpdate03): Buffer {
+  return frameBitstreamPacket(MSG_OBJECT_WEAPON_UPDATE, 0, (w) => {
+    w.writeBits(u.objectIndex & 0x1ff, 9);
+    w.writeUint8((u.headerField1 ?? 0) & 0xff);
+    w.writeUint8((u.headerField2 ?? 0) & 0xff);
+    w.writeBoolean(u.headerFlag ?? false);
+    writePoint3d(w, u.position);
+    writeTranslationalVelocity(w, u.velocity ?? { x: 0, y: 0, z: 0 });
+    w.writeUint16((u.field2 ?? 0) & 0xffff);
+    w.writeUint16((u.field3 ?? 0) & 0xffff);
+    w.writeBits((u.field4 ?? 0) & 0x3f, 6);
+  });
+}
+
+export function decodeObjectWeaponUpdate03(buf: Uint8Array): ObjectWeaponUpdate03 | null {
+  const hdr = parseBitstreamHeader(buf);
+  if (!hdr || hdr.messageType !== MSG_OBJECT_WEAPON_UPDATE || hdr.headerFlag !== 0) {
+    return null;
+  }
+  const r = hdr.reader;
+  return {
+    objectIndex: r.readBits(9),
+    headerField1: r.readUint8(),
+    headerField2: r.readUint8(),
+    headerFlag: r.readBoolean(),
+    position: readPoint3d(r),
+    velocity: readTranslationalVelocity(r),
+    field2: r.readUint16(),
+    field3: r.readUint16(),
+    field4: r.readBits(6),
+  };
+}
+
+export interface PlayerActionEvent0a {
+  playerIndex: number; // 5b
+  subParam?: number; // 32b
+  targetObjectIndex?: number; // 9b
+  actionType: number; // 16b (5=use, 6=swap, 7=pickup, 8/9=enter vehicle, 11=flip)
+  seatOrParam?: number; // 16b
+  secondaryObjectIndex?: number; // 9b
+}
+
+/**
+ * `0x0a` (Player / Unit Action Event, 87 bits):
+ * `[player_index (5b), integer_large (32b), object_index (9b), integer_medium (16b), integer_medium (16b), object_index (9b)]`.
+ */
+export function encodePlayerActionEvent0a(e: PlayerActionEvent0a): Buffer {
+  return frameBitstreamPacket(MSG_PLAYER_ACTION_EVENT, 0, (w) => {
+    w.writeBits(e.playerIndex & 0x1f, 5);
+    w.writeUint32((e.subParam ?? 0) >>> 0);
+    w.writeBits((e.targetObjectIndex ?? NETWORK_OBJECT_INDEX_NONE) & 0x1ff, 9);
+    w.writeUint16((e.actionType ?? 0) & 0xffff);
+    w.writeUint16((e.seatOrParam ?? 0) & 0xffff);
+    w.writeBits((e.secondaryObjectIndex ?? NETWORK_OBJECT_INDEX_NONE) & 0x1ff, 9);
+  });
+}
+
+export function decodePlayerActionEvent0a(buf: Uint8Array): PlayerActionEvent0a | null {
+  const hdr = parseBitstreamHeader(buf);
+  if (!hdr || hdr.messageType !== MSG_PLAYER_ACTION_EVENT || hdr.headerFlag !== 0) {
+    return null;
+  }
+  const r = hdr.reader;
+  return {
+    playerIndex: r.readBits(5),
+    subParam: r.readUint32(),
+    targetObjectIndex: r.readBits(9),
+    actionType: r.readUint16(),
+    seatOrParam: r.readUint16(),
+    secondaryObjectIndex: r.readBits(9),
+  };
+}
+
+export interface UnitActiveWeapon1b {
+  unitObjectIndex: number; // 9b
+  weaponObjectIndex: number; // 9b
+  flag?: boolean; // 1b
+}
+
+/**
+ * `0x1b` (Unit Active-Weapon / Boolean State Update, 19 bits):
+ * `[object_index (unit, 9b), object_index (weapon, 9b), boolean (1b)]`.
+ */
+export function encodeUnitActiveWeapon1b(u: UnitActiveWeapon1b): Buffer {
+  return frameBitstreamPacket(MSG_UNIT_ACTIVE_WEAPON, 0, (w) => {
+    w.writeBits(u.unitObjectIndex & 0x1ff, 9);
+    w.writeBits(u.weaponObjectIndex & 0x1ff, 9);
+    w.writeBoolean(u.flag ?? false);
+  });
+}
+
+export function decodeUnitActiveWeapon1b(buf: Uint8Array): UnitActiveWeapon1b | null {
+  const hdr = parseBitstreamHeader(buf);
+  if (!hdr || hdr.messageType !== MSG_UNIT_ACTIVE_WEAPON || hdr.headerFlag !== 0) {
+    return null;
+  }
+  const r = hdr.reader;
+  return {
+    unitObjectIndex: r.readBits(9),
+    weaponObjectIndex: r.readBits(9),
+    flag: r.readBoolean(),
+  };
+}
+
+export interface ItemCreate1f {
+  definitionIndex: number; // 32b
+  objectIndex: number; // 9b
+  field2?: number; // 16b
+  playerIndex: number; // 5b
+  parentObjectIndex?: number; // 9b
+  field5?: number; // 32b
+  facing?: Vec3; // fixed_width_normal_8bit (40b PC)
+  up?: Vec3; // fixed_width_normal_8bit (40b PC)
+  field8?: number; // 8b
+  position: Vec3; // point3d (96b)
+  velocity?: Vec3; // translational_velocity (1b/49b)
+  angularVelocity?: Vec3; // angular_velocity (48b)
+}
+
+/**
+ * `0x1f` (Item / Equipment Create, 12 fields):
+ * `[definition_index, object_index, u16, player_index, object_index, u32, normal8 × 2, u8, point3d, translational_velocity, angular_velocity]`.
+ */
+export function encodeItemCreate1f(it: ItemCreate1f): Buffer {
+  const forward: Vec3 = it.facing ?? { x: 1, y: 0, z: 0 };
+  const up: Vec3 = it.up ?? { x: 0, y: 0, z: 1 };
+  return frameBitstreamPacket(MSG_ITEM_CREATE, 0, (w) => {
+    w.writeUint32(it.definitionIndex >>> 0);
+    w.writeBits(it.objectIndex & 0x1ff, 9);
+    w.writeUint16((it.field2 ?? 0) & 0xffff);
+    w.writeBits(it.playerIndex & 0x1f, 5);
+    w.writeBits((it.parentObjectIndex ?? NETWORK_OBJECT_INDEX_NONE) & 0x1ff, 9);
+    w.writeUint32((it.field5 ?? 0) >>> 0);
+    writeNormal8(w, forward);
+    writeNormal8(w, up);
+    w.writeUint8((it.field8 ?? 0) & 0xff);
+    writePoint3d(w, it.position);
+    writeTranslationalVelocity(w, it.velocity ?? { x: 0, y: 0, z: 0 });
+    writeAngularVelocity(w, it.angularVelocity ?? { x: 0, y: 0, z: 0 });
+  });
+}
+
+export function decodeItemCreate1f(buf: Uint8Array): ItemCreate1f | null {
+  const hdr = parseBitstreamHeader(buf);
+  if (!hdr || hdr.messageType !== MSG_ITEM_CREATE || hdr.headerFlag !== 0) {
+    return null;
+  }
+  const r = hdr.reader;
+  return {
+    definitionIndex: r.readUint32(),
+    objectIndex: r.readBits(9),
+    field2: r.readUint16(),
+    playerIndex: r.readBits(5),
+    parentObjectIndex: r.readBits(9),
+    field5: r.readUint32(),
+    facing: readNormal8(r),
+    up: readNormal8(r),
+    field8: r.readUint8(),
+    position: readPoint3d(r),
+    velocity: readTranslationalVelocity(r),
+    angularVelocity: readAngularVelocity(r),
+  };
+}
+
+export interface WeaponCreate20 {
+  definitionIndex: number; // 32b
+  objectIndex: number; // 9b
+  field2?: number; // 16b
+  playerIndex: number; // 5b
+  parentObjectIndex?: number; // 9b
+  field5?: number; // 32b
+  facing?: Vec3; // fixed_width_normal_8bit (40b PC)
+  up?: Vec3; // fixed_width_normal_8bit (40b PC)
+  field8?: number; // 8b
+  position: Vec3; // point3d (96b)
+  velocity?: Vec3; // translational_velocity (1b/49b)
+  roundsLoaded?: number; // 16b
+  roundsReserve?: number; // 16b
+  field13?: number; // 6b (age/state)
+  field14?: number; // 16b
+  field15?: number; // 16b
+}
+
+/**
+ * `0x20` (Weapon Create, 16 fields):
+ * `[definition_index, object_index, u16, player_index, object_index, u32, normal8 × 2, u8, point3d, translational_velocity, u16 × 2, fixed_width_6bits, u16 × 2]`.
+ */
+export function encodeWeaponCreate20(wp: WeaponCreate20): Buffer {
+  const forward: Vec3 = wp.facing ?? { x: 1, y: 0, z: 0 };
+  const up: Vec3 = wp.up ?? { x: 0, y: 0, z: 1 };
+  return frameBitstreamPacket(MSG_WEAPON_CREATE, 0, (w) => {
+    w.writeUint32(wp.definitionIndex >>> 0);
+    w.writeBits(wp.objectIndex & 0x1ff, 9);
+    w.writeUint16((wp.field2 ?? 0) & 0xffff);
+    w.writeBits(wp.playerIndex & 0x1f, 5);
+    w.writeBits((wp.parentObjectIndex ?? NETWORK_OBJECT_INDEX_NONE) & 0x1ff, 9);
+    w.writeUint32((wp.field5 ?? 0) >>> 0);
+    writeNormal8(w, forward);
+    writeNormal8(w, up);
+    w.writeUint8((wp.field8 ?? 0) & 0xff);
+    writePoint3d(w, wp.position);
+    writeTranslationalVelocity(w, wp.velocity ?? { x: 0, y: 0, z: 0 });
+    w.writeUint16((wp.roundsLoaded ?? 0) & 0xffff);
+    w.writeUint16((wp.roundsReserve ?? 0) & 0xffff);
+    w.writeBits((wp.field13 ?? 0) & 0x3f, 6);
+    w.writeUint16((wp.field14 ?? 0) & 0xffff);
+    w.writeUint16((wp.field15 ?? 0) & 0xffff);
+  });
+}
+
+export function decodeWeaponCreate20(buf: Uint8Array): WeaponCreate20 | null {
+  const hdr = parseBitstreamHeader(buf);
+  if (!hdr || hdr.messageType !== MSG_WEAPON_CREATE || hdr.headerFlag !== 0) {
+    return null;
+  }
+  const r = hdr.reader;
+  return {
+    definitionIndex: r.readUint32(),
+    objectIndex: r.readBits(9),
+    field2: r.readUint16(),
+    playerIndex: r.readBits(5),
+    parentObjectIndex: r.readBits(9),
+    field5: r.readUint32(),
+    facing: readNormal8(r),
+    up: readNormal8(r),
+    field8: r.readUint8(),
+    position: readPoint3d(r),
+    velocity: readTranslationalVelocity(r),
+    roundsLoaded: r.readUint16(),
+    roundsReserve: r.readUint16(),
+    field13: r.readBits(6),
+    field14: r.readUint16(),
+    field15: r.readUint16(),
+  };
 }

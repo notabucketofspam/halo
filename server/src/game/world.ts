@@ -98,9 +98,11 @@ export type DamageCause =
   | "melee"
   | "back_smack"
   | "grenade"
+  | "rocket"
   | "splash";
 
 export interface WeaponRuntimeState {
+  objectIndex: number; // allocated 9-bit network object index
   definitionIndex: number; // weapon tag datum
   def: WeaponDef;
   roundsLoaded: number;
@@ -128,6 +130,7 @@ export interface PlayerDamagedEvent {
   type: "damaged";
   playerIndex: number;
   objectIndex: number;
+  attackerId: number | null;
   rawDamage: number;
   shieldVitality: number;
   bodyVitality: number;
@@ -139,9 +142,48 @@ export interface PlayerDiedEvent {
   type: "died";
   playerIndex: number;
   objectIndex: number;
+  attackerId: number | null;
   cause: DamageCause;
+  kills: number;
   deaths: number;
   suicides: number;
+  betrayals: number;
+  isBetrayal: boolean;
+}
+
+export interface WeaponSwappedEvent {
+  type: "weapon_swapped";
+  playerIndex: number;
+  objectIndex: number;
+  activeSlot: number;
+  weaponObjectId: number;
+  replacedWeaponObjectId: number;
+}
+
+export interface MeleeAttackEvent {
+  type: "melee_attack";
+  playerIndex: number;
+  objectIndex: number;
+  victimId: number | null;
+  isBackSmack: boolean;
+}
+
+export interface GrenadeThrownEvent {
+  type: "grenade_thrown";
+  playerIndex: number;
+  objectIndex: number;
+  projectileId: number;
+  grenadeType: "frag" | "plasma";
+  definitionIndex: number;
+  position: Vec3;
+  velocity: Vec3;
+}
+
+export interface ProjectileDetonatedEvent {
+  type: "projectile_detonated";
+  projectileId: number;
+  position: Vec3;
+  grenadeType: "frag" | "plasma" | "rocket";
 }
 
 export interface PlayerRespawnedEvent {
@@ -165,7 +207,11 @@ export type WorldLifecycleEvent =
   | PlayerDamagedEvent
   | PlayerDiedEvent
   | PlayerRespawnedEvent
-  | PlayerVitalitySyncEvent;
+  | PlayerVitalitySyncEvent
+  | WeaponSwappedEvent
+  | MeleeAttackEvent
+  | GrenadeThrownEvent
+  | ProjectileDetonatedEvent;
 
 /**
  * Exact uphill/downhill speed multiplier from `haloce.exe` `FUN_00562490`
@@ -256,8 +302,10 @@ export interface PlayerWorldState {
   damageFlags: number; // obj+0x106: 0x04 = dead, 0x08 = shield depleted
   dead: boolean; // synced with (damageFlags & 0x04) !== 0
   respawnTimer: number; // ticks remaining until respawn
+  kills: number;
   deaths: number;
   suicides: number;
+  betrayals: number;
   vitalityDirty: boolean;
   lastSyncedShieldVitality: number;
   lastSyncedBodyVitality: number;
@@ -288,6 +336,7 @@ export interface WorldStateOptions {
   defaultLoadout?: readonly string[];
   teleporters?: readonly TeleporterFlag[];
   respawnDelayTicks?: number;
+  teamPlay?: boolean;
   onPlayerDamaged?: (
     player: PlayerWorldState,
     rawDamage: number,
@@ -319,6 +368,7 @@ export class WorldState {
   readonly activeProjectiles: ActiveProjectile[] = [];
   private nextProjectileId = 1;
   readonly respawnDelayTicks: number;
+  readonly teamPlay: boolean;
   private readonly groundAccelPerTick: number;
   private readonly sneakAccelPerTick: number;
   private readonly airAccelPerTick: number;
@@ -370,6 +420,7 @@ export class WorldState {
       "weapons\\assault rifle\\assault rifle",
     ];
     this.respawnDelayTicks = options.respawnDelayTicks ?? 90;
+    this.teamPlay = options.teamPlay ?? false;
     this.groundAccelPerTick = Math.fround(this.physics.runAccelPerSec * TICK_DT);
     this.sneakAccelPerTick = Math.fround(this.physics.sneakAccelPerSec * TICK_DT);
     this.airAccelPerTick = Math.fround(this.physics.airborneAccelPerSec * TICK_DT);
@@ -460,8 +511,10 @@ export class WorldState {
       damageFlags: 0,
       dead: false,
       respawnTimer: 0,
+      kills: 0,
       deaths: 0,
       suicides: 0,
+      betrayals: 0,
       vitalityDirty: false,
       lastSyncedShieldVitality: 1.0,
       lastSyncedBodyVitality: 1.0,
@@ -494,6 +547,9 @@ export class WorldState {
       return null;
     }
     this.freeObjectIndex(state.objectIndex);
+    for (const w of state.weapons) {
+      this.freeObjectIndex(w.objectIndex);
+    }
     this.players.delete(playerIndex);
     return state;
   }
@@ -1240,6 +1296,7 @@ export class WorldState {
       const def = this.combatConfig.weapons[name] ?? DEFAULT_COMBAT_CONFIG.weapons[name];
       if (!def) continue;
       out.push({
+        objectIndex: this.allocateObjectIndex(),
         definitionIndex: def.datum,
         def,
         roundsLoaded: def.isBattery ? 0 : def.magSize,
@@ -1290,6 +1347,17 @@ export class WorldState {
       const curWeapon = p.weapons[p.weaponIndex];
       if (curWeapon) curWeapon.reloadTimer = 0;
       p.weaponIndex = (p.weaponIndex + 1) % p.weapons.length;
+      const nextWeapon = p.weapons[p.weaponIndex];
+      if (nextWeapon) {
+        this.pendingEvents.push({
+          type: "weapon_swapped",
+          playerIndex: p.playerIndex,
+          objectIndex: p.objectIndex,
+          activeSlot: p.weaponIndex,
+          weaponObjectId: nextWeapon.objectIndex,
+          replacedWeaponObjectId: curWeapon ? curWeapon.objectIndex : 0,
+        });
+      }
     }
 
     const active = p.weapons[p.weaponIndex];
@@ -1402,7 +1470,16 @@ export class WorldState {
         bestVictim = victim;
       }
     }
-    if (!bestVictim) return null;
+    if (!bestVictim) {
+      this.pendingEvents.push({
+        type: "melee_attack",
+        playerIndex: p.playerIndex,
+        objectIndex: p.objectIndex,
+        victimId: null,
+        isBackSmack: false,
+      });
+      return null;
+    }
 
     const attackerFwdX = Math.cos(p.yaw);
     const attackerFwdY = Math.sin(p.yaw);
@@ -1410,6 +1487,14 @@ export class WorldState {
     const victimFwdY = Math.sin(bestVictim.yaw);
     const dot = attackerFwdX * victimFwdX + attackerFwdY * victimFwdY;
     const isBackSmack = dot > BACK_SMACK_COS_THRESHOLD;
+
+    this.pendingEvents.push({
+      type: "melee_attack",
+      playerIndex: p.playerIndex,
+      objectIndex: p.objectIndex,
+      victimId: bestVictim.playerIndex,
+      isBackSmack,
+    });
 
     if (isBackSmack) {
       this.applyDamage(bestVictim, 9999, {
@@ -1467,6 +1552,16 @@ export class WorldState {
       stuckOffset: { x: 0, y: 0, z: 0 },
     };
     this.activeProjectiles.push(proj);
+    this.pendingEvents.push({
+      type: "grenade_thrown",
+      playerIndex: p.playerIndex,
+      objectIndex: p.objectIndex,
+      projectileId: proj.id,
+      grenadeType: isPlasma ? "plasma" : "frag",
+      definitionIndex: def.datum,
+      position: { x: proj.position.x, y: proj.position.y, z: proj.position.z },
+      velocity: { x: proj.velocity.x, y: proj.velocity.y, z: proj.velocity.z },
+    });
     return proj;
   }
 
@@ -1550,7 +1645,7 @@ export class WorldState {
       const isGrenade = (proj.def.flags & 0x02) !== 0;
       this.applyDamage(victim, dmg, {
         bypassesShields: dmgDef.bypassesShields,
-        cause: isGrenade ? "grenade" : "splash",
+        cause: isGrenade ? "grenade" : "rocket",
         attackerIndex: proj.ownerIndex,
       });
     }
@@ -1585,6 +1680,12 @@ export class WorldState {
             });
           }
           this.applySplashDamage(proj.position, proj);
+          this.pendingEvents.push({
+            type: "projectile_detonated",
+            projectileId: proj.id,
+            position: { x: proj.position.x, y: proj.position.y, z: proj.position.z },
+            grenadeType: "plasma",
+          });
           this.activeProjectiles.splice(i, 1);
         }
         continue;
@@ -1594,6 +1695,12 @@ export class WorldState {
         proj.fuseTicks -= 1;
         if (proj.fuseTicks === 0) {
           this.applySplashDamage(proj.position, proj);
+          this.pendingEvents.push({
+            type: "projectile_detonated",
+            projectileId: proj.id,
+            position: { x: proj.position.x, y: proj.position.y, z: proj.position.z },
+            grenadeType: isPlasma ? "plasma" : "frag",
+          });
           this.activeProjectiles.splice(i, 1);
           continue;
         }
@@ -1663,6 +1770,12 @@ export class WorldState {
         // Non-grenade world hit: detonate (with splash if rocket)
         if (proj.def.damageEffect && proj.def.damageEffect.radiusMax > 0) {
           this.applySplashDamage(worldHit.point, proj);
+          this.pendingEvents.push({
+            type: "projectile_detonated",
+            projectileId: proj.id,
+            position: { x: worldHit.point.x, y: worldHit.point.y, z: worldHit.point.z },
+            grenadeType: "rocket",
+          });
         }
         this.activeProjectiles.splice(i, 1);
         continue;
@@ -1793,6 +1906,7 @@ export class WorldState {
       p.ticksSinceBodyDamage = 0;
     }
 
+    const attackerId = options?.attackerIndex !== undefined ? options.attackerIndex : null;
     const clampedBody = Math.max(0, p.bodyVitality);
     p.lastSyncedBodyVitality = clampedBody;
     p.lastSyncedShieldVitality = p.shieldVitality;
@@ -1801,6 +1915,7 @@ export class WorldState {
       type: "damaged",
       playerIndex: p.playerIndex,
       objectIndex: p.objectIndex,
+      attackerId,
       rawDamage,
       shieldVitality: p.shieldVitality,
       bodyVitality: clampedBody,
@@ -1817,16 +1932,33 @@ export class WorldState {
       p.vy = 0;
       p.vz = 0;
       p.deaths += 1;
-      if (cause === "fall" || cause === "distance" || cause === "generic") {
+
+      let isBetrayal = false;
+      if (attackerId !== null && attackerId !== p.playerIndex) {
+        const attacker = this.players.get(attackerId);
+        if (attacker) {
+          if (this.teamPlay && attacker.team === p.team) {
+            attacker.betrayals += 1;
+            isBetrayal = true;
+          } else {
+            attacker.kills += 1;
+          }
+        }
+      } else {
         p.suicides += 1;
       }
+
       this.pendingEvents.push({
         type: "died",
         playerIndex: p.playerIndex,
         objectIndex: p.objectIndex,
+        attackerId,
         cause,
+        kills: p.kills,
         deaths: p.deaths,
         suicides: p.suicides,
+        betrayals: p.betrayals,
+        isBetrayal,
       });
       this.onPlayerDiedCb?.(p, cause);
     }
@@ -1877,6 +2009,9 @@ export class WorldState {
 
     const oldObjectIndex = p.objectIndex;
     this.freeObjectIndex(oldObjectIndex);
+    for (const w of p.weapons) {
+      this.freeObjectIndex(w.objectIndex);
+    }
     const newObjectIndex = this.allocateObjectIndex();
     p.objectIndex = newObjectIndex;
     p.position = { x: chosen.x, y: chosen.y, z: chosen.z };
