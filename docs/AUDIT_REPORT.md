@@ -298,3 +298,152 @@
 | **S-29** | `MINOR` | `server/` | `server/src/net/codecs.ts:78-83`, `server/src/index.ts:624, 766, 1142` | Minor polish items: `writeNormal8` uses `Math.floor` (≤ 1 LSB difference out of 2²⁰); `sendPlayerSpawnBundle` hardcodes `grenades: { frag: 2, plasma: 2 }` instead of `p.grenadeCounts`; `actionTickCount` is global across peers rather than per-player; QR1 player `score` is hardcoded to `0`. |
 
 *(Verified 1:1 with no discrepancies: `0x00`, `0x03`, `0x06`, `0x07`, `0x09`, `0x0a`, `0x0c`, `0x0d` (`mask` before `H_0D` matches §4.1), `0x0f`, `0x10`, `0x12`, `0x13`, `0x15`, `0x1b`, `0x1e`, `0x1f`, `0x20`, `0x23`, `0x24`, `0x28`, `0x29`, `0x2a`, `0x36` bit-widths and field orders; `writeNormal8` 40b PC mode, `writeControlFlags` 10b wire mapping, `writeTranslationalVelocity` 1b zero / 49b full, `writeAngularVelocity` 48b, `writeLocalityPosition` 75b abs, `writeObjectChangeColors` 384b; periodic cadences `0x23` = 15 ticks, `0x24` = 15 ticks, `0x28`/`0x2a` = 15 ticks, `0x05` = 4 ticks; and `0x23` `prevPosition`/`prevUpdateId` baseline resets on respawn and vehicle exit.)*
+
+---
+
+## 3. Binary-vs-Doc Verification & Discrepancies
+
+**Verification Scope:** Direct inspection of `haloceded.exe` and `haloce.exe` (build 1.0.10) via `ghidra-mcp` and `maps/bloodgulch.map` (`13,936,092` bytes) via binary tag parsing.  
+**Constraint:** Read-only verification; no `server/` source files were modified.
+
+---
+
+### 3.1 Pass A & B Binary Gaps Closed (`haloceded.exe` + `maps/bloodgulch.map`)
+
+#### 1. Melee Reach, Radius, Cooldown & Back-Smack (`12_weapons_projectiles_and_melee.md` §5.1)
+- **Verified functions (`haloceded.exe`):**
+  - `FUN_005173b0` (unit action animation state machine): cases `0x1e`, `0x1f`, `0x29` dispatch to `FUN_00521210` (cooldown is animation-driven via `FUN_00520b50`, not a hardcoded `20`-tick timer).
+  - `FUN_00521210` (melee impact): resolves the unit's **`"melee"` model marker** via `FUN_004e0810(unit, "melee", ...)`, falling back to `obj+0xa0..0xa8` if missing or blocked by world/object raycast `FUN_004ef1c0(0x1000e9, ...)`. Uses `bipd+0x294` as the default `jpt!` datum ID, overridden by held weapon `weap+0x3a0` when `weap+0x308 & 0x8000` is set.
+  - `FUN_004da7d0` (melee area query): queries radius **`jpt!+0x04`** via `FUN_004e1770` — not a hardcoded `MELEE_RADIUS` constant.
+  - `FUN_0051dc10` (back-smack check, called from `FUN_004db080` @ `0x004db8fc` when `*(short *)(jpt! + 0x1c4) == 2`):
+    ```c
+    dot = (victim.pos[0x28..0x2a] - attacker.pos) · victim.aim[0x98..0x9a];
+    is_back_smack = (dot > 0.0f) || (anim_state == "asleep");
+    ```
+    **Exact threshold:** **`0.0f` (`0x00000000`)** — a 90° rear hemisphere, **not** `0.5f`.
+- **Verified `maps/bloodgulch.map` tag values:**
+  - All 7 MP weapons (`pistol`, `plasma pistol`, `assault rifle`, `sniper rifle`, `shotgun`, `plasma rifle`, `rocket launcher`): `weap+0x3a0` → `jpt!` `radius` (`+0x04`) = **`0.5f` (`0x3f000000`)**, `category` (`+0x1c4`) = **`2`** (triggers back-smack), `damage` (`+0x1d0/+0x1d4`) = `40.0f`/`50.0f`.
+  - Fallback `bipd+0x294` (`characters\cyborg\melee`, `[216]` `0xe24c00d8`): `radius` = **`0.2f` (`0x3e4ccccd`)**, `category` = `0`, `damage` = `1000.0f`.
+- **New doc discrepancy (**B-01**, `MEDIUM`):** `12_` §4.1 describes `*local_6c == 2 && FUN_0051dc10()` under **Headshots**, whereas `jpt!+0x1c4 == 2` is the **melee** category and `FUN_0051dc10()` is the **back-smack** check (not pistol/sniper headshot).
+
+#### 2. Grenade Throw Velocity, Stick & Fuse Rules (`12_weapons_projectiles_and_melee.md` §5.2)
+- **Verified functions (`haloceded.exe`):**
+  - `FUN_00520380` (dispatched from `FUN_005173b0` case `0x21`):
+    - **Base throw speed:** `*(float *)(bipd + 0x2c0) * 0.033333335f` (`0x3d088889` = `1/30`) along unit aiming vector (`obj+0x23c..0x244` = `puVar2[0x8f..0x91]`). **No `+0.05` Z arc boost.**
+    - **Partial/dropped throw (`param_2 != 0`):** blends toward `FUN_00401050(0.020000001f, 0.046666667f)` (`0.6/30` to `1.4/30` wu/tick).
+    - **Impulse application:** subtracts current grenade velocity and calls `FUN_004abd70` (adds impulse directly to `obj+0x68..0x70` plus randomized angular velocity scaled by `1.5707964f` = `pi/2`).
+  - `FUN_00521e90` (projectile-vs-unit impact):
+    - If `proj.flags & 0x2000`: calls `FUN_00521210` + `FUN_004da4c0`.
+    - If `proj.flags & 0x1000` (sticky grenade) on unit type `0` (`bipd`) or `1` (`vehi`): attaches via `FUN_004e0bd0`, zeroes `vel`/`ang_vel`, sets `obj+0x10 |= 0x20` and `obj+0x204 |= 0x8000`, and calls `FUN_0051b9b0`.
+- **Verified `maps/bloodgulch.map` tag values:**
+  - `characters\cyborg_mp\cyborg_mp` (`[147]`): `bipd+0x2c0` (`grenade_velocity`) = **`10.0f` (`0x41200000`)** → **`0.33333334f` wu/tick (`0x3eaaaaab`)** (vs. `server/src/game/world.ts` hardcoded `0.32f` + `+0.05f` Z).
+  - `weapons\frag grenade\frag grenade` (`[1590]` `0xe7aa0636`): `flags = 0x2`, `mresp_cnt = 33`, `+0x19c` = `8.0f` (`0x41000000`), **`+0x1bc/+0x1c0` = `0.5f` (`0x3f000000`, `15` ticks)**.
+  - `weapons\plasma grenade\plasma grenade` (`[1603]` `0xe7b70643`): `flags = 0x6`, `mresp_cnt = 33`, `+0x19c` = `8.0f` (`0x41000000`), **`+0x1bc/+0x1c0` = `2.0f` (`0x40000000`, `60` ticks)**.
+
+#### 3. Vehicle-Environment Damage & Splatter (`11_vehicles_physics_and_sync.md` §3)
+- **Verified `FUN_00526e80` (`haloceded.exe`):**
+  - Reads `matg+0x18c` (`falling_damage[0]`) + `0x48` (`globals\vehicle_hit_environment`, `[1885]` `0xe8d3075d`).
+  - `dv` threshold: **`0.02f` (`0x3ca3d70a`)**; scale multiplier: **`45.454544f` (`0x4235d174` = `1 / 0.022f`)**, clamped to `[0.0f (0x00000000), 1.0f (0x3f800000)]`.
+  - Calls `FUN_004db080(damage_data, vehicle_handle, 0xffff, -1, -1, 0)` when any mass point has contact flag `0x02`.
+- **Verified `FUN_00522670`:** triggers `fd+0x78` (`globals\flaming_death`, `5000.0f`).
+- **Verified `FUN_0051e5d0`:** vehicle exit uses the seat marker transform via `FUN_004e0810` (confirming **S-08**'s hardcoded `1.2` wu left offset is simplified).
+- **Verified `FUN_00510510`:** falling damage reads `matg+0x18c` (`+0x1c` = `globals\falling`, `+0x38` = `globals\distance`, `+0x8c` = `max_falling_velocity`, `+0x90/+0x94` = `lower/upper`).
+- **Open note:** No single scalar splatter speed constant was found at `fd+0x68` xref sites; `globals\vehicle_collision` (`1000.0f`, `0x447a0000`) is applied via the physics contact/impulse handler and credited via the 60-tick (`0x3c`) timer at `obj+0x4d3` in `FUN_0050eff0`.
+
+#### 4. Powerup Durations (`13_pickups_gametypes_and_rules.md` §2)
+- **Verified `maps/bloodgulch.map` `eqip+0x308` (`powerup_type`) & `eqip+0x30c` (`duration` seconds):**
+
+| `eqip` Tag | Index | Datum | `type` (`+0x308`) | `duration` (`+0x30c`) | IEEE-754 Hex | Ticks @ 30 Hz |
+| --- | --- | --- | ---: | ---: | --- | ---: |
+| `powerups\active camouflage` | `1180` | `0xe610049c` | `3` | **`45.0` s** | `0x42340000` | **`1350`** |
+| `powerups\over shield` | `1191` | `0xe61b04a7` | `2` | `60.0` s | `0x42700000` | `1800` |
+| `powerups\health pack` | `1199` | `0xe62304af` | `5` | `1.0` | `0x3f800000` | `30` |
+| `powerups\double speed` | `1775` | `0xe86306ef` | `1` | `60.0` s | `0x42700000` | `1800` |
+
+- **New discrepancy (**B-02**, `MEDIUM`):** Both `13_` §2 and `server/src/game/world.ts` (`ACTIVE_CAMO_DURATION_TICKS = 1800`) assume **`60` s (`1800` ticks)** for Active Camo; the retail `bloodgulch.map` `eqip` tag specifies **`45.0` s (`1350` ticks)**.
+
+---
+
+### 3.2 Resolutions of Sections 1 & 2 Discrepancies (`D-01`–`D-10`, `S-21`–`S-22`)
+
+| ID | Binary / Map Evidence | Verdict |
+| --- | --- | --- |
+| **D-01** | `haloceded.exe` `0x005a63f8` (`fixed_width_normal_8bit` config): legacy `[8, 8]` = `16`b, PC `[20, 20]` = **`40`b** (`[0x005ac3e0] == 0`). `haloce.exe` `0x004ee380` checks `[0x00636a08] == 0` identically. | **Doc fix:** update `38_`, `39_`, `40_` to `40`b PC (`16`b legacy). |
+| **D-02** | `haloceded.exe` `0x005a8f58` (`control_flags` config): `count = 15`, mask `[1,1,0,0,1,0,1,1,0,0,1,1,1,1,1]` = **`10` wire-enabled bits** (`{0,1,4,6,7,10,11,12,13,14}`). | **Doc fix:** update `40_` §2 & §4 from `15`b to `10`b. |
+| **D-03** | `haloceded.exe` `0x005ab770` (`fixed_width_normal_16bit` config) & `0x004d7350`: legacy `[16, 16]` = **`32`b** (`0x31` = `73`b), **PC `[20, 20]` = `40`b (`0x31` = `81`b)**. | **Doc fix (B-03):** update `35_`, `40_` AND `HALO_CE_NETWORK_SPEC.md` §4.2/§5.1 to note `40`b PC / `32`b legacy (`81`b / `73`b for `0x31`). |
+| **D-04** | `haloceded.exe` `0x005a6800` ↔ `haloce.exe` `0x00630e60` (`translational_velocity`): `1`b zero-preset / `49`b non-zero full-sync. | **Doc fix:** update `38_`, `39_`, `40_`. |
+| **D-05** | `haloceded.exe` `0x005abee8` (`object_change_colors`): `count = 12`, `elem_size = 4`, elem = `0x00598128` (`real`), Kind `8`. | **Doc fix:** fix swapped metadata in `38_` §1 & §2.1. |
+| **D-08** | `bloodgulch.map` `coll` `[181]` (`characters\cyborg\cyborg`, `0xa232a4`): `+0x234` = **`materials`** (`['head','body','legs','shield generator']`, stride `0x48`), `+0x240` = **`regions`** (`['cyborg']`, stride `0x40`), `+0x28c` = **`nodes`** (`19` entries, `'bip01 pelvis'`..., stride `0x40`). | **Doc fix:** fix `12_` §4.1 (`coll+0x28c` = `nodes`, not `regions`; `"head"` is a `material` at `coll+0x234`). |
+| **D-09** | `bloodgulch.map` `matg` `[1583]`: `matg+0x188` = `count (1)`, `matg+0x18c` = `ptr (0x408490b8, file 0xc5aa2c)`. | **Doc fix:** standardize `05_` to `matg+0x188` (`ptr +0x18c`). |
+| **D-10** | `haloceded.exe` `FUN_004db080`, `FUN_0051f010`, `FUN_0051e5d0` all index `DAT_006e1460` (stride `0x200`). | **Doc fix:** add `haloceded.exe: DAT_006e1460` to `HALO_CE_PHYSICS_SPEC.md` §2.1–§2.2. |
+| **S-21** | `haloceded.exe` `0x11` (`0x00598df0`): `hdr_va = 0x00598dc8` = **`H_CTF` (`count = 1`, `['integer_large']` = `32`b)** + body `['ctf_score_array', 'integer_small']`. | **`server/` fix:** add missing 32b `H_CTF` header field in `messages.ts:encodeCtfScoreboard11`. |
+| **S-22** | `haloceded.exe` `0x26` (`0x005aabe8`): `max = 16`, `hdr_va = 0x005aaaf8` = **`H_ACT` (`count = 3`, `['player_index', 'update_id', 'remote_player_action_update_baseline_id']`)**. | **`server/` fix:** verify pcap frame 19 vs descriptor; `messages.ts:encodeRemotePlayerActionUpdate26` omits `player_index (5b)`. |
+
+---
+
+### 3.3 `haloceded.exe` Bitstream Field Table Verification (Phases 7B–10B)
+
+Dumped directly from the 57 retail descriptors (`0x00`–`0x38`) in `haloceded.exe`:
+
+| Msg | Descriptor VA | `max` | Header Table (Verified) | Body Field Table (Verified) | Matches Spec? |
+| --- | --- | ---: | --- | --- | --- |
+| `0x03` | `0x005a7458` | `1` | `H_OBJ` (`0x5a6bf0`): `object_index, integer_small, integer_small, boolean` | `point3d, translational_velocity, integer_medium, integer_medium, fixed_width_6bits` | ✅ |
+| `0x05` | `0x005aba90` | `1` | `H_VEH` (`0x5aba28`): `integer_small, integer_small, object_index, time, boolean` | `boolean, locality_reference_position, translational_velocity, angular_velocity, fixed_width_normal_8bit × 2` | ✅ |
+| `0x06` | `0x005a3ee8` | `1` | *(empty)* | `definition_index, integer_small, integer_medium` | ✅ |
+| `0x09` | `0x005abc50` | `1` | *(empty)* | `object_index, boolean` | ✅ |
+| `0x0a` | `0x005998b8` | `1` | *(empty)* | `player_index, integer_large, object_index, integer_medium, integer_medium, object_index` | ✅ |
+| `0x0b` | `0x00598230` | `1` | *(empty)* | `integer_large, object_index, damage_data_flags, vector3d, real, real` | ✅ |
+| `0x0c` | `0x005abca8` | `1` | *(empty)* | `object_index, boolean × 7, integer_medium, real, vector2d, integer_large` | ✅ |
+| `0x10` | `0x005995f0` | `1` | *(empty)* | `slayer_score_array × 2` | ✅ |
+| `0x11` | `0x00598df0` | `1` | **`H_CTF` (`0x598dc8`): `integer_large`** | `ctf_score_array, integer_small` | ✅ doc / ❌ `server/` (**S-21**) |
+| `0x12` | `0x00599410` | `1` | *(empty)* | `oddball_score_array × 3` | ✅ |
+| `0x13` | `0x00598f70` | `1` | *(empty)* | `king_score_array, integer_large` | ✅ |
+| `0x15` | `0x00598ac8` | `1` | `H_PSTAT` (`0x598a9c`): `player_index` | `integer_medium × 14, integer_large, boolean, real` | ✅ |
+| `0x18` | `0x00598a08` | `1` | *(empty)* | `player_index, integer_large, integer_large` | ✅ |
+| `0x1b` | `0x005abda0` | `1` | *(empty)* | `object_index, object_index, boolean` | ✅ |
+| `0x1d` | `0x005abf60` | `1` | *(empty)* | `definition_index, object_index, integer_medium, player_index, object_index, fixed_width_normal_8bit × 2, object_change_colors, boolean, fixed_width_6bits, integer_small, point3d, translational_velocity, grenade_counts, fixed_width_3bits, fixed_width_6bits, boolean` | ✅ |
+| `0x1e` | `0x005a6f90` | `1` | *(empty)* | `definition_index, object_index, integer_medium, player_index, object_index, fixed_width_normal_8bit × 2, angular_velocity, integer_small, locality_reference_position, translational_velocity` | ✅ |
+| `0x1f` | `0x005a6c48` | `1` | *(empty)* | `definition_index, object_index, integer_medium, player_index, object_index, integer_large, fixed_width_normal_8bit × 2, integer_small, point3d, translational_velocity, angular_velocity` | ✅ |
+| `0x20` | `0x005a7320` | `1` | *(empty)* | `definition_index, object_index, integer_medium, player_index, object_index, integer_large, fixed_width_normal_8bit × 2, integer_small, point3d, translational_velocity, integer_medium × 2, fixed_width_6bits, integer_medium × 2` | ✅ |
+| `0x24` | `0x005aaa40` | `1` | *(empty)* | `local_player_update_sequence_number, update_id, object_index, locality_reference_position, translational_velocity, angular_velocity, fixed_width_normal_8bit × 2` | ✅ |
+| `0x26` | `0x005aabe8` | `16` | **`H_ACT` (`0x5aaaf8`): `player_index, update_id, remote_player_action_update_baseline_id`** | `update_tick_count, control_flags, fixed_width_normal_8bit, digital_throttle, fixed_width_1bit, fixed_width_weapon_index, fixed_width_grenade_index` | ✅ doc / ❌ `server/` (**S-22**) |
+| `0x28` | `0x005aad20` | `1` | `H_RPOS` (`0x5aac90`): `player_index, update_id, remote_player_update_sequence_number` | `object_index, locality_reference_position, translational_velocity, angular_velocity, fixed_width_normal_8bit × 2` | ✅ |
+| `0x2a` | `0x005aaec8` | `1` | `H_RP` (`0x5aadb8`): `player_index, update_id, remote_player_action_update_baseline_id, remote_player_update_sequence_number` | `update_tick_count, control_flags, fixed_width_normal_8bit, digital_throttle, fixed_width_1bit, fixed_width_weapon_index, fixed_width_grenade_index, object_index, locality_reference_position, translational_velocity, angular_velocity, fixed_width_normal_8bit × 2` | ✅ |
+| `0x31` | `0x005ac0f0` | `1` | *(empty)* | `object_index, real, fixed_width_normal_16bit` | ✅ (note **B-03** PC `40`b / legacy `32`b) |
+
+---
+
+### 3.4 Cross-Binary Parity Spot-Check (`haloce.exe` ↔ `haloceded.exe`)
+
+| Shared Subsystem | `haloceded.exe` Address | `haloce.exe` Address | Parity / Notes |
+| --- | --- | --- | --- |
+| PC/legacy normal-encoding flag | `[0x005ac3e0]` (written by `FUN_004c6460`, `FUN_004cf2e0`) | `[0x00636a08]` (written by `FUN_004df050`, `FUN_004e7730`) | ✅ Identical branch logic (default `1` in data segment; set `0` for PC mode). |
+| `fixed_width_normal_8bit` / `16bit` encoder | `0x004d7350` | `0x004ee380` | ✅ Identical: `== 0` loads `[config+8], [config+0xc]` (`20, 20`); else `[config+0], [config+4]`. |
+| `translational_velocity` descriptor | `0x005a6800` | `0x00630e60` | ✅ Identical descriptor layout. |
+| `bipd` vtable update | `0x0050b0c0` (`0x005ac580+0x34`) | `0x0055c560` | ✅ Shared movement logic (`+0x514a0` offset delta). |
+| Biped movement step | `0x0050eff0` | `0x00560490` | ✅ Shared logic (`+0x514a0` offset delta). |
+| `players` table global | `DAT_006e1460` (stride `0x200`) | `DAT_00815920` (stride `0x200`) | ✅ Same struct stride; different VA (**D-10**). |
+| `damage_object` | `0x004db080` | *(different VA; `0x004db080` in `haloce.exe` is UI/HUD `FUN_004daed0`)* | ⚠️ Note: never reuse `haloceded.exe` VAs directly in `haloce.exe`. |
+
+---
+
+## 4. Prioritized Remediation Plan
+
+### 4.1 Doc-Only Fixes (Zero Code Risk — Execute First)
+
+| Priority | IDs | Target Files | Change |
+| --- | --- | --- | --- |
+| **P0 (CRITICAL)** | **D-01**, **D-02**, **D-03 / B-03**, **D-04** | `docs/network/HALO_CE_NETWORK_SPEC.md`, `35_`, `38_`, `39_`, `40_` | Fix `fixed_width_normal_8bit` (`40`b PC / `16`b legacy), `control_flags` (`10`b wire-enabled), `fixed_width_normal_16bit` (`40`b PC / `32`b legacy; `0x31` = `81`b PC / `73`b legacy), and `translational_velocity` (`1`b zero / `49`b full-sync). |
+| **P1 (MEDIUM)** | **D-05**, **D-08**, **D-09**, **D-10**, **B-01**, **B-02** | `docs/network/38_`, `docs/physics/05_`, `12_`, `13_`, `HALO_CE_PHYSICS_SPEC.md` | Fix `object_change_colors` (`count=12, elem_size=4`); fix `12_` §4.1 (`coll+0x28c` = `nodes`, `coll+0x234` = `materials`, `jpt!+0x1c4 == 2` = melee back-smack `dot > 0.0f`); update `12_` §5.1–§5.2 with verified `bipd+0x2c0` (`10.0f` wu/s = `0.33333334f` wu/tick) and frag/plasma fuse timers (`0.5s`/`2.0s`); update `13_` §2 Active Camo duration (`45.0s` = `1350` ticks); standardize `matg+0x188` (`ptr +0x18c`); add `DAT_006e1460` to `HALO_CE_PHYSICS_SPEC.md` §2. |
+| **P1 (MEDIUM)** | **D-06**, **D-07**, **D-11**, §2.2 | `docs/physics/HALO_CE_PHYSICS_SPEC.md`, `02_`, `03_`, `05_`, `06_`, `10_`–`13_`, `README.md` | Remove completed items from `Remaining Open Work`; update stale delta tables and `"Documentation only"` banners; clarify `03_` §2 audit scope; broaden `docs/physics/README.md`. |
+| **P2 (MINOR)** | **D-12**–**D-17** | `docs/network/36_`, `39_`, `47_`, `docs/physics/10_`, `11_`, `13_` | Add subtype-union note (`obj+0x4cc..0x4dc`), fix stale `time` note in `39_`, add bit-widths to `10_`/`13_`, add units to `11_`, fix 2 broken markdown links in `36_`/`47_`. |
+
+### 4.2 `server/` Code Fixes (Separate Follow-Up Passes)
+
+| Phase | Priority | IDs | Target Files | Change |
+| --- | --- | --- | --- | --- |
+| **Fix Pass 1 (Runtime Blockers)** | **P0 (`CRITICAL`)** | **S-19**, **S-20**, **S-21**, **S-22** | `server/src/index.ts`, `server/src/game/messages.ts` | Wire `world.tick()`, `stepVehicles()`, `stepProjectiles()`, `stepEquipmentSpawners()`, and `stepGametypeWorld()` into `simTimer`; pass 1-based `playerIndex + 1` in `0x29`/`0x28`/`0x2a`; add 32b `H_CTF` header in `encodeCtfScoreboard11`; reconcile/add 5b `player_index` in `encodeRemotePlayerActionUpdate26` (`H_ACT`). |
+| **Fix Pass 2 (Wire Correctness)** | **P1 (`MEDIUM`)** | **S-23**, **S-24**, **S-25**, **S-26** | `server/src/index.ts` | Increment `driver.localSeq` on `0x24` emission; pass real `jpt!` datum IDs in `0x0b`; populate `weaponObjectIndices` & `activeWeaponIndex` in `0x08`; make `0x18` unicast per-recipient (fix `gametype_event` `targetHandle`). |
+| **Fix Pass 3 (Tag & Combat Accuracy)** | **P1 (`MEDIUM`)** | **S-01**, **S-02**, **S-11**, **S-12**, **S-13**, **S-14**, **B-02** | `server/src/game/bsp.ts`, `server/src/game/world.ts` | Parse `weap` `trg[1]` (Plasma Pistol charge shot); follow `proj+0x1ac` `effe` refs; replace melee constants with `"melee"` marker + `jpt!+0x04` radius + `dot > 0.0f` back-smack; replace grenade constants with `bipd+0x2c0 * 1/30` (no `+0.05` Z arc), `0.5s`/`2.0s` fuses, and `proj+0x240` `material_responses`; test projectiles/grenades against vehicles; change `ACTIVE_CAMO_DURATION_TICKS` from `1800` to `1350` (`45.0s`). |
+| **Fix Pass 4 (Solver & Vehicle Fidelity)** | **P1 (`MEDIUM`)** | **S-06**, **S-07**, **S-08**, **S-09**, **S-10** | `server/src/game/bsp.ts`, `server/src/game/world.ts` | Add `resolvePillCollisionSwept` parity items (`256`-cap, `0x005117b0` bevel fallback, synthetic contact, cylinder edge segment); add `FUN_00526e80` vehicle-environment collision damage (`dv > 0.02f`, `* 45.454544f`); replace hardcoded exit offset with seat marker transform (`FUN_004e0810`); upgrade `stepVehicles()` toward `phys.mass_points` integration and `rayCapsuleHit` toward hemisphere caps + `coll+0x234` `"head"` material. |
+| **Fix Pass 5 (Polish & Delta Sync)** | **P2 (`MINOR`)** | **S-03**–**S-05**, **S-15**–**S-18**, **S-27**–**S-29** | `server/src/game/bsp.ts`, `world.ts`, `messages.ts`, `codecs.ts`, `index.ts` | Parse `jpt!+0x1c4`, `phys+0x5c`/`+0x2c`/`+0x30`; add teleporter vehicle check & 120-tick blocked message; add `coll+0x108` shield-delay threshold & `cannot_die` flag; rename `UnitCreate1d` `weaponIndex`/`field15`; use `p.grenadeCounts` in spawn bundle; wire `slayerHandicapEnabled`/`catchupSpeedEnabled`; add optional delta-sync (`hf=1`). |
