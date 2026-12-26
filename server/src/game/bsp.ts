@@ -71,6 +71,7 @@ export interface BipedPhysicsConfig {
   shieldRechargeTimeTicks: number; // Math.round(coll+0x110 * 30)
 
   // bipd (`characters\cyborg_mp\cyborg_mp` or matg+0x164 entry +0x10)
+  defaultAccelerationScale: number; // bipd+0x20
   slopeDownScale: number; // bipd+0x364
   slopeUpScale: number; // bipd+0x370
   jumpVelocityPerTick: number; // bipd+0x3b4
@@ -120,6 +121,7 @@ export const DEFAULT_BIPED_PHYSICS_CONFIG: BipedPhysicsConfig = {
   shieldRechargeDamageThreshold: 0.0,
   shieldRechargeDelayTicks: 180, // Math.round(6.0 * 30)
   shieldRechargeTimeTicks: 120, // Math.round(4.0 * 30)
+  defaultAccelerationScale: Math.fround(1.0),
   slopeDownScale: Math.fround(1.25),
   slopeUpScale: Math.fround(0.65),
   jumpVelocityPerTick: Math.fround(0.07),
@@ -168,11 +170,17 @@ export interface DamageEffectDef {
   flags: number; // +0x1c4 (low 16 bits = category: 2 = melee)
   category: number; // low 16 bits of +0x1c4
   isMelee: boolean; // category === 2 (triggers FUN_0051dc10 back-smack)
-  flagsHi: number; // +0x1c8 (bit 0x200 = bypasses_shields)
+  flagsHi: number; // +0x1c8 (bit 1 = headshot instant-kill, bit 5 = 2x veh impulse/explosive, bit 9 = bypasses_shields, bit 11 = 2x MP headshot)
   bypassesShields: boolean;
+  isHeadshotInstantKill: boolean; // (flagsHi & 0x0002) !== 0
+  isExplosive: boolean; // (flagsHi & 0x0020) !== 0
+  isMpDoubleHeadshot: boolean; // (flagsHi & 0x0800) !== 0
   lowerBound: number; // +0x1d0
   upperMin: number; // +0x1d4
   upperMax: number; // +0x1d8
+  vehiclePassthrough: number; // +0x1dc
+  activeCamoDamage: number; // +0x1e0
+  instantaneousAcceleration: number; // +0x1f4
 }
 
 export interface ProjectileDef {
@@ -187,6 +195,7 @@ export interface ProjectileDef {
   airGravityScale: number; // +0x1e0
   initialVelocity: number; // +0x1e4 (wu/tick)
   finalVelocity: number; // +0x1e8 (wu/tick)
+  homingTurningRate: number; // +0x1ec (rad/s, 0.575959 for Plasma Pistol charged bolt)
   impactDamageDatum: number; // +0x224
   attachedDamageDatum: number; // +0x214
   detonationEffectDatum: number; // +0x1ac
@@ -257,8 +266,15 @@ function makeDefaultDamageEffect(
   upperMin: number,
   upperMax: number,
   bypassesShields = false,
+  extras?: {
+    flagsHi?: number;
+    vehiclePassthrough?: number;
+    activeCamoDamage?: number;
+    instantaneousAcceleration?: number;
+  },
 ): DamageEffectDef {
   const category = flags & 0xffff;
+  const flagsHi = (extras?.flagsHi ?? 0) | (bypassesShields ? 0x200 : 0);
   return {
     datum,
     tagIndex,
@@ -268,27 +284,33 @@ function makeDefaultDamageEffect(
     flags,
     category,
     isMelee: category === 2,
-    flagsHi: bypassesShields ? 0x200 : 0,
-    bypassesShields,
+    flagsHi,
+    bypassesShields: (flagsHi & 0x200) !== 0,
+    isHeadshotInstantKill: (flagsHi & 0x0002) !== 0,
+    isExplosive: (flagsHi & 0x0020) !== 0,
+    isMpDoubleHeadshot: (flagsHi & 0x0800) !== 0,
     lowerBound: Math.fround(lowerBound),
     upperMin: Math.fround(upperMin),
     upperMax: Math.fround(upperMax),
+    vehiclePassthrough: Math.fround(extras?.vehiclePassthrough ?? 0),
+    activeCamoDamage: Math.fround(extras?.activeCamoDamage ?? 0),
+    instantaneousAcceleration: Math.fround(extras?.instantaneousAcceleration ?? 0),
   };
 }
 
 function buildDefaultCombatConfig(): MapCombatConfig {
   const dmgEntries: DamageEffectDef[] = [
-    makeDefaultDamageEffect(0xe3760202, 514, "weapons\\pistol\\bullet", 0, 0, 0x00020000, 25, 25, 25),
-    makeDefaultDamageEffect(0xe2a3012f, 303, "weapons\\assault rifle\\bullet", 0, 0, 0x00020000, 10, 10, 10),
-    makeDefaultDamageEffect(0xe6890515, 1301, "weapons\\sniper rifle\\sniper bullet", 0, 0, 0x00050000, 101, 101, 101),
-    makeDefaultDamageEffect(0xe5b50441, 1089, "weapons\\shotgun\\pellet", 0, 0, 0x000c0000, 8, 18, 25),
-    makeDefaultDamageEffect(0xe52803b4, 948, "weapons\\rocket launcher\\explosion", 0.5, 2.0, 0x00040000, 80, 300, 330),
-    makeDefaultDamageEffect(0xe6070493, 1171, "weapons\\plasma rifle\\bolt", 0, 0, 0x000a0000, 10, 12, 14),
-    makeDefaultDamageEffect(0xe76a05f6, 1526, "weapons\\plasma pistol\\bolt", 0, 0, 0x000a0000, 10, 16, 20),
-    makeDefaultDamageEffect(0xe7860612, 1554, "weapons\\plasma pistol\\charged bolt", 0, 0, 0x000a0003, 70, 70, 70),
-    makeDefaultDamageEffect(0xe63504c1, 1217, "weapons\\frag grenade\\explosion", 1.5, 2.5, 0x00030000, 80, 120, 120),
-    makeDefaultDamageEffect(0xe7be064a, 1610, "weapons\\plasma grenade\\attached", 0, 0, 0x00030003, 80, 120, 120),
-    makeDefaultDamageEffect(0xe6c0054c, 1356, "weapons\\plasma grenade\\explosion", 0.5, 2.0, 0x00030003, 80, 120, 120),
+    makeDefaultDamageEffect(0xe3760202, 514, "weapons\\pistol\\bullet", 0, 0, 0x00020000, 25, 25, 25, false, { flagsHi: 0x0002, activeCamoDamage: 0.45 }),
+    makeDefaultDamageEffect(0xe2a3012f, 303, "weapons\\assault rifle\\bullet", 0, 0, 0x00020000, 10, 10, 10, false, { activeCamoDamage: 0.25 }),
+    makeDefaultDamageEffect(0xe6890515, 1301, "weapons\\sniper rifle\\sniper bullet", 0, 0, 0x00050000, 101, 101, 101, false, { flagsHi: 0x0002, activeCamoDamage: 1.0 }),
+    makeDefaultDamageEffect(0xe5b50441, 1089, "weapons\\shotgun\\pellet", 0, 0, 0x000c0000, 8, 18, 25, false, { activeCamoDamage: 0.18 }),
+    makeDefaultDamageEffect(0xe52803b4, 948, "weapons\\rocket launcher\\explosion", 0.5, 2.0, 0x00040000, 80, 300, 330, false, { flagsHi: 0x0020, activeCamoDamage: 1.0, instantaneousAcceleration: 6.0 }),
+    makeDefaultDamageEffect(0xe6070493, 1171, "weapons\\plasma rifle\\bolt", 0, 0, 0x000a0000, 10, 12, 14, false, { flagsHi: 0x0804, activeCamoDamage: 0.12 }),
+    makeDefaultDamageEffect(0xe76a05f6, 1526, "weapons\\plasma pistol\\bolt", 0, 0, 0x000a0000, 10, 16, 20, false, { activeCamoDamage: 0.12 }),
+    makeDefaultDamageEffect(0xe7860612, 1554, "weapons\\plasma pistol\\charged bolt", 0, 0, 0x000a0003, 70, 70, 70, false, { activeCamoDamage: 1.0 }),
+    makeDefaultDamageEffect(0xe63504c1, 1217, "weapons\\frag grenade\\explosion", 1.5, 2.5, 0x00030000, 80, 120, 120, false, { flagsHi: 0x0020, activeCamoDamage: 0.6, instantaneousAcceleration: 4.0 }),
+    makeDefaultDamageEffect(0xe7be064a, 1610, "weapons\\plasma grenade\\attached", 0, 0, 0x00030003, 80, 120, 120, false, { activeCamoDamage: 0.0, instantaneousAcceleration: 4.0 }),
+    makeDefaultDamageEffect(0xe6c0054c, 1356, "weapons\\plasma grenade\\explosion", 0.5, 2.0, 0x00030003, 80, 120, 120, false, { flagsHi: 0x0020, activeCamoDamage: 1.0, instantaneousAcceleration: 4.0 }),
     makeDefaultDamageEffect(0xe35a01e6, 486, "weapons\\pistol\\melee", 0.5, 0.5, 0x00060002, 40, 50, 60),
     makeDefaultDamageEffect(0xe281010d, 269, "weapons\\assault rifle\\melee", 0.5, 0.5, 0x00060002, 40, 50, 60),
     makeDefaultDamageEffect(0xe66b04f7, 1271, "weapons\\sniper rifle\\melee", 0.5, 0.5, 0x00060002, 40, 50, 60),
@@ -318,6 +340,7 @@ function buildDefaultCombatConfig(): MapCombatConfig {
       airGravityScale: 10.0,
       initialVelocity: Math.fround(10.0),
       finalVelocity: Math.fround(10.0),
+      homingTurningRate: 0,
       impactDamageDatum: 0xe3760202,
       attachedDamageDatum: 0xffffffff,
       detonationEffectDatum: 0xffffffff,
@@ -337,6 +360,7 @@ function buildDefaultCombatConfig(): MapCombatConfig {
       airGravityScale: 5.0,
       initialVelocity: Math.fround(10.8),
       finalVelocity: Math.fround(10.8),
+      homingTurningRate: 0,
       impactDamageDatum: 0xe2a3012f,
       attachedDamageDatum: 0xffffffff,
       detonationEffectDatum: 0xffffffff,
@@ -356,6 +380,7 @@ function buildDefaultCombatConfig(): MapCombatConfig {
       airGravityScale: 10.0,
       initialVelocity: Math.fround(33.3333),
       finalVelocity: Math.fround(33.3333),
+      homingTurningRate: 0,
       impactDamageDatum: 0xe6890515,
       attachedDamageDatum: 0xffffffff,
       detonationEffectDatum: 0xffffffff,
@@ -375,6 +400,7 @@ function buildDefaultCombatConfig(): MapCombatConfig {
       airGravityScale: 1.0,
       initialVelocity: Math.fround(4.66667),
       finalVelocity: Math.fround(3.33333),
+      homingTurningRate: 0,
       impactDamageDatum: 0xe5b50441,
       attachedDamageDatum: 0xffffffff,
       detonationEffectDatum: 0xffffffff,
@@ -394,6 +420,7 @@ function buildDefaultCombatConfig(): MapCombatConfig {
       airGravityScale: 10.0,
       initialVelocity: Math.fround(0.4),
       finalVelocity: Math.fround(0.333333),
+      homingTurningRate: 0,
       impactDamageDatum: 0xe52803b4,
       attachedDamageDatum: 0xffffffff,
       detonationEffectDatum: 0xffffffff,
@@ -413,6 +440,7 @@ function buildDefaultCombatConfig(): MapCombatConfig {
       airGravityScale: 50.0,
       initialVelocity: Math.fround(1.66667),
       finalVelocity: Math.fround(0.833333),
+      homingTurningRate: 0,
       impactDamageDatum: 0xe6070493,
       attachedDamageDatum: 0xffffffff,
       detonationEffectDatum: 0xffffffff,
@@ -432,10 +460,31 @@ function buildDefaultCombatConfig(): MapCombatConfig {
       airGravityScale: 0.0,
       initialVelocity: Math.fround(0.833333),
       finalVelocity: Math.fround(0.5),
+      homingTurningRate: 0,
       impactDamageDatum: 0xe76a05f6,
       attachedDamageDatum: 0xffffffff,
       detonationEffectDatum: 0xffffffff,
       damageEffect: damageEffectsByDatum.get(0xe76a05f6),
+      allowHeadshot: false,
+      instantKillHeadshot: false,
+    },
+    {
+      datum: 0xe77c0608,
+      tagIndex: 1544,
+      name: "weapons\\plasma pistol\\charged bolt",
+      flags: 0x01,
+      detonationTimerMin: 0,
+      detonationTimerMax: 0,
+      fuseTimerMin: 0,
+      fuseTimerMax: 0,
+      airGravityScale: 0.0,
+      initialVelocity: Math.fround(0.5),
+      finalVelocity: Math.fround(0.333333),
+      homingTurningRate: Math.fround(0.575959),
+      impactDamageDatum: 0xe7860612,
+      attachedDamageDatum: 0xffffffff,
+      detonationEffectDatum: 0xffffffff,
+      damageEffect: damageEffectsByDatum.get(0xe7860612),
       allowHeadshot: false,
       instantKillHeadshot: false,
     },
@@ -451,6 +500,7 @@ function buildDefaultCombatConfig(): MapCombatConfig {
       airGravityScale: 10.0,
       initialVelocity: 0,
       finalVelocity: 0,
+      homingTurningRate: 0,
       impactDamageDatum: 0xe63504c1,
       attachedDamageDatum: 0xffffffff,
       detonationEffectDatum: 0xffffffff,
@@ -470,6 +520,7 @@ function buildDefaultCombatConfig(): MapCombatConfig {
       airGravityScale: 10.0,
       initialVelocity: 0,
       finalVelocity: 0,
+      homingTurningRate: 0,
       impactDamageDatum: 0xe6c0054c,
       attachedDamageDatum: 0xe7be064a,
       detonationEffectDatum: 0xffffffff,
@@ -704,6 +755,8 @@ export interface VehicleDef {
   seats: VehicleSeatDef[]; // +0x2e4 reflexive, stride 0x11c
   physicsDatum: number; // obje+0x8c uint32
   physics?: PhysicsDef;
+  defaultAccelerationScale?: number; // vehi+0x20 float32
+  occupantDamagePassthroughScale?: number; // vehi+0x184 float32
 }
 
 export interface VehicleSpawn {
@@ -2567,6 +2620,8 @@ export function parseMapVehicles(buf: Buffer): MapVehicleData {
           seats,
           physicsDatum,
           physics,
+          defaultAccelerationScale: readFinite(metaOff + 0x20, 1.0),
+          occupantDamagePassthroughScale: readFinite(metaOff + 0x184, 0.0),
         });
       }
     }
@@ -2661,9 +2716,15 @@ export function parseMapCombatConfig(buf: Buffer): MapCombatConfig | null {
       isMelee: category === 2,
       flagsHi,
       bypassesShields: (flagsHi & 0x200) !== 0,
+      isHeadshotInstantKill: (flagsHi & 0x0002) !== 0,
+      isExplosive: (flagsHi & 0x0020) !== 0,
+      isMpDoubleHeadshot: (flagsHi & 0x0800) !== 0,
       lowerBound: readFinite(metaOff + 0x1d0, 0),
       upperMin: readFinite(metaOff + 0x1d4, 0),
       upperMax: readFinite(metaOff + 0x1d8, 0),
+      vehiclePassthrough: metaOff + 0x1e0 <= buf.length ? readFinite(metaOff + 0x1dc, 0) : 0,
+      activeCamoDamage: metaOff + 0x1e4 <= buf.length ? readFinite(metaOff + 0x1e0, 0) : 0,
+      instantaneousAcceleration: metaOff + 0x1f8 <= buf.length ? readFinite(metaOff + 0x1f4, 0) : 0,
     };
     damageEffects[name] = def;
     damageEffectsByDatum.set(datum, def);
@@ -2764,6 +2825,7 @@ export function parseMapCombatConfig(buf: Buffer): MapCombatConfig | null {
       airGravityScale: readFinite(metaOff + 0x1e0, 0),
       initialVelocity: readFinite(metaOff + 0x1e4, 0),
       finalVelocity: readFinite(metaOff + 0x1e8, 0),
+      homingTurningRate: metaOff + 0x1f0 <= buf.length ? readFinite(metaOff + 0x1ec, 0) : 0,
       impactDamageDatum,
       attachedDamageDatum,
       detonationEffectDatum,
@@ -3060,6 +3122,7 @@ export function parseMapPhysicsConfig(buf: Buffer): BipedPhysicsConfig | null {
     shieldRechargeDamageThreshold,
     shieldRechargeDelayTicks,
     shieldRechargeTimeTicks,
+    defaultAccelerationScale: readFinite(bipdMetaOff + 0x20, d.defaultAccelerationScale),
     slopeDownScale: readFinite(bipdMetaOff + 0x364, d.slopeDownScale),
     slopeUpScale: readFinite(bipdMetaOff + 0x370, d.slopeUpScale),
     jumpVelocityPerTick: readFinite(bipdMetaOff + 0x3b4, d.jumpVelocityPerTick),

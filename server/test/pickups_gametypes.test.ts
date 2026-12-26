@@ -151,18 +151,22 @@ describe("Phase 10A: Equipment parsing, pickups, powerups, speed multipliers & g
     }
     assert.equal(world.equipmentSpawners[0].active, true);
 
-    // Overshield boosts to 3.0 and decays toward 1.0 after charge-up immunity
+    // Overshield charges up from 1.0 -> 3.0 over 60 ticks (immune), then decays toward 1.0
     p.position = { x: 5, y: 0, z: 0 };
     world.tick();
-    assert.equal(p.shieldVitality, OVERSHIELD_MAX_VITALITY);
+    assert.ok(p.shieldVitality >= 1.0 && p.shieldVitality < OVERSHIELD_MAX_VITALITY);
     assert.equal(p.overshieldChargeTicks, OVERSHIELD_CHARGE_TICKS);
-    for (let i = 0; i < OVERSHIELD_CHARGE_TICKS + 10; i++) {
+    for (let i = 0; i < OVERSHIELD_CHARGE_TICKS; i++) {
+      world.tick();
+    }
+    assert.ok(Math.abs(p.shieldVitality - OVERSHIELD_MAX_VITALITY) < 1e-4);
+    for (let i = 0; i < 10; i++) {
       world.tick();
     }
     assert.ok(p.shieldVitality < OVERSHIELD_MAX_VITALITY);
     assert.ok(p.shieldVitality >= 1.0);
 
-    // Active Camo sets 1800 ticks, breaks opacity on fire/damage
+    // Active Camo sets 1350 ticks, breaks opacity on fire/damage via jpt!+0x1e0
     p.position = { x: 10, y: 0, z: 0 };
     world.tick();
     assert.equal(p.camoTimer, ACTIVE_CAMO_DURATION_TICKS);
@@ -170,7 +174,8 @@ describe("Phase 10A: Equipment parsing, pickups, powerups, speed multipliers & g
 
     p.controlFlags = CONTROL_FLAG_PRIMARY_TRIGGER;
     world.tick();
-    assert.equal(p.camoVisibility, 1.0);
+    assert.ok(p.camoLevel < 1.0);
+    assert.ok(p.camoVisibility > 0.05);
     p.controlFlags = 0;
 
     // Grenade pickup respects max_count = 4

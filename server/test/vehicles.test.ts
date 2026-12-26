@@ -307,8 +307,9 @@ describe("Vehicle runtime simulation", () => {
     driver.seatIndex = 0;
     victim.position = { x: 0.5, y: 0, z: 0 };
 
-    // Slow speed does not splatter
+    // Slow speed with low relative velocity does not splatter (FUN_004f24b0: ||v_veh|| <= 2/30 && ||v_rel||^2 <= (1/30)^2)
     veh.throttle = 0.05;
+    victim.vx = 0.04;
     world.stepVehicles();
     assert.equal(victim.dead, false);
     assert.equal(victim.lastVehicleContactId, 0);
@@ -316,6 +317,7 @@ describe("Vehicle runtime simulation", () => {
 
     // High speed splatters and credits driver
     veh.throttle = 0.25;
+    victim.vx = 0;
     world.stepVehicles();
     assert.equal(victim.dead, true);
     assert.equal(driver.kills, 1);

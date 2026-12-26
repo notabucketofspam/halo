@@ -25,6 +25,7 @@ import {
   NETGAME_FLAG_TELEPORT_TO,
   SURFACE_FLAG_CLIMBABLE,
   type BipedPhysicsConfig,
+  type DamageEffectDef,
   type DynamicCapsuleObstacle,
   type EquipmentKind,
   type FloorSample,
@@ -109,8 +110,12 @@ export const VEHICLE_TYPE_BANSHEE = 5;
 export const VEHICLE_INTERACT_RADIUS = Math.fround(1.5);
 export const VEHICLE_FLIP_MAX_TICKS = 30;
 export const VEHICLE_FLIP_UPRIGHT_Z = Math.fround(0.9);
-export const VEHICLE_SPLATTER_SPEED = Math.fround(0.12);
+export const VEHICLE_SPLATTER_NO_DMG_VEH_SPEED = Math.fround(2.0 / 30.0); // 0.06666667f (FUN_004f24b0)
+export const VEHICLE_SPLATTER_NO_DMG_REL_SPEED_SQ = Math.fround((1.0 / 30.0) * (1.0 / 30.0)); // 0.0011111111f (FUN_004f24b0)
+export const VEHICLE_SPLATTER_COOLDOWN_TICKS = 90; // 3.0s same-vehicle anti-splatter cooldown
 export const VEHICLE_CONTACT_TIMER_TICKS = 60;
+export const DAMAGE_IMPULSE_LIFT_Z = Math.fround(0.45); // 0x3ee66666 (FUN_004dc790)
+export const DAMAGE_IMPULSE_MIN_ACCEL = Math.fround(0.0001);
 export const VEHICLE_COLLISION_DAMAGE = Math.fround(1000.0);
 export const VEHICLE_FALL_TERM_VEL = Math.fround(0.3430028);
 export const VEHICLE_DISTANCE_DAMAGE = Math.fround(105.0);
@@ -126,10 +131,12 @@ export const VEHICLE_INCREMENTAL_RATE = 4; // 7.5 Hz / 0.133 s
 // Phase 10A: Pickups, powerups, speed multipliers & gametype rules
 export const EQUIPMENT_PICKUP_RADIUS = Math.fround(0.6);
 export const OVERSHIELD_MAX_VITALITY = Math.fround(3.0); // 225.0 raw shields
-export const OVERSHIELD_CHARGE_TICKS = 30; // brief immunity/charge-up window
-export const OVERSHIELD_DECAY_PER_TICK = Math.fround(2.0 / 1800.0); // slow decay from 3.0 -> 1.0 over ~60s
+export const OVERSHIELD_CHARGE_TICKS = 60; // 2.0s charge-up immunity window (FUN_004d9fb0)
+export const OVERSHIELD_CHARGE_PER_TICK = Math.fround(1.0 / 30.0); // +1/30 per tick from 1.0 -> 3.0
+export const OVERSHIELD_DECAY_PER_TICK = Math.fround(1.0 / 1350.0); // 0.00074074074f (2700 ticks = 90s from 3.0 -> 1.0)
 export const ACTIVE_CAMO_DURATION_TICKS = 1350; // 45s at 30 Hz (bloodgulch.map eqip+0x30c)
-export const ACTIVE_CAMO_BROKEN_TICKS = 30; // ~1s break on fire/damage
+export const ACTIVE_CAMO_RECOVERY_PER_TICK = Math.fround(1.0 / 120.0); // 0.008333334f (120 ticks = 4.0s)
+export const ACTIVE_CAMO_BROKEN_TICKS = 30; // legacy reference constant
 export const ODDBALL_SCORE_INTERVAL_TICKS = 150; // 5.0s at 30 Hz (`FUN_0046f010`)
 export const CTF_FLAG_PICKUP_RADIUS = Math.fround(0.8);
 export const CTF_FLAG_AUTO_RESET_TICKS = 900; // 30s at 30 Hz
@@ -513,11 +520,14 @@ export interface PlayerWorldState {
   seatIndex: number; // obj+0x2f0 (-1 when unseated)
   lastVehicleContactId: number | null; // obj+0x4d4
   lastVehicleContactTimer: number; // obj+0x4d3 (60 ticks)
+  splatterCooldownVehicleId: number | null; // biped+0x32c (FUN_004f24b0)
+  splatterCooldownTicks: number; // 90-tick same-vehicle anti-splatter cooldown
   speedMultiplier: number; // player+0x6c (1.0f default; scaled by Slayer/Oddball/catchup)
-  camoTimer: number; // active camo remaining ticks (1800 = 60s)
-  camoVisibility: number; // 1.0 = visible, < 1.0 = cloaked
-  camoBrokenTimer: number; // ticks remaining before re-cloaking after fire/damage
-  overshieldChargeTicks: number; // brief charge-up immunity ticks
+  camoTimer: number; // active camo remaining ticks (1350 = 45s)
+  camoLevel: number; // obj+0x37c (0.0 = visible, 1.0 = fully cloaked)
+  camoVisibility: number; // 1.0 = visible, 0.05 = cloaked
+  camoBrokenTimer: number; // legacy break timer
+  overshieldChargeTicks: number; // 60-tick charge-up immunity ticks
   holdingSkull: boolean; // Oddball carrier flag
   oddballHoldTicks: number; // Oddball `DAT_0064c0bc` hold ticks
   score: number; // per-player gametype score
@@ -893,8 +903,11 @@ export class WorldState {
       seatIndex: -1,
       lastVehicleContactId: null,
       lastVehicleContactTimer: 0,
+      splatterCooldownVehicleId: null,
+      splatterCooldownTicks: 0,
       speedMultiplier: 1.0,
       camoTimer: 0,
+      camoLevel: 0.0,
       camoVisibility: 1.0,
       camoBrokenTimer: 0,
       overshieldChargeTicks: 0,
@@ -1556,8 +1569,10 @@ export class WorldState {
     // Combat input update (firing, reload, weapon swap, melee, grenade throw)
     this.stepPlayerCombat(p);
     if ((p.controlFlags & CONTROL_FLAG_PRIMARY_TRIGGER) !== 0 && p.camoTimer > 0) {
-      p.camoBrokenTimer = ACTIVE_CAMO_BROKEN_TICKS;
-      p.camoVisibility = 1.0;
+      const active = p.weapons[p.weaponIndex];
+      const dmg = active?.def.projectile?.damageEffect?.activeCamoDamage ?? 0.25;
+      p.camoLevel = Math.fround(Math.max(0.0, p.camoLevel - (dmg > 0 ? dmg : 1.0)));
+      p.camoVisibility = Math.fround(Math.max(0.05, 1.0 - p.camoLevel));
     }
     this.stepGametypeRulesForPlayer(p);
     p.prevControlFlags = p.controlFlags;
@@ -2132,17 +2147,20 @@ export class WorldState {
   private applySplashDamage(
     center: Vec3,
     proj: ActiveProjectile,
+    visitedIds?: Set<number>,
   ): void {
     const dmgDef = proj.def.damageEffect;
     if (!dmgDef || dmgDef.radiusMax <= 0) return;
 
+    const seen = visitedIds ?? new Set<number>([proj.id]);
     const rMin = Math.max(0, dmgDef.radiusMin);
     const rMax = Math.max(rMin, dmgDef.radiusMax);
     const maxDmg = Math.max(dmgDef.upperMin, dmgDef.upperMax, dmgDef.lowerBound);
     const minDmg = dmgDef.lowerBound;
+    const isGrenade = (proj.def.flags & 0x02) !== 0;
 
     for (const victim of this.players.values()) {
-      if (victim.dead) continue;
+      if (victim.dead || victim.vehicleId !== null) continue;
       const vx = victim.position.x - center.x;
       const vy = victim.position.y - center.y;
       const vz = (victim.position.z + this.getPillHeight(victim) * 0.5) - center.z;
@@ -2154,11 +2172,200 @@ export class WorldState {
         const frac = (dist - rMin) / (rMax - rMin);
         dmg = maxDmg + (minDmg - maxDmg) * frac;
       }
-      const isGrenade = (proj.def.flags & 0x02) !== 0;
+      const damageDir: Vec3 = dist > 1e-6
+        ? { x: vx / dist, y: vy / dist, z: vz / dist }
+        : { x: 0, y: 0, z: 1 };
       this.applyDamage(victim, dmg, {
         bypassesShields: dmgDef.bypassesShields,
         cause: isGrenade ? "grenade" : "rocket",
         attackerIndex: proj.ownerIndex,
+        damageEffect: dmgDef,
+        damageDir,
+      });
+    }
+
+    // Vehicle splash damage, impulse, and occupant passthrough
+    for (const veh of this.vehicles.values()) {
+      const vx = veh.position.x - center.x;
+      const vy = veh.position.y - center.y;
+      const vz = (veh.position.z + 0.5) - center.z;
+      const dist = Math.hypot(vx, vy, vz);
+      if (dist > rMax) continue;
+
+      let dmg = maxDmg;
+      if (dist > rMin && rMax > rMin) {
+        const frac = (dist - rMin) / (rMax - rMin);
+        dmg = maxDmg + (minDmg - maxDmg) * frac;
+      }
+      const damageDir: Vec3 = dist > 1e-6
+        ? { x: vx / dist, y: vy / dist, z: vz / dist }
+        : { x: 0, y: 0, z: 1 };
+      this.applyVehicleDamage(veh, dmg, dmgDef, {
+        cause: isGrenade ? "grenade" : "rocket",
+        attackerIndex: proj.ownerIndex,
+        damageDir,
+      });
+    }
+
+    // Grenade chain-detonation: explode any un-detonated grenade within splash radius
+    const chainQueue: ActiveProjectile[] = [];
+    for (let k = this.activeProjectiles.length - 1; k >= 0; k--) {
+      const other = this.activeProjectiles[k];
+      if (seen.has(other.id)) continue;
+      if ((other.def.flags & 0x02) === 0) continue; // only grenades
+      const dx = other.position.x - center.x;
+      const dy = other.position.y - center.y;
+      const dz = other.position.z - center.z;
+      if (Math.hypot(dx, dy, dz) <= rMax) {
+        seen.add(other.id);
+        this.activeProjectiles.splice(k, 1);
+        chainQueue.push(other);
+      }
+    }
+    for (const other of chainQueue) {
+      const otherIsPlasma = (other.def.flags & 0x06) === 0x06;
+      this.pendingEvents.push({
+        type: "projectile_detonated",
+        projectileId: other.id,
+        position: { x: other.position.x, y: other.position.y, z: other.position.z },
+        grenadeType: otherIsPlasma ? "plasma" : "frag",
+      });
+      this.applySplashDamage(other.position, other, seen);
+    }
+  }
+
+  /**
+   * Computes `FUN_004dc790` damage knockback impulse:
+   * `dir = normalize(damageDir.x, damageDir.y, damageDir.z + 0.45f)`
+   * `mag = defaultAccelScale * instAccel * TICK_DT`
+   */
+  private computeDamageImpulse(
+    damageDir: Vec3,
+    defaultAccelScale: number,
+    instAccel: number,
+  ): Vec3 | null {
+    if (instAccel <= DAMAGE_IMPULSE_MIN_ACCEL || defaultAccelScale <= DAMAGE_IMPULSE_MIN_ACCEL) {
+      return null;
+    }
+    const dx = damageDir.x;
+    const dy = damageDir.y;
+    const dz = Math.fround(damageDir.z + DAMAGE_IMPULSE_LIFT_Z);
+    const len = Math.hypot(dx, dy, dz);
+    if (len <= 1e-6) {
+      return null;
+    }
+    const mag = Math.fround(defaultAccelScale * instAccel * TICK_DT);
+    return {
+      x: Math.fround((dx / len) * mag),
+      y: Math.fround((dy / len) * mag),
+      z: Math.fround((dz / len) * mag),
+    };
+  }
+
+  applyDamageImpulseToBiped(
+    p: PlayerWorldState,
+    damageDir: Vec3,
+    instAccel: number,
+  ): Vec3 | null {
+    const base = this.computeDamageImpulse(
+      damageDir,
+      this.physics.defaultAccelerationScale,
+      instAccel,
+    );
+    if (!base) return null;
+    // Alive bipeds halve impulse (FUN_0050bfc0)
+    const scale = p.dead ? 1.0 : 0.5;
+    const imp: Vec3 = {
+      x: Math.fround(base.x * scale),
+      y: Math.fround(base.y * scale),
+      z: Math.fround(base.z * scale),
+    };
+    p.vx = Math.fround(p.vx + imp.x);
+    p.vy = Math.fround(p.vy + imp.y);
+    p.vz = Math.fround(p.vz + imp.z);
+    p.airborne = true;
+    return imp;
+  }
+
+  applyDamageImpulseToVehicle(
+    v: VehicleWorldState,
+    damageDir: Vec3,
+    instAccel: number,
+    flagsHi = 0,
+  ): Vec3 | null {
+    const defaultScale = v.def.defaultAccelerationScale ?? 1.0;
+    const base = this.computeDamageImpulse(damageDir, defaultScale, instAccel);
+    if (!base) return null;
+    // Vehicles double impulse when jpt!+0x1c8 & 0x20 is set (FUN_00523c10)
+    const scale = (flagsHi & 0x20) !== 0 ? 2.0 : 1.0;
+    const imp: Vec3 = {
+      x: Math.fround(base.x * scale),
+      y: Math.fround(base.y * scale),
+      z: Math.fround(base.z * scale),
+    };
+    v.velocity.x = Math.fround(v.velocity.x + imp.x);
+    v.velocity.y = Math.fround(v.velocity.y + imp.y);
+    v.velocity.z = Math.fround(v.velocity.z + imp.z);
+
+    // Angular spin: normalize(up x impulse) * (||up x impulse|| * pi)
+    const cx = v.up.y * imp.z - v.up.z * imp.y;
+    const cy = v.up.z * imp.x - v.up.x * imp.z;
+    const cz = v.up.x * imp.y - v.up.y * imp.x;
+    const cLen = Math.hypot(cx, cy, cz);
+    if (cLen > 1e-6) {
+      const spin = Math.fround(cLen * Math.PI);
+      v.angularVelocity.x = Math.fround(v.angularVelocity.x + (cx / cLen) * spin);
+      v.angularVelocity.y = Math.fround(v.angularVelocity.y + (cy / cLen) * spin);
+      v.angularVelocity.z = Math.fround(v.angularVelocity.z + (cz / cLen) * spin);
+    }
+    return imp;
+  }
+
+  /**
+   * Applies damage to a vehicle: applies `FUN_00523c10` knockback impulse and forwards
+   * `(1.0 - jpt.vehiclePassthrough) * veh.occupantDamagePassthroughScale` divided equally
+   * among occupied seats (`FUN_004db080`).
+   */
+  applyVehicleDamage(
+    veh: VehicleWorldState,
+    rawDamage: number,
+    dmgDef?: DamageEffectDef,
+    options?: {
+      cause?: DamageCause;
+      attackerIndex?: number;
+      damageDir?: Vec3;
+    },
+  ): void {
+    if (dmgDef && options?.damageDir && dmgDef.instantaneousAcceleration > DAMAGE_IMPULSE_MIN_ACCEL) {
+      this.applyDamageImpulseToVehicle(
+        veh,
+        options.damageDir,
+        dmgDef.instantaneousAcceleration,
+        dmgDef.flagsHi,
+      );
+    }
+    if (rawDamage <= 0) return;
+
+    const occupied: PlayerWorldState[] = [];
+    for (const occId of veh.occupants) {
+      if (occId === null) continue;
+      const occ = this.players.get(occId);
+      if (occ && !occ.dead) occupied.push(occ);
+    }
+    if (occupied.length === 0) return;
+
+    const jptPassthrough = dmgDef?.vehiclePassthrough ?? 0.0;
+    const vehScale = veh.def.occupantDamagePassthroughScale ?? 0.0;
+    const forwarded = rawDamage * (1.0 - jptPassthrough) * vehScale;
+    if (forwarded <= 0) return;
+
+    const perSeat = forwarded / occupied.length;
+    for (const occ of occupied) {
+      this.applyDamage(occ, perSeat, {
+        bypassesShields: dmgDef?.bypassesShields,
+        cause: options?.cause ?? "generic",
+        attackerIndex: options?.attackerIndex,
+        damageEffect: dmgDef,
       });
     }
   }
@@ -2243,6 +2450,63 @@ export class WorldState {
       }
 
       const prevPos: Vec3 = { x: proj.position.x, y: proj.position.y, z: proj.position.z };
+
+      // Plasma Pistol / homing projectile steering (FUN_004aa9f0)
+      if (!isGrenade && proj.def.homingTurningRate > 0) {
+        const curSpeed = Math.hypot(proj.velocity.x, proj.velocity.y, proj.velocity.z);
+        if (curSpeed > 1e-6) {
+          const owner = this.players.get(proj.ownerIndex);
+          let bestTarget: PlayerWorldState | null = null;
+          let bestDistSq = Infinity;
+          for (const cand of this.players.values()) {
+            if (cand.dead || cand.playerIndex === proj.ownerIndex) continue;
+            if (this.teamPlay && owner && cand.team === owner.team) continue;
+            const tx = cand.position.x - prevPos.x;
+            const ty = cand.position.y - prevPos.y;
+            const tz = (cand.position.z + this.getPillHeight(cand) * 0.5) - prevPos.z;
+            const dotFront = tx * proj.velocity.x + ty * proj.velocity.y + tz * proj.velocity.z;
+            if (dotFront <= 0) continue; // front hemisphere only
+            const dSq = tx * tx + ty * ty + tz * tz;
+            if (dSq < bestDistSq) {
+              bestDistSq = dSq;
+              bestTarget = cand;
+            }
+          }
+          if (bestTarget) {
+            const dist = Math.sqrt(bestDistSq);
+            const lead = Math.max(0, Math.min(1, (dist - 2.0) * 0.125));
+            const flightTicks = lead * (dist / curSpeed);
+            const tx = bestTarget.position.x + bestTarget.vx * flightTicks - prevPos.x;
+            const ty = bestTarget.position.y + bestTarget.vy * flightTicks - prevPos.y;
+            const tz = (bestTarget.position.z + this.getPillHeight(bestTarget) * 0.5) + bestTarget.vz * flightTicks - prevPos.z;
+            const tLen = Math.hypot(tx, ty, tz);
+            if (tLen > 1e-6) {
+              const cx = proj.velocity.x / curSpeed;
+              const cy = proj.velocity.y / curSpeed;
+              const cz = proj.velocity.z / curSpeed;
+              const dx = tx / tLen;
+              const dy = ty / tLen;
+              const dz = tz / tLen;
+              const cosAngle = Math.max(-1, Math.min(1, cx * dx + cy * dy + cz * dz));
+              const angle = Math.acos(cosAngle);
+              const maxTurn = Math.fround(proj.def.homingTurningRate * TICK_DT);
+              if (angle > 1e-5) {
+                const t = Math.min(1, maxTurn / angle);
+                const nx = cx + (dx - cx) * t;
+                const ny = cy + (dy - cy) * t;
+                const nz = cz + (dz - cz) * t;
+                const nLen = Math.hypot(nx, ny, nz);
+                if (nLen > 1e-6) {
+                  proj.velocity.x = Math.fround((nx / nLen) * curSpeed);
+                  proj.velocity.y = Math.fround((ny / nLen) * curSpeed);
+                  proj.velocity.z = Math.fround((nz / nLen) * curSpeed);
+                }
+              }
+            }
+          }
+        }
+      }
+
       proj.velocity.z = Math.fround(
         proj.velocity.z - GRAVITY_PER_TICK_SQ * proj.def.airGravityScale,
       );
@@ -2339,7 +2603,7 @@ export class WorldState {
           proj.ageTicks += 1;
           continue;
         }
-        // Non-grenade vehicle hit: detonate splash if explosive (e.g. rocket)
+        // Non-grenade vehicle hit: detonate splash if explosive (e.g. rocket) or apply direct damage
         const dmgDef = proj.def.damageEffect;
         if (dmgDef && dmgDef.radiusMax > 0) {
           this.applySplashDamage(point, proj);
@@ -2348,6 +2612,13 @@ export class WorldState {
             projectileId: proj.id,
             position: { x: point.x, y: point.y, z: point.z },
             grenadeType: "rocket",
+          });
+        } else if (dmgDef) {
+          const speed = Math.hypot(proj.velocity.x, proj.velocity.y, proj.velocity.z) || 1;
+          this.applyVehicleDamage(vehicle, dmgDef.lowerBound, dmgDef, {
+            cause: "bullet",
+            attackerIndex: proj.ownerIndex,
+            damageDir: { x: proj.velocity.x / speed, y: proj.velocity.y / speed, z: proj.velocity.z / speed },
           });
         }
         this.activeProjectiles.splice(i, 1);
@@ -2439,6 +2710,12 @@ export class WorldState {
           isHead &&
           proj.def.allowHeadshot === true &&
           (proj.def.instantKillHeadshot === true || isUnshielded);
+        const pSpeed = Math.hypot(proj.velocity.x, proj.velocity.y, proj.velocity.z) || 1;
+        const damageDir: Vec3 = {
+          x: proj.velocity.x / pSpeed,
+          y: proj.velocity.y / pSpeed,
+          z: proj.velocity.z / pSpeed,
+        };
 
         if (isLethalHeadshot) {
           this.applyDamage(victim, Math.max(baseDmg, 9999), {
@@ -2446,12 +2723,16 @@ export class WorldState {
             cause: "headshot",
             attackerIndex: proj.ownerIndex,
             instantKill: true,
+            damageEffect: dmgDef,
+            damageDir,
           });
         } else {
           this.applyDamage(victim, baseDmg, {
             bypassesShields: dmgDef?.bypassesShields,
             cause: "bullet",
             attackerIndex: proj.ownerIndex,
+            damageEffect: dmgDef,
+            damageDir,
           });
         }
 
@@ -2500,6 +2781,8 @@ export class WorldState {
       attackerIndex?: number;
       instantKill?: boolean;
       damageDefinition?: number;
+      damageEffect?: DamageEffectDef;
+      damageDir?: Vec3;
       upperMin?: number;
       upperMax?: number;
       rng?: () => number;
@@ -2514,17 +2797,28 @@ export class WorldState {
     }
     const cause: DamageCause = options?.cause ?? "generic";
     const cfg = this.physics;
-    let overflow = effectiveDamage;
+    const dmgDef = options?.damageEffect;
+    // Active Camo damage break (jpt!+0x1e0)
     if (p.camoTimer > 0 && effectiveDamage > 0) {
-      p.camoBrokenTimer = ACTIVE_CAMO_BROKEN_TICKS;
-      p.camoVisibility = 1.0;
+      const camoDmg = dmgDef !== undefined ? dmgDef.activeCamoDamage : 1.0;
+      if (camoDmg > 0) {
+        p.camoLevel = Math.fround(Math.max(0.0, p.camoLevel - camoDmg));
+        p.camoVisibility = Math.fround(Math.max(0.05, 1.0 - p.camoLevel));
+      }
+    }
+    // Damage knockback impulse (FUN_004dc790 / FUN_0050bfc0)
+    if (dmgDef && options?.damageDir && dmgDef.instantaneousAcceleration > DAMAGE_IMPULSE_MIN_ACCEL) {
+      this.applyDamageImpulseToBiped(p, options.damageDir, dmgDef.instantaneousAcceleration);
+    }
+    let overflow = effectiveDamage;
+    if (p.overshieldChargeTicks > 0) {
+      // Full body/shield immunity while Overshield is charging (FUN_004dc2c0 / obj+0x106 & 0x10)
+      return;
     }
     if (options?.instantKill) {
       p.shieldVitality = 0;
       p.bodyVitality = p.cannotDie ? 0 : -1;
       p.damageFlags |= 0x08;
-      overflow = 0;
-    } else if (p.overshieldChargeTicks > 0) {
       overflow = 0;
     } else if (p.shieldVitality > 0 && !options?.bypassesShields) {
       const shieldNormDmg = effectiveDamage / cfg.maxShieldVitality;
@@ -3148,11 +3442,15 @@ export class WorldState {
         }
       }
 
-      // Vehicle-vs-biped splatters & 60-tick contact attribution
+      // Vehicle-vs-biped splatters (`FUN_004f24b0`) & 60-tick contact attribution
       const vehSpeed = Math.hypot(v.velocity.x, v.velocity.y, v.velocity.z);
       const hitRadius = def.type === VEHICLE_TYPE_TANK ? 1.8 : 1.1;
       for (const victim of this.players.values()) {
         if (victim.dead || victim.vehicleId !== null) continue;
+        if (victim.splatterCooldownTicks > 0) {
+          victim.splatterCooldownTicks -= 1;
+          if (victim.splatterCooldownTicks === 0) victim.splatterCooldownVehicleId = null;
+        }
         const dx = victim.position.x - v.position.x;
         const dy = victim.position.y - v.position.y;
         const dz = victim.position.z - v.position.z;
@@ -3161,18 +3459,46 @@ export class WorldState {
         victim.lastVehicleContactId = driverId ?? v.id;
         victim.lastVehicleContactTimer = VEHICLE_CONTACT_TIMER_TICKS;
 
-        const relSpeed = Math.hypot(
-          v.velocity.x - victim.vx,
-          v.velocity.y - victim.vy,
-          v.velocity.z - victim.vz,
-        );
-        if (vehSpeed >= VEHICLE_SPLATTER_SPEED && relSpeed >= VEHICLE_SPLATTER_SPEED) {
-          this.applyDamage(victim, VEHICLE_COLLISION_DAMAGE, {
-            cause: "splatter",
-            attackerIndex: driverId ?? undefined,
-            instantKill: true,
-          });
+        const rvx = victim.vx - v.velocity.x;
+        const rvy = victim.vy - v.velocity.y;
+        const rvz = victim.vz - v.velocity.z;
+        const relSpeedSq = rvx * rvx + rvy * rvy + rvz * rvz;
+
+        // Pre-damage push impulse: (normalize(normalize(biped - veh) + (0, 0, 0.8f)) * max(||v_veh||, 0.1f) + v_veh) * 0.5f
+        const diffLen = Math.hypot(dx, dy, dz);
+        const ndx = diffLen > 1e-6 ? dx / diffLen : 1;
+        const ndy = diffLen > 1e-6 ? dy / diffLen : 0;
+        const ndz = diffLen > 1e-6 ? dz / diffLen : 0;
+        const px = ndx;
+        const py = ndy;
+        const pz = Math.fround(ndz + 0.8);
+        const pLen = Math.hypot(px, py, pz) || 1;
+        const spd = Math.max(vehSpeed, 0.1);
+        victim.vx = Math.fround(victim.vx + ((px / pLen) * spd + v.velocity.x) * 0.5);
+        victim.vy = Math.fround(victim.vy + ((py / pLen) * spd + v.velocity.y) * 0.5);
+        victim.vz = Math.fround(victim.vz + ((pz / pLen) * spd + v.velocity.z) * 0.5);
+        victim.airborne = true;
+
+        // 90-tick (3.0s) same-vehicle anti-splatter cooldown
+        if (victim.splatterCooldownVehicleId === v.id && victim.splatterCooldownTicks > 0) {
+          continue;
         }
+
+        // Skip splatter damage when BOTH ||v_veh|| <= 2/30 AND ||v_biped - v_veh||^2 <= (1/30)^2
+        if (
+          vehSpeed <= VEHICLE_SPLATTER_NO_DMG_VEH_SPEED &&
+          relSpeedSq <= VEHICLE_SPLATTER_NO_DMG_REL_SPEED_SQ
+        ) {
+          continue;
+        }
+
+        victim.splatterCooldownVehicleId = v.id;
+        victim.splatterCooldownTicks = VEHICLE_SPLATTER_COOLDOWN_TICKS;
+        this.applyDamage(victim, VEHICLE_COLLISION_DAMAGE, {
+          cause: "splatter",
+          attackerIndex: driverId ?? undefined,
+          instantKill: true,
+        });
       }
     }
   }
@@ -3191,11 +3517,22 @@ export class WorldState {
   }
 
   private updatePlayerPowerupsAndPickups(p: PlayerWorldState): void {
-    // Overshield charge-up & decay toward 1.0
+    // Overshield charge-up (60 ticks at +1/30 per tick, immune) & MP decay (-1/1350 per tick = 2700 ticks)
     if (p.overshieldChargeTicks > 0) {
       p.overshieldChargeTicks -= 1;
+      p.shieldVitality = Math.fround(
+        Math.min(OVERSHIELD_MAX_VITALITY, p.shieldVitality + OVERSHIELD_CHARGE_PER_TICK),
+      );
+      p.damageFlags |= 0x1000;
+      if (p.overshieldChargeTicks === 0 || p.shieldVitality >= OVERSHIELD_MAX_VITALITY) {
+        p.damageFlags &= ~0x10;
+      }
+      p.vitalityDirty = true;
     } else if (p.shieldVitality > 1.0) {
       p.shieldVitality = Math.fround(Math.max(1.0, p.shieldVitality - OVERSHIELD_DECAY_PER_TICK));
+      if (p.shieldVitality <= 1.0) {
+        p.damageFlags &= ~0x1000;
+      }
       p.vitalityDirty = true;
       this.pendingEvents.push({
         type: "vitality",
@@ -3207,17 +3544,14 @@ export class WorldState {
       });
     }
 
-    // Active Camo timer & break/re-cloak visibility
+    // Active Camo timer & 1/120 recovery/decay (FUN_00457a70, FUN_00514540, FUN_00519430)
     if (p.camoTimer > 0) {
       p.camoTimer -= 1;
-      if (p.camoBrokenTimer > 0) {
-        p.camoBrokenTimer -= 1;
-        p.camoVisibility = 1.0;
-      } else if (p.camoTimer > 0) {
-        p.camoVisibility = 0.05;
-      } else {
-        p.camoVisibility = 1.0;
-      }
+      p.camoLevel = Math.fround(Math.min(1.0, p.camoLevel + ACTIVE_CAMO_RECOVERY_PER_TICK));
+      p.camoVisibility = Math.fround(Math.max(0.05, 1.0 - p.camoLevel));
+    } else if (p.camoLevel > 0.0) {
+      p.camoLevel = Math.fround(Math.max(0.0, p.camoLevel - ACTIVE_CAMO_RECOVERY_PER_TICK));
+      p.camoVisibility = Math.fround(Math.max(0.05, 1.0 - p.camoLevel));
     } else {
       p.camoVisibility = 1.0;
     }
@@ -3245,15 +3579,16 @@ export class WorldState {
           }
           break;
         case "overshield":
-          p.shieldVitality = OVERSHIELD_MAX_VITALITY;
+          p.shieldVitality = Math.max(1.0, p.shieldVitality);
           p.overshieldChargeTicks = OVERSHIELD_CHARGE_TICKS;
-          p.damageFlags &= ~0x08;
+          p.damageFlags = (p.damageFlags & ~0x08) | 0x10 | 0x1000;
           p.vitalityDirty = true;
           vitalityModified = true;
           picked = true;
           break;
         case "active_camo":
           p.camoTimer = ACTIVE_CAMO_DURATION_TICKS;
+          p.camoLevel = 1.0;
           p.camoBrokenTimer = 0;
           p.camoVisibility = 0.05;
           picked = true;

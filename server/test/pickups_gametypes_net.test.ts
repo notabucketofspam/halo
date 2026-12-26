@@ -227,7 +227,8 @@ describe("WorldState Pickup, Powerup, Speed Multiplier & Gametype Events", () =>
 
     const vitPickup = events.find((e) => e.type === "vitality");
     assert.ok(vitPickup && vitPickup.type === "vitality");
-    assertClose(vitPickup.shieldVitality, OVERSHIELD_MAX_VITALITY);
+    assert.ok((vitPickup.damageFlags & 0x10) !== 0, "Expected overshield charging flag on pickup");
+    assertClose(vitPickup.shieldVitality, 1.0);
 
     // Move away so it doesn't immediately re-pickup on respawn, then wait for respawn & decay
     p.position = { x: 50, y: 50, z: 0 };
