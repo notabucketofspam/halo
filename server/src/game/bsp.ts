@@ -66,6 +66,7 @@ export interface BipedPhysicsConfig {
   // bipd+0x70 `coll` tag vitality & shield recharge
   maxBodyVitality: number; // coll+0x08
   maxShieldVitality: number; // coll+0x0cc
+  shieldRechargeDamageThreshold: number; // coll+0x108 (min damage to reset recharge delay)
   shieldRechargeDelayTicks: number; // Math.round(coll+0x10c * 30)
   shieldRechargeTimeTicks: number; // Math.round(coll+0x110 * 30)
 
@@ -116,6 +117,7 @@ export const DEFAULT_BIPED_PHYSICS_CONFIG: BipedPhysicsConfig = {
   distanceDamageUpperMax: Math.fround(105.0), // globals\distance jpt!+0x1d8
   maxBodyVitality: Math.fround(75.0), // coll+0x08
   maxShieldVitality: Math.fround(75.0), // coll+0x0cc
+  shieldRechargeDamageThreshold: 0.0,
   shieldRechargeDelayTicks: 180, // Math.round(6.0 * 30)
   shieldRechargeTimeTicks: 120, // Math.round(4.0 * 30)
   slopeDownScale: Math.fround(1.25),
@@ -163,7 +165,9 @@ export interface DamageEffectDef {
   name: string;
   radiusMin: number; // +0x00
   radiusMax: number; // +0x04
-  flags: number; // +0x1c4
+  flags: number; // +0x1c4 (low 16 bits = category: 2 = melee)
+  category: number; // low 16 bits of +0x1c4
+  isMelee: boolean; // category === 2 (triggers FUN_0051dc10 back-smack)
   flagsHi: number; // +0x1c8 (bit 0x200 = bypasses_shields)
   bypassesShields: boolean;
   lowerBound: number; // +0x1d0
@@ -254,6 +258,7 @@ function makeDefaultDamageEffect(
   upperMax: number,
   bypassesShields = false,
 ): DamageEffectDef {
+  const category = flags & 0xffff;
   return {
     datum,
     tagIndex,
@@ -261,6 +266,8 @@ function makeDefaultDamageEffect(
     radiusMin: Math.fround(radiusMin),
     radiusMax: Math.fround(radiusMax),
     flags,
+    category,
+    isMelee: category === 2,
     flagsHi: bypassesShields ? 0x200 : 0,
     bypassesShields,
     lowerBound: Math.fround(lowerBound),
@@ -671,7 +678,10 @@ export interface PhysicsDef {
   groundFriction: number; // +0x20 float32
   groundDepth: number; // +0x24 float32
   groundDampFrac: number; // +0x28 float32
+  groundNormalK1: number; // +0x2c float32
+  groundNormalK0: number; // +0x30 float32
   airFriction: number; // +0x48 float32
+  inertialMatrixAndInverse: number[]; // +0x5c reflexive (2 × 9 float32 = 18 floats per entry)
   poweredMassPoints: PoweredMassPointDef[]; // +0x68 reflexive, stride 0x80
   massPoints: MassPointDef[]; // +0x74 reflexive, stride 0x80
 }
@@ -2291,7 +2301,7 @@ export function parseMapEquipment(buf: Buffer): MapEquipmentData {
             }
           }
           permutations.push({
-            weight: Number.isFinite(weight) && weight > 0 ? weight : 1.0,
+            weight: Number.isFinite(weight) && weight > 0 ? weight : 0,
             itemClass,
             itemDatum,
             itemName,
@@ -2467,6 +2477,18 @@ export function parseMapVehicles(buf: Buffer): MapVehicleData {
       }
     }
 
+    const inertialMatrixAndInverse: number[] = [];
+    const imCount = buf.readUInt32LE(metaOff + 0x5c);
+    const imPtr = buf.readUInt32LE(metaOff + 0x60);
+    if (imCount > 0 && imPtr !== 0 && imCount <= 4) {
+      const imOff = tagPtrToOff(imPtr);
+      if (imOff >= 0 && imOff + 18 * 4 <= buf.length) {
+        for (let i = 0; i < 18; i++) {
+          inertialMatrixAndInverse.push(readFinite(imOff + i * 4));
+        }
+      }
+    }
+
     return {
       datum: physDatum,
       tagIndex,
@@ -2476,7 +2498,10 @@ export function parseMapVehicles(buf: Buffer): MapVehicleData {
       groundFriction: readFinite(metaOff + 0x20),
       groundDepth: readFinite(metaOff + 0x24),
       groundDampFrac: readFinite(metaOff + 0x28),
+      groundNormalK1: readFinite(metaOff + 0x2c),
+      groundNormalK0: readFinite(metaOff + 0x30),
       airFriction: readFinite(metaOff + 0x48),
+      inertialMatrixAndInverse,
       poweredMassPoints,
       massPoints,
     };
@@ -2623,6 +2648,7 @@ export function parseMapCombatConfig(buf: Buffer): MapCombatConfig | null {
     if (metaOff < 0 || metaOff + 0x1dc > buf.length) continue;
 
     const flags = buf.readUInt32LE(metaOff + 0x1c4);
+    const category = flags & 0xffff;
     const flagsHi = buf.readUInt32LE(metaOff + 0x1c8);
     const def: DamageEffectDef = {
       datum,
@@ -2631,6 +2657,8 @@ export function parseMapCombatConfig(buf: Buffer): MapCombatConfig | null {
       radiusMin: readFinite(metaOff + 0x00, 0),
       radiusMax: readFinite(metaOff + 0x04, 0),
       flags,
+      category,
+      isMelee: category === 2,
       flagsHi,
       bypassesShields: (flagsHi & 0x200) !== 0,
       lowerBound: readFinite(metaOff + 0x1d0, 0),
@@ -2712,8 +2740,17 @@ export function parseMapCombatConfig(buf: Buffer): MapCombatConfig | null {
         DEFAULT_COMBAT_CONFIG.damageEffects["weapons\\plasma grenade\\explosion"];
     }
 
-    const isPistol = name === "weapons\\pistol\\bullet";
-    const isSniper = name === "weapons\\sniper rifle\\sniper bullet";
+    // Drive headshot eligibility from jpt!+0x1c4 category/flags when present
+    // (category 2 = melee, so non-melee high-damage precision effects allow headshots),
+    // retaining safe defaults for fallback configs without parsed flags.
+    const jptCategory = damageEffect?.category ?? 0;
+    const isMeleeEffect = damageEffect?.isMelee ?? false;
+    const allowHeadshot =
+      !isMeleeEffect &&
+      (jptCategory === 5 || jptCategory === 6 || name === "weapons\\pistol\\bullet" || name === "weapons\\sniper rifle\\sniper bullet");
+    const instantKillHeadshot =
+      allowHeadshot &&
+      (jptCategory === 6 || (damageEffect !== undefined && damageEffect.upperMin >= 100) || name === "weapons\\sniper rifle\\sniper bullet");
 
     const def: ProjectileDef = {
       datum,
@@ -2732,8 +2769,8 @@ export function parseMapCombatConfig(buf: Buffer): MapCombatConfig | null {
       detonationEffectDatum,
       damageEffect,
       attachedDamageEffect,
-      allowHeadshot: isPistol || isSniper,
-      instantKillHeadshot: isSniper,
+      allowHeadshot,
+      instantKillHeadshot,
     };
     projectiles[name] = def;
     projectilesByDatum.set(datum, def);
@@ -2985,12 +3022,14 @@ export function parseMapPhysicsConfig(buf: Buffer): BipedPhysicsConfig | null {
 
   let maxBodyVitality = d.maxBodyVitality;
   let maxShieldVitality = d.maxShieldVitality;
+  let shieldRechargeDamageThreshold = d.shieldRechargeDamageThreshold;
   let shieldRechargeDelayTicks = d.shieldRechargeDelayTicks;
   let shieldRechargeTimeTicks = d.shieldRechargeTimeTicks;
   const collOff = resolveTagMetaOff(bipdMetaOff + 0x70, "coll", 0x114);
   if (collOff >= 0) {
     maxBodyVitality = readFinite(collOff + 0x08, maxBodyVitality);
     maxShieldVitality = readFinite(collOff + 0xcc, maxShieldVitality);
+    shieldRechargeDamageThreshold = readFinite(collOff + 0x108, shieldRechargeDamageThreshold);
     const delaySec = readFinite(collOff + 0x10c, shieldRechargeDelayTicks / 30);
     const timeSec = readFinite(collOff + 0x110, shieldRechargeTimeTicks / 30);
     shieldRechargeDelayTicks = Math.round(delaySec * 30);
@@ -3018,6 +3057,7 @@ export function parseMapPhysicsConfig(buf: Buffer): BipedPhysicsConfig | null {
     distanceDamageUpperMax,
     maxBodyVitality,
     maxShieldVitality,
+    shieldRechargeDamageThreshold,
     shieldRechargeDelayTicks,
     shieldRechargeTimeTicks,
     slopeDownScale: readFinite(bipdMetaOff + 0x364, d.slopeDownScale),

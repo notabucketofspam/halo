@@ -208,7 +208,7 @@ const MOTD_TEXT = "Welcome to Clean-Room Halo CE TS Server";
 let serverState = 0; // 0 = loading, 1 = active
 let protocolParamsCounter = 0;
 let actionUpdate26Seq = 0;
-let actionTickCount = 1;
+const actionTickCounts = new Map<number, number>();
 let simTickCount = 0;
 const slots: (ClientSlot | null)[] = Array.from({ length: MAX_SLOTS }, () => null);
 const peers = new Map<string, Gt2PeerSession>();
@@ -613,6 +613,7 @@ function flushWorldEvents(): void {
         }),
       );
     } else if (ev.type === "respawned") {
+      const respawned = world.getPlayer(ev.playerIndex);
       broadcastReliable(encodeObjectDelete00(ev.oldObjectIndex));
       broadcastReliable(
         encodeUnitCreate1d({
@@ -624,10 +625,9 @@ function flushWorldEvents(): void {
             z: ev.spawnPoint.z,
           },
           velocity: { x: 0, y: 0, z: 0 },
-          grenades: { frag: 2, plasma: 2 },
+          grenades: respawned?.grenadeCounts ?? { frag: 2, plasma: 2 },
         }),
       );
-      const respawned = world.getPlayer(ev.playerIndex);
       const weaponBind = respawned ? buildWeaponBindFields(respawned) : undefined;
       broadcastReliable(
         encodePlayerUnitBind08({
@@ -734,7 +734,7 @@ function sendPlayerSpawnBundle(
         playerIndex: netPlayerIndex,
         position: p.position,
         velocity: { x: 0, y: 0, z: 0 },
-        grenades: { frag: 2, plasma: 2 },
+        grenades: p.grenadeCounts,
       }),
     );
   }
@@ -1045,10 +1045,10 @@ function handleChannel0GamePayload(peer: Gt2PeerSession, payload: Buffer): void 
     );
     // Send initial reliable 0x26 baseline so FUN_004dd160 / FUN_00476070 advances DAT_00692ea0.
     if (cli.snapshotSteps >= 7) {
-      actionTickCount = 1;
+      actionTickCounts.set(spawned.playerIndex, 1);
       peer.sendReliablePayload(
         encodeRemotePlayerActionUpdate26(0, 0, 0, {
-          updateTickCount: actionTickCount,
+          updateTickCount: 1,
           controlFlags: spawned.controlFlags,
           aimNormal: world.aimNormal(spawned),
           digitalThrottle: spawned.digitalThrottle,
@@ -1056,7 +1056,7 @@ function handleChannel0GamePayload(peer: Gt2PeerSession, payload: Buffer): void 
           grenadeIndex: spawned.grenadeIndex,
         }),
       );
-      actionTickCount = (actionTickCount + 1) & 0x1f;
+      actionTickCounts.set(spawned.playerIndex, 2);
     }
   }
 }
@@ -1146,7 +1146,7 @@ socket.on("message", (msg, rinfo) => {
       )
       .map((s) => ({
         name: s.player?.name ?? `Player${s.index + 1}`,
-        score: 0,
+        score: world.getPlayer(s.index)?.kills ?? 0,
         ping: 0,
         team: s.player?.team ?? 0,
       }));
@@ -1241,9 +1241,10 @@ const simTimer = setInterval(() => {
 
     // Emit 30 Hz unreliable 0x26 to keep DAT_00692ea0 advancing in haloce.exe.
     if (cli.snapshotSteps >= 7) {
+      const slotTick = actionTickCounts.get(slot.index) ?? 1;
       peer.sendUnreliablePayload(
         encodeRemotePlayerActionUpdate26(actionUpdate26Seq, 0, 0, {
-          updateTickCount: actionTickCount,
+          updateTickCount: slotTick,
           controlFlags: self.controlFlags,
           aimNormal: world.aimNormal(self),
           digitalThrottle: self.digitalThrottle,
@@ -1251,6 +1252,7 @@ const simTimer = setInterval(() => {
           grenadeIndex: self.grenadeIndex,
         }),
       );
+      actionTickCounts.set(slot.index, (slotTick + 1) & 0x1f);
     }
 
     for (const other of allPlayers) {
@@ -1276,7 +1278,6 @@ const simTimer = setInterval(() => {
   }
   simTickCount += 1;
   actionUpdate26Seq = (actionUpdate26Seq + 1) & 0x3f;
-  actionTickCount = (actionTickCount + 1) & 0x1f;
 
   const allVehicles = world.getAllVehicles();
   const sendLocalVehicle = simTickCount % LOCAL_PLAYER_VEHICLE_UPDATE_RATE === 0;

@@ -185,15 +185,27 @@ export function writeLocalityPosition(
   w: BitWriter,
   pos: Vec3,
   baseline: Vec3 | null = null,
-): void {
+  options?: { skipIfWithinEpsilon?: boolean },
+): boolean {
   if (baseline === null) {
     writeLocalityAbsoluteAxes(w, pos);
-    return;
+    return true;
   }
 
   const dx = pos.x - baseline.x;
   const dy = pos.y - baseline.y;
   const dz = pos.z - baseline.z;
+
+  // S-27 optional delta-sync write-skip: caller opts in when <= 0.01f on all axes
+  if (
+    options?.skipIfWithinEpsilon &&
+    Math.abs(dx) <= 0.01 &&
+    Math.abs(dy) <= 0.01 &&
+    Math.abs(dz) <= 0.01
+  ) {
+    w.writeBit(0);
+    return false;
+  }
 
   const fitsDelta =
     Math.abs(dx) <= LOCALITY_DELTA_RADIUS &&
@@ -203,7 +215,7 @@ export function writeLocalityPosition(
   if (!fitsDelta) {
     w.writeBit(1); // is_absolute = 1
     writeLocalityAbsoluteAxes(w, pos);
-    return;
+    return true;
   }
 
   w.writeBit(0); // is_absolute = 0 (delta mode)
@@ -220,6 +232,7 @@ export function writeLocalityPosition(
   writeDeltaAxis(dx);
   writeDeltaAxis(dy);
   writeDeltaAxis(dz);
+  return true;
 }
 
 /**

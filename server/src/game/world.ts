@@ -485,6 +485,8 @@ export interface PlayerWorldState {
   bodyVitality: number; // obj+0xe0: normalized (1.0 = full, < 0.0 = dead)
   shieldVitality: number; // obj+0xe4: normalized (1.0 = full, 0.0 = depleted)
   shieldRechargeDelay: number; // obj+0x104: ticks remaining before shield recharge
+  cannotDie?: boolean; // obj+0x107 & 8: prevents death when bodyVitality reaches 0
+  teleporterBlockedCooldown: number; // DAT_005f555c: 120-tick cooldown for "Teleporter exit blocked"
   ticksSinceShieldDamage: number; // obj+0xfc
   ticksSinceBodyDamage: number; // obj+0x100
   damageFlags: number; // obj+0x106: 0x04 = dead, 0x08 = shield depleted
@@ -864,6 +866,7 @@ export class WorldState {
       bodyVitality: 1.0,
       shieldVitality: 1.0,
       shieldRechargeDelay: 0,
+      teleporterBlockedCooldown: 0,
       ticksSinceShieldDamage: 0,
       ticksSinceBodyDamage: 0,
       damageFlags: 0,
@@ -1593,6 +1596,9 @@ export class WorldState {
    * (`docs/physics/08_teleporters.md` §4.5).
    */
   private updatePlayerTeleporters(p: PlayerWorldState): void {
+    if (p.teleporterBlockedCooldown > 0) {
+      p.teleporterBlockedCooldown -= 1;
+    }
     const flags = this.teleporters;
     if (flags.length === 0) {
       return;
@@ -1666,7 +1672,27 @@ export class WorldState {
           Math.fround(this.physics.crouchHeight - this.physics.standingHeight) * other.crouchScale,
       );
       if (other.position.z + oHeight >= dst.z && dst.z + pHeight >= other.position.z) {
+        if (p.teleporterBlockedCooldown === 0) {
+          p.teleporterBlockedCooldown = 120;
+        }
         return; // Blocked exit: do not telefrag
+      }
+    }
+
+    // 4b. Exit occupancy check against live vehicles (FUN_004efd80(0x200380, ...)).
+    for (const veh of this.vehicles.values()) {
+      const vehRadius = veh.def.name.includes("scorpion") ? 1.8 : 1.1;
+      const minVehDistSq = (vehRadius + r) * (vehRadius + r);
+      const dx = veh.position.x - dst.x;
+      const dy = veh.position.y - dst.y;
+      if (dx * dx + dy * dy <= minVehDistSq) {
+        const dz = Math.abs(veh.position.z - dst.z);
+        if (dz <= pHeight + 1.0) {
+          if (p.teleporterBlockedCooldown === 0) {
+            p.teleporterBlockedCooldown = 120;
+          }
+          return; // Blocked exit by vehicle
+        }
       }
     }
 
@@ -2436,12 +2462,17 @@ export class WorldState {
         continue;
       }
 
-      // No hit: advance position and decelerate toward finalVelocity
+      // No hit: advance position and linearly interpolate speed from initialVelocity to finalVelocity
       proj.position = nextPos;
       if (!isGrenade && proj.def.finalVelocity > 0) {
         const curSpeed = Math.hypot(proj.velocity.x, proj.velocity.y, proj.velocity.z);
-        if (curSpeed > proj.def.finalVelocity && curSpeed > 1e-6) {
-          const targetSpeed = Math.max(proj.def.finalVelocity, curSpeed * 0.95);
+        const initSpeed = proj.def.initialVelocity > 0 ? proj.def.initialVelocity : curSpeed;
+        if (initSpeed > proj.def.finalVelocity && curSpeed > 1e-6) {
+          const t = Math.min(1, (proj.ageTicks + 1) / MAX_PROJECTILE_AGE_TICKS);
+          const targetSpeed = Math.max(
+            proj.def.finalVelocity,
+            initSpeed + (proj.def.finalVelocity - initSpeed) * t,
+          );
           const scale = targetSpeed / curSpeed;
           proj.velocity.x = Math.fround(proj.velocity.x * scale);
           proj.velocity.y = Math.fround(proj.velocity.y * scale);
@@ -2469,29 +2500,37 @@ export class WorldState {
       attackerIndex?: number;
       instantKill?: boolean;
       damageDefinition?: number;
+      upperMin?: number;
+      upperMax?: number;
+      rng?: () => number;
     },
   ): void {
-    if (p.dead || rawDamage <= 0) {
+    const effectiveDamage =
+      options?.upperMin !== undefined && options?.upperMax !== undefined && options.upperMax > options.upperMin
+        ? options.upperMin + (options.upperMax - options.upperMin) * (options.rng ?? Math.random)()
+        : rawDamage;
+    if (p.dead || effectiveDamage <= 0) {
       return;
     }
     const cause: DamageCause = options?.cause ?? "generic";
     const cfg = this.physics;
-    let overflow = rawDamage;
-    if (p.camoTimer > 0 && rawDamage > 0) {
+    let overflow = effectiveDamage;
+    if (p.camoTimer > 0 && effectiveDamage > 0) {
       p.camoBrokenTimer = ACTIVE_CAMO_BROKEN_TICKS;
       p.camoVisibility = 1.0;
     }
     if (options?.instantKill) {
       p.shieldVitality = 0;
-      p.bodyVitality = -1;
+      p.bodyVitality = p.cannotDie ? 0 : -1;
       p.damageFlags |= 0x08;
       overflow = 0;
     } else if (p.overshieldChargeTicks > 0) {
       overflow = 0;
     } else if (p.shieldVitality > 0 && !options?.bypassesShields) {
-      const shieldNormDmg = rawDamage / cfg.maxShieldVitality;
-      if (shieldNormDmg >= p.shieldVitality) {
-        overflow = rawDamage - p.shieldVitality * cfg.maxShieldVitality;
+      const shieldNormDmg = effectiveDamage / cfg.maxShieldVitality;
+      const depleted = shieldNormDmg >= p.shieldVitality;
+      if (depleted) {
+        overflow = effectiveDamage - p.shieldVitality * cfg.maxShieldVitality;
         p.shieldVitality = 0;
         p.damageFlags |= 0x08;
       } else {
@@ -2499,11 +2538,18 @@ export class WorldState {
         overflow = 0;
       }
       p.ticksSinceShieldDamage = 0;
-      p.shieldRechargeDelay = cfg.shieldRechargeDelayTicks;
+      // coll+0x108: only reset shield recharge delay when damage meets threshold or depletes shields
+      if (depleted || effectiveDamage >= cfg.shieldRechargeDamageThreshold) {
+        p.shieldRechargeDelay = cfg.shieldRechargeDelayTicks;
+      }
     }
     if (overflow > 0) {
       p.bodyVitality -= overflow / cfg.maxBodyVitality;
       p.ticksSinceBodyDamage = 0;
+    }
+    // obj+0x107 & 8: cannotDie prevents death when bodyVitality drops below 0
+    if (p.cannotDie && p.bodyVitality < 0) {
+      p.bodyVitality = 0;
     }
 
     const attackerId = options?.attackerIndex !== undefined ? options.attackerIndex : null;

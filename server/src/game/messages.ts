@@ -484,8 +484,8 @@ export interface UnitCreate1d {
   position: Vec3; // point3d (96b)
   velocity?: Vec3; // translational_velocity (48b)
   grenades?: GrenadeCounts; // 6b
-  weaponIndex?: number; // 3b
-  field15?: number; // 6b
+  healthQuantized?: number; // 3b (0x7 = 100%)
+  shieldQuantized?: number; // 6b (0x15 = 100%)
   flag16?: boolean; // 1b
 }
 
@@ -511,8 +511,8 @@ export function encodeUnitCreate1d(u: UnitCreate1d): Buffer {
     writePoint3d(w, u.position);
     writeTranslationalVelocity(w, velocity);
     writeGrenadeCounts(w, grenades);
-    w.writeBits((u.weaponIndex ?? 0x7) & 0x7, 3);
-    w.writeBits((u.field15 ?? 0x15) & 0x3f, 6);
+    w.writeBits((u.healthQuantized ?? 0x7) & 0x7, 3);
+    w.writeBits((u.shieldQuantized ?? 0x15) & 0x3f, 6);
     w.writeBoolean(u.flag16 ?? false);
   });
 }
