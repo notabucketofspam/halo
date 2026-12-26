@@ -29,15 +29,32 @@ import {
 export const MSG_OBJECT_DELETE = 0x00;
 export const MSG_PLAYER_ADD = 0x07;
 export const MSG_PLAYER_UNIT_BIND = 0x08;
+export const MSG_DAMAGE_EVENT = 0x0b;
+export const MSG_UNIT_STATE_UPDATE = 0x0c;
 export const MSG_CLIENT_INPUT = 0x0d;
 export const MSG_HUD_CHAT = 0x0f;
 export const MSG_SLAYER_SCOREBOARD = 0x10;
 export const MSG_PLAYER_STATS = 0x15;
+export const MSG_HUD_GAME_EVENT = 0x18;
 export const MSG_UNIT_CREATE = 0x1d;
 export const MSG_LOCAL_PLAYER_POS = 0x23;
 export const MSG_REMOTE_PLAYER_ACTION_UPDATE = 0x26;
 export const MSG_REMOTE_PLAYER_STATE = 0x29;
 export const MSG_MOTD = 0x36;
+
+/** Default `0x18` `event_id` values (`ui\multiplayer_game_text`, spec §5.5). */
+export const HUD_EVENT_WELCOME = 0x00;
+export const HUD_EVENT_DIED = 0x01;
+export const HUD_EVENT_GUARDIANS = 0x02;
+export const HUD_EVENT_VEHICLE = 0x03;
+export const HUD_EVENT_KILLED = 0x04;
+export const HUD_EVENT_BETRAYED = 0x05;
+export const HUD_EVENT_SUICIDE = 0x06;
+export const HUD_EVENT_NONE_HANDLE = 0xffffffff;
+
+/** `jpt!` tag datum IDs from `maps/bloodgulch.map` (`matg+0x188` `falling_damage`). */
+export const DEFAULT_FALLING_DAMAGE_DEF_ID = 0xe8d1075b;
+export const DEFAULT_DISTANCE_DAMAGE_DEF_ID = 0xe8d2075c;
 
 export const OBJECT_INDEX_NONE = 0x1ff;
 export const NETWORK_OBJECT_INDEX_NONE = 0;
@@ -105,6 +122,87 @@ export function encodePlayerUnitBind08(b: PlayerUnitBind08): Buffer {
     w.writeUint16(b.activeWeaponIndex ?? 0xffff);
     w.writeUint16(b.field7 ?? 0);
     w.writeUint16(b.field8 ?? 0);
+  });
+}
+
+export interface DamageEvent0b {
+  damageDefinition?: number; // integer_large (32b)
+  objectIndex: number; // object_index (9b)
+  flags?: number; // damage_data_flags (8b)
+  direction?: Vec3; // vector3d (96b: 3 × float32)
+  scale?: number; // real (32b)
+  amount?: number; // real (32b)
+}
+
+/**
+ * `0x0b` (Damage / Hit Event, 209 bits):
+ * `[integer_large (32b), object_index (9b), damage_data_flags (8b), vector3d (96b), real (32b), real (32b)]`.
+ */
+export function encodeDamageEvent0b(d: DamageEvent0b): Buffer {
+  const dir: Vec3 = d.direction ?? { x: 0, y: 0, z: -1 };
+  return frameBitstreamPacket(MSG_DAMAGE_EVENT, 0, (w) => {
+    w.writeUint32(d.damageDefinition ?? DEFAULT_FALLING_DAMAGE_DEF_ID);
+    w.writeBits(d.objectIndex & 0x1ff, 9);
+    w.writeUint8((d.flags ?? 0) & 0xff);
+    writePoint3d(w, dir);
+    w.writeFloat32(d.scale ?? 1.0);
+    w.writeFloat32(d.amount ?? 0.0);
+  });
+}
+
+export interface UnitStateUpdate0c {
+  objectIndex: number; // object_index (9b)
+  hasReaction?: boolean; // boolean (1b) - FUN_00519430 local_64
+  isDead?: boolean; // boolean (1b) - FUN_00519430 local_63
+  isStaggered?: boolean; // boolean (1b) - FUN_00519430 local_62
+  isHeavyHit?: boolean; // boolean (1b) - FUN_00519430 local_61
+  flag4?: boolean; // boolean (1b) - FUN_00519430 local_60
+  shieldDepleted?: boolean; // boolean (1b) - FUN_00519430 local_5f
+  noDirection?: boolean; // boolean (1b) - FUN_00519430 local_5e
+  regionIndex?: number; // integer_medium (16b) - FUN_00519430 local_5c
+  bodyVitality?: number; // real (32b) - FUN_00519430 local_58
+  shieldVitality?: number; // vector2d.x (32b) - FUN_00519430 local_54
+  dirY?: number; // vector2d.y (32b) - FUN_00519430 local_50
+  damageFlags?: number; // integer_large (32b) - FUN_00519430 local_4c
+}
+
+/**
+ * `0x0c` (Unit Health / Shield / State Update, 160 bits):
+ * `[object_index (9b), boolean × 7 (7b), integer_medium (16b), real (32b), vector2d (64b), integer_large (32b)]`.
+ */
+export function encodeUnitStateUpdate0c(u: UnitStateUpdate0c): Buffer {
+  return frameBitstreamPacket(MSG_UNIT_STATE_UPDATE, 0, (w) => {
+    w.writeBits(u.objectIndex & 0x1ff, 9);
+    w.writeBoolean(u.hasReaction ?? true);
+    w.writeBoolean(u.isDead ?? false);
+    w.writeBoolean(u.isStaggered ?? false);
+    w.writeBoolean(u.isHeavyHit ?? false);
+    w.writeBoolean(u.flag4 ?? false);
+    w.writeBoolean(u.shieldDepleted ?? false);
+    w.writeBoolean(u.noDirection ?? true);
+    w.writeUint16((u.regionIndex ?? 0) & 0xffff);
+    w.writeFloat32(u.bodyVitality ?? 1.0);
+    w.writeFloat32(u.shieldVitality ?? 1.0);
+    w.writeFloat32(u.dirY ?? 0.0);
+    w.writeUint32((u.damageFlags ?? 0) >>> 0);
+  });
+}
+
+export interface HudGameEvent18 {
+  playerIndex: number; // player_index (5b)
+  eventId: number; // integer_large (32b)
+  targetHandle?: number; // integer_large (32b)
+}
+
+/**
+ * `0x18` (Multiplayer Kill / Death / Betrayal / HUD Event, 69 bits, unicast):
+ * `[player_index (5b), event_id (32b), target_handle (32b)]`.
+ */
+export function encodeHudGameEvent18(e: HudGameEvent18): Buffer {
+  return frameBitstreamPacket(MSG_HUD_GAME_EVENT, 0, (w) => {
+    w.writeBits(e.playerIndex & 0x1f, 5);
+    w.writeUint32(e.eventId >>> 0);
+    w.writeUint32((e.targetHandle ?? HUD_EVENT_NONE_HANDLE) >>> 0);
   });
 }
 
@@ -393,4 +491,114 @@ export function decodeChat0fFromReader(r: BitReader): DecodedChat0f {
   const senderPlayerIndex = r.readUint8();
   const message = r.readUtf16LePrefixed(8);
   return { channel, senderPlayerIndex, message };
+}
+
+export interface DecodedDamageEvent0b {
+  damageDefinition: number;
+  objectIndex: number;
+  flags: number;
+  direction: Vec3;
+  scale: number;
+  amount: number;
+}
+
+/** Decodes `0x0b` (Damage / Hit Event, 209 bits). */
+export function decodeDamageEvent0b(buf: Uint8Array): DecodedDamageEvent0b | null {
+  const hdr = parseBitstreamHeader(buf);
+  if (!hdr || hdr.messageType !== MSG_DAMAGE_EVENT || hdr.headerFlag !== 0) {
+    return null;
+  }
+  return decodeDamageEvent0bFromReader(hdr.reader);
+}
+
+export function decodeDamageEvent0bFromReader(r: BitReader): DecodedDamageEvent0b {
+  const damageDefinition = r.readUint32();
+  const objectIndex = r.readBits(9);
+  const flags = r.readUint8();
+  const direction: Vec3 = {
+    x: r.readFloat32(),
+    y: r.readFloat32(),
+    z: r.readFloat32(),
+  };
+  const scale = r.readFloat32();
+  const amount = r.readFloat32();
+  return { damageDefinition, objectIndex, flags, direction, scale, amount };
+}
+
+export interface DecodedUnitStateUpdate0c {
+  objectIndex: number;
+  hasReaction: boolean;
+  isDead: boolean;
+  isStaggered: boolean;
+  isHeavyHit: boolean;
+  flag4: boolean;
+  shieldDepleted: boolean;
+  noDirection: boolean;
+  regionIndex: number;
+  bodyVitality: number;
+  shieldVitality: number;
+  dirY: number;
+  damageFlags: number;
+}
+
+/** Decodes `0x0c` (Unit Health / Shield / State Update, 160 bits). */
+export function decodeUnitStateUpdate0c(buf: Uint8Array): DecodedUnitStateUpdate0c | null {
+  const hdr = parseBitstreamHeader(buf);
+  if (!hdr || hdr.messageType !== MSG_UNIT_STATE_UPDATE || hdr.headerFlag !== 0) {
+    return null;
+  }
+  return decodeUnitStateUpdate0cFromReader(hdr.reader);
+}
+
+export function decodeUnitStateUpdate0cFromReader(r: BitReader): DecodedUnitStateUpdate0c {
+  const objectIndex = r.readBits(9);
+  const hasReaction = r.readBoolean();
+  const isDead = r.readBoolean();
+  const isStaggered = r.readBoolean();
+  const isHeavyHit = r.readBoolean();
+  const flag4 = r.readBoolean();
+  const shieldDepleted = r.readBoolean();
+  const noDirection = r.readBoolean();
+  const regionIndex = r.readUint16();
+  const bodyVitality = r.readFloat32();
+  const shieldVitality = r.readFloat32();
+  const dirY = r.readFloat32();
+  const damageFlags = r.readUint32();
+  return {
+    objectIndex,
+    hasReaction,
+    isDead,
+    isStaggered,
+    isHeavyHit,
+    flag4,
+    shieldDepleted,
+    noDirection,
+    regionIndex,
+    bodyVitality,
+    shieldVitality,
+    dirY,
+    damageFlags,
+  };
+}
+
+export interface DecodedHudGameEvent18 {
+  playerIndex: number;
+  eventId: number;
+  targetHandle: number;
+}
+
+/** Decodes `0x18` (Multiplayer Kill / Death / Betrayal / HUD Event, 69 bits). */
+export function decodeHudGameEvent18(buf: Uint8Array): DecodedHudGameEvent18 | null {
+  const hdr = parseBitstreamHeader(buf);
+  if (!hdr || hdr.messageType !== MSG_HUD_GAME_EVENT || hdr.headerFlag !== 0) {
+    return null;
+  }
+  return decodeHudGameEvent18FromReader(hdr.reader);
+}
+
+export function decodeHudGameEvent18FromReader(r: BitReader): DecodedHudGameEvent18 {
+  const playerIndex = r.readBits(5);
+  const eventId = r.readUint32();
+  const targetHandle = r.readUint32();
+  return { playerIndex, eventId, targetHandle };
 }

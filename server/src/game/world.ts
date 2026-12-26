@@ -63,6 +63,52 @@ export const GRAVITY_PER_TICK_SQ = Math.fround(0.0035651792); // haloceded.exe _
 export const GROUND_STICK_BIAS = Math.fround(0.0078125); // haloceded.exe DAT_0056b088 (1/128)
 export const TICK_INTERVAL_MS = 33; // ~30 Hz
 export const LOCAL_POS_UPDATE_INTERVAL_TICKS = 15; // 500 ms = 2 Hz (verified in halo_move.pcap)
+export const SHIELD_SYNC_INTERVAL_TICKS = 5; // 6 Hz while shields recharge
+
+export type DamageCause = "fall" | "distance" | "generic";
+
+export interface PlayerDamagedEvent {
+  type: "damaged";
+  playerIndex: number;
+  objectIndex: number;
+  rawDamage: number;
+  shieldVitality: number;
+  bodyVitality: number;
+  damageFlags: number;
+  cause: DamageCause;
+}
+
+export interface PlayerDiedEvent {
+  type: "died";
+  playerIndex: number;
+  objectIndex: number;
+  cause: DamageCause;
+  deaths: number;
+  suicides: number;
+}
+
+export interface PlayerRespawnedEvent {
+  type: "respawned";
+  playerIndex: number;
+  oldObjectIndex: number;
+  newObjectIndex: number;
+  spawnPoint: MapSpawnPoint;
+}
+
+export interface PlayerVitalitySyncEvent {
+  type: "vitality";
+  playerIndex: number;
+  objectIndex: number;
+  bodyVitality: number;
+  shieldVitality: number;
+  damageFlags: number;
+}
+
+export type WorldLifecycleEvent =
+  | PlayerDamagedEvent
+  | PlayerDiedEvent
+  | PlayerRespawnedEvent
+  | PlayerVitalitySyncEvent;
 
 /**
  * Exact uphill/downhill speed multiplier from `haloce.exe` `FUN_00562490`
@@ -153,6 +199,11 @@ export interface PlayerWorldState {
   damageFlags: number; // obj+0x106: 0x04 = dead, 0x08 = shield depleted
   dead: boolean; // synced with (damageFlags & 0x04) !== 0
   respawnTimer: number; // ticks remaining until respawn
+  deaths: number;
+  suicides: number;
+  vitalityDirty: boolean;
+  lastSyncedShieldVitality: number;
+  lastSyncedBodyVitality: number;
   yaw: number;
   pitch: number;
   digitalThrottle: DigitalThrottle;
@@ -174,6 +225,19 @@ export interface WorldStateOptions {
   physicsConfig?: Partial<BipedPhysicsConfig>;
   teleporters?: readonly TeleporterFlag[];
   respawnDelayTicks?: number;
+  onPlayerDamaged?: (
+    player: PlayerWorldState,
+    rawDamage: number,
+    shieldVitality: number,
+    bodyVitality: number,
+    cause: DamageCause,
+  ) => void;
+  onPlayerDied?: (player: PlayerWorldState, cause: DamageCause) => void;
+  onPlayerRespawned?: (
+    player: PlayerWorldState,
+    newUnitHandle: number,
+    spawnPoint: MapSpawnPoint,
+  ) => void;
 }
 
 export class WorldState {
@@ -196,10 +260,17 @@ export class WorldState {
   private readonly maxFallVelocity: number;
   private readonly softLandingMaxDurationTicks: number;
   private readonly hardLandingMaxDurationTicks: number;
+  private readonly pendingEvents: WorldLifecycleEvent[] = [];
+  private readonly onPlayerDamagedCb?: WorldStateOptions["onPlayerDamaged"];
+  private readonly onPlayerDiedCb?: WorldStateOptions["onPlayerDied"];
+  private readonly onPlayerRespawnedCb?: WorldStateOptions["onPlayerRespawned"];
 
   constructor(floorSampler: SbspFloorSampler | null = null, options: WorldStateOptions = {}) {
     this.floorSampler = floorSampler;
     this.teleporters = options.teleporters ?? floorSampler?.teleporters ?? [];
+    this.onPlayerDamagedCb = options.onPlayerDamaged;
+    this.onPlayerDiedCb = options.onPlayerDied;
+    this.onPlayerRespawnedCb = options.onPlayerRespawned;
     const explicitSpawns = options.spawnPoints;
     const samplerSpawns = floorSampler?.spawnPoints;
     if (explicitSpawns && explicitSpawns.length > 0) {
@@ -317,6 +388,11 @@ export class WorldState {
       damageFlags: 0,
       dead: false,
       respawnTimer: 0,
+      deaths: 0,
+      suicides: 0,
+      vitalityDirty: false,
+      lastSyncedShieldVitality: 1.0,
+      lastSyncedBodyVitality: 1.0,
       yaw: this.hasMapSpawns ? spawnPt.facing : 0,
       pitch: 0,
       digitalThrottle: { forward: false, back: false, left: false, right: false },
@@ -826,9 +902,9 @@ export class WorldState {
           ? Math.min(1, Math.max(0, (impactSpeed - cfg.fallDamageMinVelPerTick) / den))
           : 1;
         const damage = (1 - scale) * cfg.fallingDamageLower + cfg.fallingDamageUpperMin * scale;
-        this.applyDamage(p, damage);
+        this.applyDamage(p, damage, { cause: "fall" });
       } else if (preSweepVz < -cfg.fallDamageMaxVelPerTick) {
-        this.applyDamage(p, cfg.distanceDamageLower);
+        this.applyDamage(p, cfg.distanceDamageLower, { cause: "distance" });
       }
     } else if (!p.airborne && p.landingType !== -1) {
       p.landingTimer += 1;
@@ -860,7 +936,36 @@ export class WorldState {
         if (p.shieldVitality > 0) {
           p.damageFlags &= ~0x08;
         }
+        const hitFull = p.shieldVitality >= 1.0 && p.lastSyncedShieldVitality < 1.0;
+        const periodicDue =
+          p.ticksSinceShieldDamage % SHIELD_SYNC_INTERVAL_TICKS === 0 &&
+          p.shieldVitality !== p.lastSyncedShieldVitality;
+        if (hitFull || periodicDue) {
+          p.lastSyncedShieldVitality = p.shieldVitality;
+          p.lastSyncedBodyVitality = Math.max(0, p.bodyVitality);
+          p.vitalityDirty = false;
+          this.pendingEvents.push({
+            type: "vitality",
+            playerIndex: p.playerIndex,
+            objectIndex: p.objectIndex,
+            bodyVitality: Math.max(0, p.bodyVitality),
+            shieldVitality: p.shieldVitality,
+            damageFlags: p.damageFlags,
+          });
+        }
       }
+    } else if (p.vitalityDirty) {
+      p.lastSyncedShieldVitality = p.shieldVitality;
+      p.lastSyncedBodyVitality = Math.max(0, p.bodyVitality);
+      p.vitalityDirty = false;
+      this.pendingEvents.push({
+        type: "vitality",
+        playerIndex: p.playerIndex,
+        objectIndex: p.objectIndex,
+        bodyVitality: Math.max(0, p.bodyVitality),
+        shieldVitality: p.shieldVitality,
+        damageFlags: p.damageFlags,
+      });
     }
 
     // Step 4: Uncrouch headroom check (outputFlags & 4 in FUN_00510ff0).
@@ -1040,17 +1145,28 @@ export class WorldState {
   }
 
   /**
+   * Drains and returns all queued lifecycle events in emission order.
+   */
+  drainEvents(): WorldLifecycleEvent[] {
+    if (this.pendingEvents.length === 0) {
+      return [];
+    }
+    return this.pendingEvents.splice(0, this.pendingEvents.length);
+  }
+
+  /**
    * Applies damage matching retail `haloceded.exe` `FUN_004db080` -> `FUN_004dc2c0` (shield)
    * and `FUN_004dbd40` (body). Triggers death (`FUN_004da4c0`) when `bodyVitality < 0`.
    */
   applyDamage(
     p: PlayerWorldState,
     rawDamage: number,
-    options?: { bypassesShields?: boolean },
+    options?: { bypassesShields?: boolean; cause?: DamageCause },
   ): void {
     if (p.dead || rawDamage <= 0) {
       return;
     }
+    const cause: DamageCause = options?.cause ?? "generic";
     const cfg = this.physics;
     let overflow = rawDamage;
     if (p.shieldVitality > 0 && !options?.bypassesShields) {
@@ -1069,14 +1185,44 @@ export class WorldState {
     if (overflow > 0) {
       p.bodyVitality -= overflow / cfg.maxBodyVitality;
       p.ticksSinceBodyDamage = 0;
-      if (p.bodyVitality < 0) {
-        p.damageFlags |= 0x04 | 0x08;
-        p.dead = true;
-        p.respawnTimer = this.respawnDelayTicks;
-        p.vx = 0;
-        p.vy = 0;
-        p.vz = 0;
+    }
+
+    const clampedBody = Math.max(0, p.bodyVitality);
+    p.lastSyncedBodyVitality = clampedBody;
+    p.lastSyncedShieldVitality = p.shieldVitality;
+    p.vitalityDirty = false;
+    this.pendingEvents.push({
+      type: "damaged",
+      playerIndex: p.playerIndex,
+      objectIndex: p.objectIndex,
+      rawDamage,
+      shieldVitality: p.shieldVitality,
+      bodyVitality: clampedBody,
+      damageFlags: p.damageFlags,
+      cause,
+    });
+    this.onPlayerDamagedCb?.(p, rawDamage, p.shieldVitality, clampedBody, cause);
+
+    if (p.bodyVitality < 0) {
+      p.damageFlags |= 0x04 | 0x08;
+      p.dead = true;
+      p.respawnTimer = this.respawnDelayTicks;
+      p.vx = 0;
+      p.vy = 0;
+      p.vz = 0;
+      p.deaths += 1;
+      if (cause === "fall" || cause === "distance" || cause === "generic") {
+        p.suicides += 1;
       }
+      this.pendingEvents.push({
+        type: "died",
+        playerIndex: p.playerIndex,
+        objectIndex: p.objectIndex,
+        cause,
+        deaths: p.deaths,
+        suicides: p.suicides,
+      });
+      this.onPlayerDiedCb?.(p, cause);
     }
   }
 
@@ -1123,8 +1269,13 @@ export class WorldState {
       chosen = bestFree ?? bestFallback;
     }
 
+    const oldObjectIndex = p.objectIndex;
+    this.freeObjectIndex(oldObjectIndex);
+    const newObjectIndex = this.allocateObjectIndex();
+    p.objectIndex = newObjectIndex;
     p.position = { x: chosen.x, y: chosen.y, z: chosen.z };
     p.prevPosition = { x: chosen.x, y: chosen.y, z: chosen.z };
+    p.prevUpdateId = p.updateId;
     p.floorZ = chosen.z;
     p.yaw = this.hasMapSpawns ? chosen.facing : 0;
     p.vx = 0;
@@ -1149,6 +1300,19 @@ export class WorldState {
     p.damageFlags = 0;
     p.dead = false;
     p.respawnTimer = 0;
+    p.vitalityDirty = false;
+    p.lastSyncedBodyVitality = 1.0;
+    p.lastSyncedShieldVitality = 1.0;
+
+    const spawnPoint: MapSpawnPoint = { ...chosen };
+    this.pendingEvents.push({
+      type: "respawned",
+      playerIndex: p.playerIndex,
+      oldObjectIndex,
+      newObjectIndex,
+      spawnPoint,
+    });
+    this.onPlayerRespawnedCb?.(p, newObjectIndex, spawnPoint);
   }
 
   /**

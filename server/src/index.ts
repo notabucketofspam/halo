@@ -14,11 +14,17 @@ import {
 } from "./game/pregame.js";
 import { parseBitstreamHeader } from "./net/bitstream.js";
 import {
+  DEFAULT_DISTANCE_DAMAGE_DEF_ID,
+  DEFAULT_FALLING_DAMAGE_DEF_ID,
+  HUD_EVENT_NONE_HANDLE,
+  HUD_EVENT_SUICIDE,
   MSG_CLIENT_INPUT,
   MSG_HUD_CHAT,
   decodeChat0fFromReader,
   decodeClientInput0dFromReader,
   encodeChat0f,
+  encodeDamageEvent0b,
+  encodeHudGameEvent18,
   encodeLocalPlayerPos23,
   encodeMotd36,
   encodeObjectDelete00,
@@ -29,6 +35,7 @@ import {
   encodeRemotePlayerState29,
   encodeSlayerScoreboard10,
   encodeUnitCreate1d,
+  encodeUnitStateUpdate0c,
 } from "./game/messages.js";
 import { TICK_INTERVAL_MS, WorldState, type PlayerWorldState } from "./game/world.js";
 import {
@@ -255,6 +262,102 @@ function broadcastReliable(payload: Buffer, filter?: (slot: ClientSlot) => boole
   }
 }
 
+function flushWorldEvents(): void {
+  const events = world.drainEvents();
+  if (events.length === 0) {
+    return;
+  }
+  for (const ev of events) {
+    const netPlayerIndex = ev.playerIndex + 1;
+    if (ev.type === "damaged") {
+      const damageDefinition =
+        ev.cause === "distance" ? DEFAULT_DISTANCE_DAMAGE_DEF_ID : DEFAULT_FALLING_DAMAGE_DEF_ID;
+      broadcastReliable(
+        encodeDamageEvent0b({
+          damageDefinition,
+          objectIndex: ev.objectIndex,
+          flags: ev.damageFlags & 0xff,
+          direction: { x: 0, y: 0, z: -1 },
+          scale: 1.0,
+          amount: ev.rawDamage,
+        }),
+      );
+      broadcastReliable(
+        encodeUnitStateUpdate0c({
+          objectIndex: ev.objectIndex,
+          hasReaction: true,
+          isDead: false,
+          shieldDepleted: (ev.damageFlags & 0x08) !== 0,
+          bodyVitality: ev.bodyVitality,
+          shieldVitality: ev.shieldVitality,
+          damageFlags: ev.damageFlags,
+        }),
+      );
+    } else if (ev.type === "vitality") {
+      broadcastReliable(
+        encodeUnitStateUpdate0c({
+          objectIndex: ev.objectIndex,
+          hasReaction: false,
+          isDead: false,
+          shieldDepleted: (ev.damageFlags & 0x08) !== 0,
+          bodyVitality: ev.bodyVitality,
+          shieldVitality: ev.shieldVitality,
+          damageFlags: ev.damageFlags,
+        }),
+      );
+    } else if (ev.type === "died") {
+      broadcastReliable(
+        encodeUnitStateUpdate0c({
+          objectIndex: ev.objectIndex,
+          hasReaction: true,
+          isDead: true,
+          shieldDepleted: true,
+          bodyVitality: 0,
+          shieldVitality: 0,
+          damageFlags: 0x04 | 0x08,
+        }),
+      );
+      broadcastReliable(
+        encodeHudGameEvent18({
+          playerIndex: netPlayerIndex,
+          eventId: HUD_EVENT_SUICIDE,
+          targetHandle: HUD_EVENT_NONE_HANDLE,
+        }),
+      );
+      const stats14 = new Array<number>(14).fill(0);
+      stats14[2] = ev.deaths;
+      stats14[3] = ev.suicides;
+      broadcastReliable(
+        encodePlayerStats15({
+          playerIndex: netPlayerIndex,
+          stats14,
+        }),
+      );
+    } else if (ev.type === "respawned") {
+      broadcastReliable(encodeObjectDelete00(ev.oldObjectIndex));
+      broadcastReliable(
+        encodeUnitCreate1d({
+          objectIndex: ev.newObjectIndex,
+          playerIndex: netPlayerIndex,
+          position: {
+            x: ev.spawnPoint.x,
+            y: ev.spawnPoint.y,
+            z: ev.spawnPoint.z,
+          },
+          velocity: { x: 0, y: 0, z: 0 },
+          grenades: { frag: 2, plasma: 2 },
+        }),
+      );
+      broadcastReliable(
+        encodePlayerUnitBind08({
+          playerIndex: netPlayerIndex,
+          bipedObjectIndex: ev.newObjectIndex,
+        }),
+      );
+    }
+  }
+}
+
 function sendSnapshotPacket(
   send: (payload: Buffer) => void,
   msgId: number,
@@ -342,6 +445,7 @@ function handleBitstreamGamePayload(peer: Gt2PeerSession, payload: Buffer): void
     }
     world.applyInput(slot.index, input);
     const self = world.stepPlayer(slot.index);
+    flushWorldEvents();
     if (self && cli.snapshotSteps >= 7) {
       const pos23 = world.consumeLocalPos23Update(slot.index);
       if (pos23) {
@@ -724,6 +828,7 @@ const simTimer = setInterval(() => {
   if (ready.length === 0) {
     return;
   }
+  flushWorldEvents();
   const allPlayers = world.getAllPlayers();
 
   for (const slot of ready) {
