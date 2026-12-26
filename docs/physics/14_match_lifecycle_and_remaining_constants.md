@@ -165,9 +165,26 @@ if (0.0001f < *(float *)(iVar3 + 0x20)) {  // default_acceleration_scale
 
 ## 4. Spawn Points, Dropped-Weapon Despawn & Vehicle Respawn
 
-- **Spawn points (`scnr+0x354`, stride `0x34`):** Loaded dynamically from the `.map` scenario tag, filtered by gametype `type0..type3` and `team_index`. *(Exact multiplayer spawn-point scoring weights/distances, dropped-weapon despawn timer, and abandoned-vehicle idle/distance thresholds remain pending further RE trace in `haloceded.exe`.)*
+### 4.1 Multiplayer Spawn-Point Weighting (`FUN_00471c70` in `haloceded.exe`)
+
+- **Spawn points (`scnr+0x354`, stride `0x34`):** Loaded dynamically from the `.map` scenario tag, filtered by gametype `type0..type3` (`FUN_0045b240`) and `team_index` (when the gametype hook `DAT_005f5554+0x84` returns non-zero).
+- **Vehicle-blocked check (`FUN_0045d740`):** Queries radius **`0.1f` (`0x3dcccccd`)** around the spawn origin; if any vehicle (`obj+0xb4 == 1`) overlaps, weight = `0.0f`.
+- **Base proximity weight (`FUN_0045d3b0`):** Starts at `weight = 1.0f`. For every alive player at distance `d`:
+  - `d < 0.25f` (`0x3e800000`): `weight = 0.0f` (any player, including teammates in team games).
+  - Non-team game / FFA, `0.25f <= d < 1.0f` (`0x3f800000`): `weight *= 0.1f` (`0x3dcccccd`).
+  - Enemy (`other.team != self.team`):
+    - `d < 2.0f` (`0x40000000`): `weight = 0.0f`.
+    - `2.0f <= d <= 5.0f` (`0x40a00000`): `weight *= (d - 2.0f) * 0.33333334f` (`0x3eaaaaab`, linear `0.0 → 1.0`).
+- **Teammate-proximity bonus (`FUN_0045d540`):** In team games (`DAT_005f54ac != 0`) when `weight > 0.0f`, adds `rand[0, 1)` to `bonus` for each alive teammate with **`1.0f <= d < 6.0f`** (`0x3f800000` .. `0x40c00000`), clamps `bonus <= 3.0f` (`0x40400000`), and multiplies:
+  ```c
+  weight *= bonus * 3.0f + 1.0f;  // [1.0f, 10.0f]
+  ```
+- **Weighted random selection (`FUN_00471c70`):** Computes `score = weight * rand[0, 1)` using LCG PRNG (`seed = seed * 0x19660d + 0x3c6ef35f`) and picks the spawn point with the highest `score`. *(No enemy LOS check or recent-death-location penalty is applied in `FUN_0045d3b0`/`FUN_0045d540`.)*
+
+### 4.2 Equipment, Dropped-Weapon Despawn & Vehicle Respawn
+
 - **Equipment respawn timers (`scnr+0x384` / `itmc+0x0c`):** Exact per-placement timers documented in [13_pickups_gametypes_and_rules.md](13_pickups_gametypes_and_rules.md) §1.3 (e.g., Rocket `90s`, Sniper `120s`, Overshield `60s`, 50/50 Camo/OS `180s`, Grenades `60s`).
-- **Vehicle respawn:** Managed via `scnr+0x240` placements (see [11_vehicles_physics_and_sync.md](11_vehicles_physics_and_sync.md)).
+- **Vehicle respawn:** Managed via `scnr+0x240` placements (see [11_vehicles_physics_and_sync.md](11_vehicles_physics_and_sync.md)). *(Exact dropped-weapon despawn timer and abandoned-vehicle idle/distance thresholds remain pending further RE trace in `haloceded.exe`.)*
 
 ---
 
