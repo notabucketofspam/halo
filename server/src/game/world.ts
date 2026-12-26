@@ -93,9 +93,9 @@ export const SHIELD_SYNC_INTERVAL_TICKS = 5; // 6 Hz while shields recharge
 
 export const MELEE_REACH = Math.fround(0.8);
 export const MELEE_COOLDOWN_TICKS = 20;
-export const BACK_SMACK_COS_THRESHOLD = 0.5;
+export const BACK_SMACK_COS_THRESHOLD = 0.0; // haloceded.exe FUN_0051dc10 (dot > 0.0f)
 export const GRENADE_MAX_COUNT = 4;
-export const GRENADE_THROW_SPEED = Math.fround(0.32); // wu/tick
+export const GRENADE_THROW_SPEED = Math.fround(10.0 / 30.0); // bipd+0x2c0 (10.0f wu/s) * 1/30 = 0.33333334f wu/tick
 export const GRENADE_BOUNCE_RESTITUTION = Math.fround(0.5);
 export const HEADSHOT_OFFSET_FROM_TOP = Math.fround(0.22);
 export const MAX_PROJECTILE_AGE_TICKS = 150;
@@ -125,7 +125,7 @@ export const EQUIPMENT_PICKUP_RADIUS = Math.fround(0.6);
 export const OVERSHIELD_MAX_VITALITY = Math.fround(3.0); // 225.0 raw shields
 export const OVERSHIELD_CHARGE_TICKS = 30; // brief immunity/charge-up window
 export const OVERSHIELD_DECAY_PER_TICK = Math.fround(2.0 / 1800.0); // slow decay from 3.0 -> 1.0 over ~60s
-export const ACTIVE_CAMO_DURATION_TICKS = 1800; // 60s at 30 Hz
+export const ACTIVE_CAMO_DURATION_TICKS = 1350; // 45s at 30 Hz (bloodgulch.map eqip+0x30c)
 export const ACTIVE_CAMO_BROKEN_TICKS = 30; // ~1s break on fire/damage
 export const ODDBALL_SCORE_INTERVAL_TICKS = 150; // 5.0s at 30 Hz (`FUN_0046f010`)
 export const CTF_FLAG_PICKUP_RADIUS = Math.fround(0.8);
@@ -1952,7 +1952,7 @@ export class WorldState {
       velocity: {
         x: Math.fround(dir.x * GRENADE_THROW_SPEED + p.vx),
         y: Math.fround(dir.y * GRENADE_THROW_SPEED + p.vy),
-        z: Math.fround(dir.z * GRENADE_THROW_SPEED + p.vz + 0.05),
+        z: Math.fround(dir.z * GRENADE_THROW_SPEED + p.vz),
       },
       ageTicks: 0,
       fuseTicks: -1,
