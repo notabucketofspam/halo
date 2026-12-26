@@ -302,7 +302,7 @@ See [HALO_CE_NETWORK_SPEC.md](../network/HALO_CE_NETWORK_SPEC.md) §3.4 & §5.1�
 | `0` | — | — | Active gameplay (`sv_map_reset` `0x17` valid only here). |
 | `1` | `7.0 s` (`210` ticks) | Broadcast `0x16 (1)` | Game Over / Pre-PGCR. Pause `0x0d` inputs. |
 | `2` | `5.0 s` (`150` ticks) | Broadcast `0x16 (2)` | PGCR Active. |
-| `3` | Configurable | Broadcast `0x16 (3)` | Post-PGCR / Ready to cycle via Channel 0 `0x21` (no GT2 teardown). |
+| `3` | Configurable | Broadcast `0x16 (3)` | Post-PGCR / Ready to cycle via Channel 1 `0x21` + Channel 0 `0x0a` (no GT2 teardown). |
 
 ### 5.3 `game_variant` Complete Field Layout (`0x005f5478`, `0xd8` bytes)
 

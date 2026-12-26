@@ -133,7 +133,7 @@ The game server listens on a single UDP socket (default port `2302`, configurabl
    | `0x68` | Control / Disconnect | empty (`0` B) | Signals connection close. |
 
 7. **Channels:**
-   - **Channel 0 (Pre-Game / Reliable Control):** Carries 12-bit-framed `network_game_messages_group` packets (challenge `0x04`, rejection `0x06`, begin game `0x0a`, join request `0x0e`, client loaded `0x1a`, and mid-session map rotation `0x21`).
+   - **Channel 0 (Pre-Game / Reliable Control):** Carries 12-bit-framed `network_game_messages_group` packets (challenge `0x04`, rejection `0x06`, begin game `0x0a`, join request `0x0e`, client loaded `0x1a`, and reconnect `0x21` `message_server_reconnect_packet`).
    - **Channel 1 (Reliable In-Game Bitstream):** Carries bitstream messages (`0x00`–`0x38`) for world snapshots, player lifecycle, chat, scoreboards, RCON, MOTD, and game-engine state transitions.
    - **Channel 2 (In-Game State Updates):** Carries high-frequency bitstream state updates (e.g., `0x0d` client inputs, `0x23`/`0x26`/`0x29`/`0x2a` player updates).
 8. **Priority & Reliability:** Control and lifecycle messages are sent reliably at priority `3` (RCON `0x38` uses priority `9`).
@@ -866,7 +866,7 @@ Gametype overrides: **Race** uses `0x16` (lap/flag progress), `0x20`–`0x25` (l
 - [ ] Process Channel 1 `0x22` and `0x21`, load map, and send Channel 0 class `5` ready packet.
 - [ ] Track world objects from `0x1c`–`0x20` (delete on `0x00`), players from `0x07`/`0x08`, combat/HUD from `0x18`, chat from `0x0f`, and scoreboards from `0x10`–`0x15`.
 - [ ] Stream `0x0d` input updates during `game_engine_state == 0`; pause `0x0d` on `0x16` (`1`/`2`/`3`).
-- [ ] On mid-session Channel 0 `0x21`, reset entity/delta/scoreboard/roster baselines and re-send ready **without** dropping GT2.
+- [ ] On mid-session Channel 1 `0x21` + Channel 0 `0x0a`, reset entity/delta/scoreboard/roster baselines and re-send ready **without** dropping GT2.
 - [ ] On `0x17` (`sv_map_reset`), reset local scoreboard/entity state on the current map.
 
 ### 6.2 Minimum Viable Server Checklist
@@ -881,7 +881,7 @@ Gametype overrides: **Race** uses `0x16` (lap/flag progress), `0x20`–`0x25` (l
 - [ ] Send Channel 1 `0x36` (MOTD), `0x1c`–`0x20` (active world objects), `0x07`/`0x15`/`0x08` (existing players), and active scoreboard (`0x10`–`0x14`).
 - [ ] Broadcast `0x07`/`0x15` for the new player to others, spawn their biped with `0x1d` + `0x08`.
 - [ ] Process `0x0d` inputs and stream `0x23`/`0x26`/`0x29`/`0x2a` state updates.
-- [ ] Implement `0x16` (`1` → `7.0s` → `2` → `5.0s` → `3`) and mid-session map rotation via Channel 0 `0x21` without dropping GT2.
+- [ ] Implement `0x16` (`1` → `7.0s` → `2` → `5.0s` → `3`) and mid-session map rotation via Channel 1 `0x21` + Channel 0 `0x0a` without dropping GT2.
 
 ---
 
