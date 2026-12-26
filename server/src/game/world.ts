@@ -114,6 +114,9 @@ export const VEHICLE_CONTACT_TIMER_TICKS = 60;
 export const VEHICLE_COLLISION_DAMAGE = Math.fround(1000.0);
 export const VEHICLE_FALL_TERM_VEL = Math.fround(0.3430028);
 export const VEHICLE_DISTANCE_DAMAGE = Math.fround(105.0);
+export const VEHICLE_HIT_ENV_DV_THRESHOLD = Math.fround(0.02); // 0x3ca3d70a (FUN_00526e80)
+export const VEHICLE_HIT_ENV_DV_SCALE = Math.fround(45.454544); // 0x4235d174 = 1 / 0.022f
+export const VEHICLE_HIT_ENV_DATUM = 0xe8d3075d; // globals\vehicle_hit_environment (fd+0x48)
 
 /** Verified `haloceded.exe` vehicle sync cadence defaults (ticks at 30 Hz, spec §4). */
 export const LOCAL_PLAYER_VEHICLE_UPDATE_RATE = 15; // 2.0 Hz / 0.5 s
@@ -2021,53 +2024,83 @@ export class WorldState {
   ): { t: number; point: Vec3; isHead: boolean } | null {
     const r = this.physics.bipedRadius + extraRadius;
     const h = this.getPillHeight(victim);
-    const minZ = victim.position.z;
-    const maxZ = victim.position.z + h;
+    const z0 = victim.position.z + r; // lower hemisphere center
+    const z1 = victim.position.z + Math.max(r, h - r); // upper hemisphere ("head") center
     const dx = end.x - origin.x;
     const dy = end.y - origin.y;
     const dz = end.z - origin.z;
+    const rSq = r * r;
 
-    // 2D circle test on XY plane with Z range overlap
+    let bestT = Infinity;
+
+    // 1. Cylinder shaft [z0, z1]
     const ox = origin.x - victim.position.x;
     const oy = origin.y - victim.position.y;
-    const a = dx * dx + dy * dy;
-    let t = -1;
-
-    if (a < 1e-10) {
-      if (ox * ox + oy * oy <= r * r && origin.z >= minZ && origin.z <= maxZ) {
-        t = 0;
+    const a2d = dx * dx + dy * dy;
+    if (a2d < 1e-10) {
+      if (ox * ox + oy * oy <= rSq && origin.z >= z0 && origin.z <= z1) {
+        bestT = 0;
       }
     } else {
-      const b = 2 * (ox * dx + oy * dy);
-      const c = ox * ox + oy * oy - r * r;
-      const disc = b * b - 4 * a * c;
+      const b2d = 2 * (ox * dx + oy * dy);
+      const c2d = ox * ox + oy * oy - rSq;
+      const disc = b2d * b2d - 4 * a2d * c2d;
       if (disc >= 0) {
         const sqrtDisc = Math.sqrt(disc);
-        const t0 = (-b - sqrtDisc) / (2 * a);
-        const t1 = (-b + sqrtDisc) / (2 * a);
+        const t0 = (-b2d - sqrtDisc) / (2 * a2d);
+        const t1 = (-b2d + sqrtDisc) / (2 * a2d);
         if (t0 <= 1 && t1 >= 0) {
           const cand = t0 >= 0 ? t0 : 0;
           const hz = origin.z + dz * cand;
-          if (hz >= minZ && hz <= maxZ) {
-            t = cand;
+          if (hz >= z0 && hz <= z1 && cand < bestT) {
+            bestT = cand;
           } else if (t1 >= 0 && t1 <= 1) {
             const hz1 = origin.z + dz * t1;
-            if (hz1 >= minZ && hz1 <= maxZ) {
-              t = t1;
+            if (hz1 >= z0 && hz1 <= z1 && t1 < bestT) {
+              bestT = t1;
             }
           }
         }
       }
     }
 
-    if (t < 0) return null;
-    const hitPoint: Vec3 = {
-      x: origin.x + dx * t,
-      y: origin.y + dy * t,
-      z: origin.z + dz * t,
+    // 2. Lower & upper hemisphere caps (true 3D capsule test, S-10)
+    const a3d = dx * dx + dy * dy + dz * dz;
+    const testSphereCap = (cz: number) => {
+      const oz = origin.z - cz;
+      if (a3d < 1e-10) {
+        if (ox * ox + oy * oy + oz * oz <= rSq && 0 < bestT) {
+          bestT = 0;
+        }
+        return;
+      }
+      const b = 2 * (ox * dx + oy * dy + oz * dz);
+      const c = ox * ox + oy * oy + oz * oz - rSq;
+      const disc = b * b - 4 * a3d * c;
+      if (disc < 0) return;
+      const sqrtDisc = Math.sqrt(disc);
+      const t0 = (-b - sqrtDisc) / (2 * a3d);
+      const t1 = (-b + sqrtDisc) / (2 * a3d);
+      if (t0 >= 0 && t0 <= 1 && t0 < bestT) {
+        bestT = t0;
+      } else if (t0 < 0 && t1 >= 0 && 0 < bestT) {
+        bestT = 0;
+      }
     };
-    const isHead = hitPoint.z >= victim.position.z + h - HEADSHOT_OFFSET_FROM_TOP;
-    return { t, point: hitPoint, isHead };
+    testSphereCap(z0);
+    if (z1 > z0 + 1e-6) {
+      testSphereCap(z1);
+    }
+
+    if (!Number.isFinite(bestT)) return null;
+    const hitPoint: Vec3 = {
+      x: origin.x + dx * bestT,
+      y: origin.y + dy * bestT,
+      z: origin.z + dz * bestT,
+    };
+    // Headshot classified against upper-sphere "head" material volume (coll+0x234)
+    const isHead = hitPoint.z >= z1 - 0.05;
+    return { t: bestT, point: hitPoint, isHead };
   }
 
   private applySplashDamage(
@@ -2701,15 +2734,43 @@ export class WorldState {
         if (prevSeatIndex >= 0 && prevSeatIndex < veh.occupants.length) {
           veh.occupants[prevSeatIndex] = null;
         }
-        // Place player at cleared exit offset beside the vehicle (left vector).
+        // Place player at transformed seat exit marker offset (`FUN_004e0810`),
+        // falling back to a cleared left offset when no marker offset is present.
         const lx = -veh.forward.y;
         const ly = veh.forward.x;
         const lLen = Math.hypot(lx, ly) || 1;
-        p.position = {
-          x: Math.fround(veh.position.x + (lx / lLen) * 1.2),
-          y: Math.fround(veh.position.y + (ly / lLen) * 1.2),
-          z: Math.fround(veh.position.z + 0.1),
-        };
+        const seat = veh.def.seats[prevSeatIndex];
+        if (seat?.exitOffset) {
+          const o = seat.exitOffset;
+          const ux = veh.up.x;
+          const uy = veh.up.y;
+          const uz = veh.up.z;
+          p.position = {
+            x: Math.fround(
+              veh.position.x +
+                veh.forward.x * o.x +
+                (lx / lLen) * o.y +
+                ux * o.z,
+            ),
+            y: Math.fround(
+              veh.position.y +
+                veh.forward.y * o.x +
+                (ly / lLen) * o.y +
+                uy * o.z,
+            ),
+            z: Math.fround(
+              veh.position.z +
+                veh.forward.z * o.x +
+                uz * o.z,
+            ),
+          };
+        } else {
+          p.position = {
+            x: Math.fround(veh.position.x + (lx / lLen) * 1.2),
+            y: Math.fround(veh.position.y + (ly / lLen) * 1.2),
+            z: Math.fround(veh.position.z + 0.1),
+          };
+        }
       }
       const exitPosition: Vec3 = { x: p.position.x, y: p.position.y, z: p.position.z };
       p.prevPosition = { x: exitPosition.x, y: exitPosition.y, z: exitPosition.z };
@@ -2796,25 +2857,44 @@ export class WorldState {
       const driverId = v.occupants[0] ?? null;
       const driver = driverId !== null ? this.players.get(driverId) : undefined;
 
+      const prevVx = v.velocity.x;
+      const prevVy = v.velocity.y;
+      const prevVz = v.velocity.z;
+      let hadGroundContact = false;
+
       // Flipping sequence (`FUN_00522e40`)
       if ((v.flags & VEHICLE_FLAG_FLIPPING) !== 0) {
         const dirSign = v.flipDir === 2 || v.flipDir === 4 ? 0.3 : -0.3;
         const rawRate = v.up.z * -2.0;
         const clampedRate = Math.max(def.flipMin, Math.min(def.flipMax, rawRate));
         const rate = Math.fround(clampedRate * dirSign);
+        const ax = v.forward.x;
+        const ay = v.forward.y;
+        const az = v.forward.z;
         v.angularVelocity = {
-          x: Math.fround(v.forward.x * rate),
-          y: Math.fround(v.forward.y * rate),
-          z: 0,
+          x: Math.fround(ax * rate),
+          y: Math.fround(ay * rate),
+          z: Math.fround(az * rate),
         };
-        // Smoothly rotate up vector toward world +Z over the flip sequence.
-        const nextUpZ = Math.min(1.0, Math.fround(v.up.z + 0.08));
-        const rem = Math.sqrt(Math.max(0, 1 - nextUpZ * nextUpZ));
-        const hLen = Math.hypot(v.up.x, v.up.y);
+        // Integrate up vector via angular velocity cross up (fallback upright nudge if rate ~ 0)
+        const dux = v.angularVelocity.y * v.up.z - v.angularVelocity.z * v.up.y;
+        const duy = v.angularVelocity.z * v.up.x - v.angularVelocity.x * v.up.z;
+        const duz = v.angularVelocity.x * v.up.y - v.angularVelocity.y * v.up.x;
+        let nextUpX = Math.fround(v.up.x + dux);
+        let nextUpY = Math.fround(v.up.y + duy);
+        let nextUpZ = Math.fround(v.up.z + duz);
+        if (nextUpZ <= v.up.z + 0.01) {
+          nextUpZ = Math.min(1.0, Math.fround(v.up.z + Math.max(0.08, Math.abs(rate))));
+          const rem = Math.sqrt(Math.max(0, 1 - nextUpZ * nextUpZ));
+          const hLen = Math.hypot(nextUpX, nextUpY);
+          nextUpX = hLen > 1e-4 ? Math.fround((nextUpX / hLen) * rem) : 0;
+          nextUpY = hLen > 1e-4 ? Math.fround((nextUpY / hLen) * rem) : 0;
+        }
+        const upLen = Math.hypot(nextUpX, nextUpY, nextUpZ) || 1;
         v.up = {
-          x: hLen > 1e-4 ? Math.fround((v.up.x / hLen) * rem) : 0,
-          y: hLen > 1e-4 ? Math.fround((v.up.y / hLen) * rem) : 0,
-          z: nextUpZ,
+          x: Math.fround(nextUpX / upLen),
+          y: Math.fround(nextUpY / upLen),
+          z: Math.fround(nextUpZ / upLen),
         };
         if (def.type === VEHICLE_TYPE_TANK) {
           const dot = v.velocity.x * v.forward.x + v.velocity.y * v.forward.y + v.velocity.z * v.forward.z;
@@ -2946,13 +3026,60 @@ export class WorldState {
         }
       }
 
-      // Integrate position
+      // Integrate position & evaluate mass-point ground/antigrav contact (S-07)
       v.position.x = Math.fround(v.position.x + v.velocity.x);
       v.position.y = Math.fround(v.position.y + v.velocity.y);
       v.position.z = Math.fround(v.position.z + v.velocity.z);
       if (floorSample && v.position.z < floorSample.z && def.type !== VEHICLE_TYPE_GHOST) {
         v.position.z = floorSample.z;
         v.velocity.z = 0;
+        hadGroundContact = true;
+      } else if (phys && phys.massPoints && phys.massPoints.length > 0) {
+        const lx = -v.forward.y;
+        const ly = v.forward.x;
+        const lLen = Math.hypot(lx, ly) || 1;
+        for (const mp of phys.massPoints) {
+          const wx = v.position.x + v.forward.x * mp.position.x + (lx / lLen) * mp.position.y;
+          const wy = v.position.y + v.forward.y * mp.position.x + (ly / lLen) * mp.position.y;
+          const wz = v.position.z + mp.position.z;
+          const mpFloor = this.floorSampler
+            ? this.floorSampler.sampleFloor(wx, wy, wz + 0.5, 1.0)
+            : floorSample;
+          const fz = mpFloor ? mpFloor.z : 0;
+          if (wz - mp.radius <= fz + 0.01) {
+            hadGroundContact = true;
+            break;
+          }
+        }
+      } else if (floorSample && v.position.z <= floorSample.z + 0.01) {
+        hadGroundContact = true;
+      }
+
+      // Vehicle-environment collision damage (`FUN_00526e80`: dv > 0.02f)
+      if (hadGroundContact) {
+        const dv = Math.hypot(
+          v.velocity.x - prevVx,
+          v.velocity.y - prevVy,
+          v.velocity.z - prevVz,
+        );
+        if (dv > VEHICLE_HIT_ENV_DV_THRESHOLD) {
+          const scale = Math.max(
+            0,
+            Math.min(1, (dv - VEHICLE_HIT_ENV_DV_THRESHOLD) * VEHICLE_HIT_ENV_DV_SCALE),
+          );
+          if (scale > 0) {
+            for (const occId of v.occupants) {
+              if (occId === null) continue;
+              const occ = this.players.get(occId);
+              if (occ && !occ.dead) {
+                this.applyDamage(occ, Math.fround(0), {
+                  cause: "fall",
+                  damageDefinition: VEHICLE_HIT_ENV_DATUM,
+                });
+              }
+            }
+          }
+        }
       }
 
       // Falling-vehicle terminal velocity (`FUN_00522e40`)

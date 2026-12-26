@@ -638,6 +638,8 @@ export const DEFAULT_COMBAT_CONFIG: MapCombatConfig = buildDefaultCombatConfig()
 export interface VehicleSeatDef {
   flags: number; // +0x00 uint32
   label: string; // +0x04 char[32]
+  marker?: string; // +0x24 char[32] seat exit marker name (FUN_004e0810)
+  exitOffset?: Vec3; // Optional local-space exit offset resolved from marker
 }
 
 export interface PoweredMassPointDef {
@@ -2508,9 +2510,12 @@ export function parseMapVehicles(buf: Buffer): MapVehicleData {
             for (let s = 0; s < seatCount; s++) {
               const so = seatOff + s * 0x11c;
               if (so + 0x24 > buf.length) break;
+              const marker =
+                so + 0x44 <= buf.length ? readFixedCString(so + 0x24, 32) : "";
               seats.push({
                 flags: buf.readUInt32LE(so + 0x00),
                 label: readFixedCString(so + 0x04, 32),
+                marker: marker || undefined,
               });
             }
           }
@@ -4522,6 +4527,18 @@ export class SbspFloorSampler {
       };
     }
 
+    // Synthetic extra contact when active plane count >= 2 (FUN_004f00f0)
+    if (normals.length >= 2 && hits.length < MAX_SLIDE_ITERATIONS) {
+      hits.push({
+        nx: 0,
+        ny: 0,
+        nz: 1,
+        source: "synthetic_up",
+        isInterior: false,
+        surfaceFlags: 0,
+      });
+    }
+
     const clipped = clipVelocityAgainstPlanes(sweepDisp, normals);
     return {
       x: curX,
@@ -4554,7 +4571,11 @@ export class SbspFloorSampler {
     pillHeight = DEFAULT_STANDING_HEIGHT,
     includeWalkableFloors = true,
     dynamicCapsules?: readonly DynamicCapsuleObstacle[],
+    prevGroundNormal?: CeilingNormal,
   ): PillCollisionResult {
+    const MAX_PRIMS_PER_TYPE = 256; // FUN_004ee4f0 per-type primitive buffer cap
+    const LEDGE_DOT_THRESHOLD = Math.fround(0.053333335); // 0x3d5a740e = 1.6 / 30
+    const LEDGE_VEL_NUDGE = Math.fround(-0.033333335); // 0xbd088889 = -1.0 / 30
     const normals: CeilingNormal[] = [];
     const hits: PillHit[] = [];
 
@@ -4735,6 +4756,18 @@ export class SbspFloorSampler {
             bestIsInterior = resHi.isInterior;
             bestSurfaceFlags = t.surfaceFlags ?? 0;
           }
+
+          // Vertical cylinder segment [lowerStart, upperStart] midpoint vs triangle (S-06)
+          const midOff = (footOffset + headOffset) * 0.5;
+          const midStart: Vec3 = { x: posX, y: posY, z: posZ + midOff };
+          const resMid = testSphereAgainstTri(midStart, disp, midOff, t);
+          if (resMid && (!bestHit || isBetterCapsuleHit(resMid.hit, bestHit))) {
+            bestHit = resMid.hit;
+            bestIsCeiling = isCeiling;
+            bestSource = t.source;
+            bestIsInterior = resMid.isInterior;
+            bestSurfaceFlags = t.surfaceFlags ?? 0;
+          }
         }
       };
 
@@ -4754,47 +4787,55 @@ export class SbspFloorSampler {
         this.floorQueryStamp = 1;
       }
 
-      // 1. Ceiling/underside grid
+      // 1. Ceiling/underside grid (capped at 256 primitives matching FUN_004ee4f0)
       if (this.ceilingTriangles.length > 0) {
-        for (let cx = minCx; cx <= maxCx; cx++) {
+        let ceilTested = 0;
+        outerCeil: for (let cx = minCx; cx <= maxCx; cx++) {
           for (let cy = minCy; cy <= maxCy; cy++) {
             const bucket = this.ceilingGrid.get(packCellKey(cx, cy));
             if (!bucket) continue;
             for (let b = 0; b < bucket.length; b++) {
+              if (ceilTested >= MAX_PRIMS_PER_TYPE) break outerCeil;
               const idx = bucket[b];
               if (this.ceilSeenStamps[idx] === this.ceilQueryStamp) continue;
               this.ceilSeenStamps[idx] = this.ceilQueryStamp;
+              ceilTested++;
               testCapsuleTri(this.ceilingTriangles[idx], true);
             }
           }
         }
       }
 
-      // 2. Wall grid
+      // 2. Wall grid (capped at 256 primitives matching FUN_004ee4f0)
       if (this.wallTriangles.length > 0) {
-        for (let cx = minCx; cx <= maxCx; cx++) {
+        let wallTested = 0;
+        outerWall: for (let cx = minCx; cx <= maxCx; cx++) {
           for (let cy = minCy; cy <= maxCy; cy++) {
             const bucket = this.wallGrid.get(packCellKey(cx, cy));
             if (!bucket) continue;
             for (let b = 0; b < bucket.length; b++) {
+              if (wallTested >= MAX_PRIMS_PER_TYPE) break outerWall;
               const idx = bucket[b];
               if (this.seenStamps[idx] === this.queryStamp) continue;
               this.seenStamps[idx] = this.queryStamp;
               const t = this.wallTriangles[idx];
               if (t.nz < -1e-4) continue;
+              wallTested++;
               testCapsuleTri(t, false);
             }
           }
         }
       }
 
-      // 3. Floor grid
+      // 3. Floor grid (capped at 256 primitives matching FUN_004ee4f0)
       if (includeWalkableFloors && this.triangles.length > 0) {
-        for (let cx = minCx; cx <= maxCx; cx++) {
+        let floorTested = 0;
+        outerFloor: for (let cx = minCx; cx <= maxCx; cx++) {
           for (let cy = minCy; cy <= maxCy; cy++) {
             const bucket = this.floorGrid.get(packCellKey(cx, cy));
             if (!bucket) continue;
             for (let b = 0; b < bucket.length; b++) {
+              if (floorTested >= MAX_PRIMS_PER_TYPE) break outerFloor;
               const idx = bucket[b];
               if (this.floorSeenStamps[idx] === this.floorQueryStamp) continue;
               this.floorSeenStamps[idx] = this.floorQueryStamp;
@@ -4804,6 +4845,7 @@ export class SbspFloorSampler {
               const triMaxZ = Math.max(t.az, t.bz, t.cz) + 1e-4;
               if (maxZ < triMinZ || minZ > triMaxZ) continue;
               const n = computeUpwardUnitNormal(t);
+              floorTested++;
               testCapsuleTri(
                 {
                   minX: t.minX,
@@ -4972,6 +5014,18 @@ export class SbspFloorSampler {
         hits,
         activePlaneCount: 0,
       };
+    }
+
+    // Synthetic extra contact when active plane count >= 2 (FUN_004f00f0)
+    if (normals.length >= 2 && hits.length < MAX_SLIDE_ITERATIONS) {
+      hits.push({
+        nx: 0,
+        ny: 0,
+        nz: 1,
+        source: "synthetic_up",
+        isInterior: false,
+        surfaceFlags: 0,
+      });
     }
 
     // Velocity-vs-displacement separation: project the ORIGINAL full-tick sweepDisp
