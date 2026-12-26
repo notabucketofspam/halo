@@ -4,7 +4,9 @@
 **Target:** Halo: Combat Evolved PC Retail / Dedicated Server (`haloce.exe` / `haloceded.exe`, build 1.0.10 / `bloodgulch.map`)  
 **Scope:** 30 Hz biped simulation tick order, `0x23` reconciliation loop, runtime globals and struct offsets, `matg`/`cyborg_mp` tag constants, per-tick movement/slope/jump/crouch rules, `sbsp` + `scnr`/`scen`/`coll` collision geometry, and known parity gaps.
 
-> **Companion Spec:** See [HALO_CE_NETWORK_SPEC.md](../network/HALO_CE_NETWORK_SPEC.md) for GT2 transport, bitstream codecs (`0x0d`, `0x15`, `0x23`, `0x26`, `0x29`), and wire framing.  
+> **Companion Specs (3-Pillar Architecture):**  
+> - [HALO_CE_NETWORK_SPEC.md](../network/HALO_CE_NETWORK_SPEC.md) — GT2 transport, bitstream codecs (`0x0d`, `0x15`, `0x23`, `0x26`, `0x29`), and wire framing.  
+> - [HALO_CE_GAMEPLAY_SPEC.md](../gameplay/HALO_CE_GAMEPLAY_SPEC.md) — Vitality, shields & damage, weapons/melee/grenades, pickups/powerups, spawning/despawn/respawn, gametypes, and match lifecycle.  
 > **Primary Implementation & Tests:** [world.ts](../../server/src/game/world.ts), [bsp.ts](../../server/src/game/bsp.ts), [messages.ts](../../server/src/game/messages.ts), [phase3.test.ts](../../server/test/phase3.test.ts), [bsp.test.ts](../../server/test/bsp.test.ts).
 
 ---
@@ -308,7 +310,44 @@ Biped collision volume: radius `r = 0.2` (`bipd+0x42c`), height `h = 0.7 * (1 - 
 
 ---
 
-## 6. Known Parity Gaps / Open Work
+## 6. Vehicle 30 Hz Physics, Collision & Splatters
+
+Consolidated from [11_vehicles_physics_and_sync.md](11_vehicles_physics_and_sync.md) and [14_match_lifecycle_and_remaining_constants.md](14_match_lifecycle_and_remaining_constants.md).
+
+- **`vehi` / `phys` simulation (`FUN_00522e40` → `FUN_004f1180`):** Fixed `30 Hz` (`TICK_DT = 1/30`, `0x3d088889`). Object type vtable `'vehi'` at `0x005ac648` (`+0x34` = `FUN_00522e40`). Dispatches by `vehi+0x2f4`: `0` Tank (`FUN_00524ab0`), `1` Jeep (`FUN_00524c20`), `2` Boat (`FUN_00524d40`), `3` Plane (`FUN_00525050`), `4` Ghost (`FUN_00525420`), `5` Banshee (`FUN_00525e30`), `6` Turret (`FUN_004f1180`).
+- **Mass-point & antigravity spring-damper integration:** Each `mass_point` (`phys+0x74`, stride `0x80`) computes world position and point velocity `v + cross(w, r)`. For `powered_mass_points` (`phys+0x68`, stride `0x80`) with `flags & 0x40` (Ghost/Banshee), raycasts down to `ag_height` and applies spring-damper force from `ag_strength` / `ag_damp_frac`; world contacts apply `ground_friction` / `ground_damp_frac`.
+- **Flip angular impulse (`FUN_00522e40`):** `obj+0x4cc & 0x10` (active), `obj+0x4d1` (`flip_dir` `1..4`), `obj+0x4d2` (`flip_timer`, aborts after **`30` ticks** / `1.0 s`). Stops early once **`up.z >= 0.9f`** (`0x3f666666`). Applies `dir_sign = ±0.3f` (`0x3e99999a`) × `clamp(up.z * -2.0f, vehi+0x340, vehi+0x344)` along `forward` or `cross(up, forward)`.
+- **Vehicle-environment collision (`FUN_00526e80`):** Reads `matg+0x188` `fd+0x48` (`globals\vehicle_hit_environment`, `0xe8d3075d`). Computes `dv = ||v_curr - v_prev||`; threshold **`dv > 0.02f`** (`0x3ca3d70a`), scale `clamp((dv - 0.02f) * 45.454544f, 0.0f, 1.0f)`.
+- **Vehicle-vs-biped splatter physics (`FUN_004f24b0`):**
+  - Pre-damage push impulse via `FUN_0050bfc0()`: `dir = normalize(normalize(biped - veh) + (0, 0, 0.8f))`, `spd = max(||v_veh||, 0.1f)`, `push = (dir * spd + v_veh) * 0.5f`.
+  - **Anti-splatter cooldown:** Same vehicle (`biped+0x32c`) within **`90` ticks** (`3.0 s`) deals no damage.
+  - **No-damage threshold:** If **both** `||v_veh|| <= 0.06666667f` (`2.0/30` wu/tick) **and** `||v_biped - v_veh||² <= 0.0011111111f` (`(1.0/30)²`), returns with no damage. Otherwise applies `globals\vehicle_collision` (`fd+0x68`, `1000.0f`).
+  - **Attribution timer:** `obj+0x4d3` = `60` ticks (`2.0 s`, `FUN_0050eff0`).
+
+---
+
+## 7. Projectile & Grenade Ballistics
+
+Consolidated from [12_weapons_projectiles_and_melee.md](12_weapons_projectiles_and_melee.md). See [HALO_CE_GAMEPLAY_SPEC.md](../gameplay/HALO_CE_GAMEPLAY_SPEC.md) §2 for weapon/damage/fuse tables.
+
+- **Per-tick integration (`'proj'`, vtable `0x005aca30`, `FUN_004aa9f0`):** Compiled `.map` tags store `proj+0x1e4` (`initial_velocity`) and `proj+0x1e8` (`final_velocity`) already in **wu/tick** (`wu/s ÷ 30`). Each tick applies `vel.z -= GRAVITY_PER_TICK_SQ * proj.air_gravity_scale` (`proj+0x1e0`), sweeps the segment `[prev_pos, prev_pos + vel]` against `sbsp`, `scen` `coll`, and dynamic `bipd`/`vehi` capsules, and decelerates toward `final_velocity` when no hit occurs.
+- **Grenade throw velocity (`FUN_00520380`):** Spawns along unit aiming vector (`obj+0x23c..0x244`) at **`*(float*)(bipd + 0x2c0) * (1/30)`** (`0x3d088889`). For `cyborg_mp` (`bipd+0x2c0 = 10.0f`), base throw speed is **`0.33333334f` wu/tick (`0x3eaaaaab`)** with no `+0.05` Z boost. Partial/dropped throws blend toward `0.02..0.04666667` wu/tick.
+
+---
+
+## 8. Damage Knockback & Impulse (`FUN_004dc790`, `FUN_0050bfc0`, `FUN_00523c10`)
+
+Consolidated from [14_match_lifecycle_and_remaining_constants.md](14_match_lifecycle_and_remaining_constants.md).
+
+- **Impulse direction & magnitude (`FUN_004dc790`):**
+  - If `obj_tag+0x20 > 0.0001f`: `dir = normalize(damage_dir.x, damage_dir.y, damage_dir.z + 0.45f)` (`0x3ee66666` vertical lift bias), `mag = (obj_tag+0x20) * (jpt!+0x1f4) * (1/30)`, `impulse = dir * mag`.
+- **Biped (`FUN_0050bfc0`):** Alive bipeds (`(obj+0x106 & 4) == 0`) take **`0.5×`** impulse; sets `obj+0x4cc |= 0x03` (`airborne | slipping`). Dead bipeds add random angular velocity scaled by `||impulse|| * (π/2)`.
+- **Vehicle (`FUN_00523c10`):** Applies **`2×`** impulse when `jpt!+0x1c8 & 0x20` is set. Adds `vel += impulse` and `ang_vel += normalize(up × impulse) * (||up × impulse|| * π)` (`0x40490fdb`).
+- **Blood Gulch `jpt!+0x1f4` (`instantaneous_acceleration`):** Rocket explosion `6.0` (`0x40c00000`), Frag explosion `4.0` (`0x40800000`), Plasma explosion/attached `4.0` (`0x40800000`), `cyborg\melee` fallback `1.5` (`0x3fc00000`), MP weapon melee / bullets / `vehicle_collision` `0.0`.
+
+---
+
+## 9. Known Parity Gaps / Open Work
 
 ### Recently Resolved (Matches `haloceded.exe` `FUN_0050eff0` → `FUN_00510ff0` → `FUN_004f08f0`/`FUN_004f00f0` → `FUN_00510cb0`/`FUN_00510d10`)
 
@@ -338,7 +377,7 @@ Biped collision volume: radius `r = 0.2` (`bipd+0x42c`), height `h = 0.7 * (1 - 
 - ✅ **Health, Shields, Fall Damage & Respawn Network Sync:** Implemented `0x0b` (damage event, 209b), `0x0c` (unit health/shield/state update, 160b), and `0x18` (kill/death/suicide HUD event, 69b) codecs in `messages.ts`; added per-tick lifecycle events (`damaged`, periodic `vitality` recharge, `died`, `respawned` with fresh biped `objectIndex` allocation and `0x23` baseline reset) and callback hooks on `WorldState`; wired `0x0b`, `0x0c`, `0x18`, `0x15`, `0x00`, `0x1d`, and `0x08` emission in `index.ts`. Covered by `server/test/vitality_net.test.ts`.
 - ✅ **Dynamic `scnr+0x354` Spawn Points:** `parseMapSpawnPoints(buf)` in [bsp.ts](../../server/src/game/bsp.ts) parses all `scnr+0x354` (`player_starting_locations`, stride `0x34`) entries including `x/y/z`, `facing`, `teamIndex`, `bspIndex`, and `type0..type3`. `WorldState` consumes the loaded map's spawn points automatically (retaining `BLOODGULCH_SPAWN_POINTS` only as the unit-test fallback when no `.map` is loaded).
 - ✅ **Dynamic `matg`/`bipd` Physics Constant Loading:** `parseMapPhysicsConfig(buf)` in [bsp.ts](../../server/src/game/bsp.ts) extracts the 9 `matg+0x170` movement floats (`+0x34..+0x54`), `matg+0x188` (`falling_damage`, ptr `+0x18c`, `+0x8c..+0x94`), and multiplayer `bipd` constants (`+0x364`, `+0x370`, `+0x3b4`, `+0x3d4..+0x3e4`, `+0x400..+0x404`, `+0x424..+0x42c`, `+0x4cc..+0x4e0` via `matg+0x164` entry `+0x10` with fallback to `characters\cyborg_mp\cyborg_mp` and `matg+0x170+0x00`), passed into `WorldState` as `BipedPhysicsConfig`. Verified byte-for-byte identical across all 29 MP maps in `maps/` and matching the exact IEEE-754 hex constants in [07_tag_hex_and_runtime_globals_reference.md](07_tag_hex_and_runtime_globals_reference.md).
-- ✅ **Multi-Map Test Coverage:** Added [multimap.test.ts](../../server/test/multimap.test.ts) covering all 39 scenario `.map` files in `maps/` (19 retail MP, 10 campaign with auto `structure_bsps` selection for `b40`/`c40`, custom `tube.map`, and 9 `cursed-*.map` mods) plus graceful handling of the 4 non-playable resource/UI maps (`bitmaps.map`, `loc.map`, `sounds.map`, `ui.map`). Validates `.map` header/bounds hardening, spawn settling, 60-tick movement/jump/crouch bounds & velocity invariants, real ladder climbing (`surfaceFlags & 0x04`), `two_sided` + `invisible` clip walls, and exact `bloodgulch.map` IEEE-754 hex parity. All raw `.map` IEEE-754 hex encodings, the `FUN_00510ac0` `landing_duration` formula, and cross-binary §2 runtime global/offset verification are complete in [07_tag_hex_and_runtime_globals_reference.md](07_tag_hex_and_runtime_globals_reference.md) (passes `01_`–`10_`).
+- ✅ **Multi-Map Test Coverage:** Added [multimap.test.ts](../../server/test/multimap.test.ts) covering all 39 scenario `.map` files in `maps/` (19 retail MP, 10 campaign with auto `structure_bsps` selection for `b40`/`c40`, custom `tube.map`, and 9 `cursed-*.map` mods) plus graceful handling of the 4 non-playable resource/UI maps (`bitmaps.map`, `loc.map`, `sounds.map`, `ui.map`). Validates `.map` header/bounds hardening, spawn settling, 60-tick movement/jump/crouch bounds & velocity invariants, real ladder climbing (`surfaceFlags & 0x04`), `two_sided` + `invisible` clip walls, and exact `bloodgulch.map` IEEE-754 hex parity. All raw `.map` IEEE-754 hex encodings, the `FUN_00510ac0` `landing_duration` formula, and cross-binary §2 runtime global/offset verification are complete across all 14 RE docs (`01_`–`14_`) and Phases 1–10B.
 - ✅ **Phase 8A Combat Simulation (Weapons, Projectiles, Melee & Grenades):** See [12_weapons_projectiles_and_melee.md](12_weapons_projectiles_and_melee.md). Implemented `parseMapCombatConfig` (`weap`, `proj`, `jpt!`) and `raycastWorld` on `SbspFloorSampler` in [bsp.ts](../../server/src/game/bsp.ts); added weapon inventory, reload/cooldown/heat state, `0x0d` combat `control_flags` handling, 30 Hz swept projectile ballistics & headshots, melee/back-smack attacks, and Frag/Plasma grenade physics in [world.ts](../../server/src/game/world.ts). Covered by [combat.test.ts](../../server/test/combat.test.ts).
 - ✅ **Phase 8B Weapons, Projectiles, Melee & Grenades Network Sync:** Added `0x03`, `0x0a`, `0x1b`, `0x1f`, and `0x20` encoders/decoders in [messages.ts](../../server/src/game/messages.ts) (plus `angular_velocity` in [codecs.ts](../../server/src/net/codecs.ts)); allocated per-weapon `objectIndex` handles on spawn/respawn, upgraded `damaged`/`died` with `attackerId` and kill/betrayal/suicide scoreboard attribution, and emitted `weapon_swapped`, `melee_attack`, `grenade_thrown`, and `projectile_detonated` lifecycle events in [world.ts](../../server/src/game/world.ts); wired `0x20`, `0x1b`, `0x0a`, `0x1f`, `0x00`, `0x0b`, `0x0c`, `0x18`, and `0x15` broadcasts in [index.ts](../../server/src/index.ts). Covered by [combat_net.test.ts](../../server/test/combat_net.test.ts).
 - ✅ **Phase 9A Vehicle Simulation (`scnr+0x240`, `vehi`, `phys`):** See [11_vehicles_physics_and_sync.md](11_vehicles_physics_and_sync.md). Implemented `parseMapVehicles` (`scnr+0x240`/`0x24c`, `vehi`, `phys`) in [bsp.ts](../../server/src/game/bsp.ts) and exposed `vehicles` on `MapPhysicsData` / `SbspFloorSampler`. Added `VehicleWorldState`, seat entry/exit & flipping (`0x0d` `control_flags & 0x0040`), 30 Hz Warthog/Scorpion/Ghost/Banshee physics (`stepVehicles`), falling-vehicle terminal velocity (`globals\distance` `105.0`), and vehicle-vs-biped splatters (`globals\vehicle_collision` `1000.0`) with 60-tick contact attribution in [world.ts](../../server/src/game/world.ts). Covered by [vehicles.test.ts](../../server/test/vehicles.test.ts).
