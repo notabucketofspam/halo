@@ -154,7 +154,12 @@ if (0.0001f < *(float *)(iVar3 + 0x20)) {  // default_acceleration_scale
 - **Active Camo state (`FUN_00457a70` in `haloceded.exe`):**
   - `obj+0x37c` (`float`): active camo level (`1.0f` `0x3f800000` = fully cloaked, `0.0f` = visible).
   - `obj+0x204` bit `0x10`: active camo enabled flag; bit `0x20`: set when re-applying while already active.
-- **Active Camo break:** `jpt!+0x1e0` (`active_camouflage_damage`, verified in §2.4) scales opacity break on damage (e.g., `1.0f` full break for sniper/rocket/plasma grenade, `0.60f` for frag, `0.45f` for pistol). *(Exact weapon-fire camo penalty and per-tick recovery rate on `obj+0x37c` remain pending further RE trace in `haloceded.exe`.)*
+- **Active Camo per-tick recovery & decay (`FUN_00514540`, `0x00514979..0x005149ca`):**
+  - **Recovery** (while active): adds **`+0.008333334f` (`0x3c088889`, `1/120`) per tick** (`0.0f` → `1.0f` in **`120` ticks = `4.0 s`** at 30 Hz), or `*(float *)(unit_tag + 0x4d0)` if non-zero. Clamps at `1.0f` (`0x3f800000`) and clears `word [obj+0x422] = 0`.
+  - **Decay** (when inactive): subtracts **`0.008333334f` (`0x3c088889`, `1/120`) per tick**, clamped at `0.0f`.
+- **Active Camo weapon-fire break (`FUN_00519430`, `0x00519509..0x0051953c`):**
+  - When `obj+0x204 & 0x10` is set, subtracts `*(float *)(trigger_def + 0x1c)` (per-trigger firing penalty) from `obj+0x37c`, clamped at `0.0f`.
+- **Active Camo damage break:** `jpt!+0x1e0` (`active_camouflage_damage`, verified in §2.4) scales opacity break on damage (e.g., `1.0f` full break for sniper/rocket/plasma grenade, `0.60f` for frag, `0.45f` for pistol).
 
 ---
 
