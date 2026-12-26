@@ -151,7 +151,10 @@ if (0.0001f < *(float *)(iVar3 + 0x20)) {  // default_acceleration_scale
 - **Overshield decay (`FUN_004d9fb0` in `haloceded.exe`):**
   - In multiplayer (`DAT_005f5554 != 0`), when `obj+0xe4 > 1.0f` and not charging, subtracts **`0.00074074074f` (`0x3a422e45`, `1/1350`) per tick** (`3.0f` → `1.0f` in **`2700` ticks = `90.0 s`**). Note that this hardcoded tick rate differs from the `eqip+0x30c` tag duration (`60.0 s` / `1800` ticks).
 - **Shield damage tracker decay (`FUN_004d9fb0`):** `obj+0xec..0xf8` recent-damage visual trackers decay at **`-0.016666668f` (`0x3c888889`, `-1/60`) per tick** once active (`obj+0xfc` / `obj+0x100` != `-1`).
-- **Active Camo break:** `jpt!+0x1e0` (`active_camouflage_damage`, verified in §2.4) scales opacity break on damage (e.g., `1.0f` full break for sniper/rocket/plasma grenade, `0.60f` for frag, `0.45f` for pistol). *(Weapon-fire camo penalty and per-tick recovery rate remain pending further RE trace in `haloceded.exe`.)*
+- **Active Camo state (`FUN_00457a70` in `haloceded.exe`):**
+  - `obj+0x37c` (`float`): active camo level (`1.0f` `0x3f800000` = fully cloaked, `0.0f` = visible).
+  - `obj+0x204` bit `0x10`: active camo enabled flag; bit `0x20`: set when re-applying while already active.
+- **Active Camo break:** `jpt!+0x1e0` (`active_camouflage_damage`, verified in §2.4) scales opacity break on damage (e.g., `1.0f` full break for sniper/rocket/plasma grenade, `0.60f` for frag, `0.45f` for pistol). *(Exact weapon-fire camo penalty and per-tick recovery rate on `obj+0x37c` remain pending further RE trace in `haloceded.exe`.)*
 
 ---
 
