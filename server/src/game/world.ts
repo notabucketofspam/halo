@@ -18,15 +18,23 @@ import {
 import {
   DEFAULT_BIPED_PHYSICS_CONFIG,
   DEFAULT_COMBAT_CONFIG,
+  NETGAME_FLAG_CTF_FLAG,
+  NETGAME_FLAG_KING_HILL,
+  NETGAME_FLAG_ODDBALL,
   NETGAME_FLAG_TELEPORT_FROM,
   NETGAME_FLAG_TELEPORT_TO,
   SURFACE_FLAG_CLIMBABLE,
   type BipedPhysicsConfig,
   type DynamicCapsuleObstacle,
+  type EquipmentKind,
   type FloorSample,
+  type GametypeFlag,
+  type ItemPermutationDef,
   type MapCombatConfig,
+  type MapEquipmentData,
   type MapSpawnPoint,
   type MapVehicleData,
+  type NetgameEquipmentSpawn,
   type PillHit,
   type ProjectileDef,
   type SbspFloorSampler,
@@ -111,6 +119,59 @@ export const VEHICLE_DISTANCE_DAMAGE = Math.fround(105.0);
 export const LOCAL_PLAYER_VEHICLE_UPDATE_RATE = 15; // 2.0 Hz / 0.5 s
 export const REMOTE_PLAYER_VEHICLE_UPDATE_RATE = 15; // 2.0 Hz / 0.5 s
 export const VEHICLE_INCREMENTAL_RATE = 4; // 7.5 Hz / 0.133 s
+
+// Phase 10A: Pickups, powerups, speed multipliers & gametype rules
+export const EQUIPMENT_PICKUP_RADIUS = Math.fround(0.6);
+export const OVERSHIELD_MAX_VITALITY = Math.fround(3.0); // 225.0 raw shields
+export const OVERSHIELD_CHARGE_TICKS = 30; // brief immunity/charge-up window
+export const OVERSHIELD_DECAY_PER_TICK = Math.fround(2.0 / 1800.0); // slow decay from 3.0 -> 1.0 over ~60s
+export const ACTIVE_CAMO_DURATION_TICKS = 1800; // 60s at 30 Hz
+export const ACTIVE_CAMO_BROKEN_TICKS = 30; // ~1s break on fire/damage
+export const ODDBALL_SCORE_INTERVAL_TICKS = 150; // 5.0s at 30 Hz (`FUN_0046f010`)
+export const CTF_FLAG_PICKUP_RADIUS = Math.fround(0.8);
+export const CTF_FLAG_AUTO_RESET_TICKS = 900; // 30s at 30 Hz
+export const KOTH_HILL_RADIUS = Math.fround(3.5);
+export const KOTH_SCORE_TICKS_PER_SECOND = 30;
+
+export type GametypeMode = "slayer" | "ctf" | "oddball" | "koth";
+export type OddballSpeedMode = "slow" | "normal" | "fast";
+
+export interface EquipmentSpawnerState {
+  index: number;
+  objectIndex: number;
+  spawn: NetgameEquipmentSpawn;
+  active: boolean;
+  respawnTicks: number;
+  activePermutation: ItemPermutationDef | null;
+  activeWeaponDef: WeaponDef | null;
+  activeWeaponAmmoLoaded: number;
+  activeWeaponAmmoReserve: number;
+}
+
+export interface CtfFlagState {
+  team: number;
+  homePosition: Vec3;
+  position: Vec3;
+  carrierPlayerIndex: number | null;
+  atHome: boolean;
+  dropResetTicks: number;
+}
+
+export interface OddballState {
+  homePosition: Vec3;
+  position: Vec3;
+  carrierPlayerIndex: number | null;
+}
+
+export interface KothState {
+  hills: Vec3[];
+  activeHillIndex: number;
+  hillRadius: number;
+  hillMoveTimer: number;
+  hillMoveIntervalTicks: number;
+  controlTicks: Map<number, number>; // playerIndex -> ticks
+  teamControlTicks: number[]; // team -> ticks
+}
 
 export interface VehicleWorldState {
   id: number;
@@ -396,6 +457,14 @@ export interface PlayerWorldState {
   seatIndex: number; // obj+0x2f0 (-1 when unseated)
   lastVehicleContactId: number | null; // obj+0x4d4
   lastVehicleContactTimer: number; // obj+0x4d3 (60 ticks)
+  speedMultiplier: number; // player+0x6c (1.0f default; scaled by Slayer/Oddball/catchup)
+  camoTimer: number; // active camo remaining ticks (1800 = 60s)
+  camoVisibility: number; // 1.0 = visible, < 1.0 = cloaked
+  camoBrokenTimer: number; // ticks remaining before re-cloaking after fire/damage
+  overshieldChargeTicks: number; // brief charge-up immunity ticks
+  holdingSkull: boolean; // Oddball carrier flag
+  oddballHoldTicks: number; // Oddball `DAT_0064c0bc` hold ticks
+  score: number; // per-player gametype score
   updateTickCount: number;
   localSeq: number; // 5-bit (incremented only when 0x23 is emitted)
   updateId: number; // 6-bit (most recent 0x0d updateId = N)
@@ -413,6 +482,11 @@ export interface WorldStateOptions {
   defaultLoadout?: readonly string[];
   teleporters?: readonly TeleporterFlag[];
   vehicles?: MapVehicleData;
+  equipment?: MapEquipmentData;
+  gametype?: GametypeMode;
+  slayerHandicapEnabled?: boolean;
+  catchupSpeedEnabled?: boolean;
+  oddballSpeedMode?: OddballSpeedMode;
   respawnDelayTicks?: number;
   teamPlay?: boolean;
   onPlayerDamaged?: (
@@ -448,6 +522,18 @@ export class WorldState {
   readonly vehicles = new Map<number, VehicleWorldState>();
   readonly respawnDelayTicks: number;
   readonly teamPlay: boolean;
+  readonly equipmentSpawners: EquipmentSpawnerState[] = [];
+  readonly maxFragGrenades: number;
+  readonly maxPlasmaGrenades: number;
+  gametype: GametypeMode;
+  slayerHandicapEnabled: boolean;
+  catchupSpeedEnabled: boolean;
+  oddballSpeedMode: OddballSpeedMode;
+  readonly teamScores = [0, 0];
+  readonly ctfFlags = new Map<number, CtfFlagState>();
+  oddball: OddballState;
+  koth: KothState;
+  private rngState = 0x12345678;
   private readonly groundAccelPerTick: number;
   private readonly sneakAccelPerTick: number;
   private readonly airAccelPerTick: number;
@@ -520,6 +606,97 @@ export class WorldState {
         this.spawnVehicle(sp);
       }
     }
+
+    const equipData = options.equipment ?? floorSampler?.equipment;
+    this.maxFragGrenades = equipData?.maxFragGrenades ?? GRENADE_MAX_COUNT;
+    this.maxPlasmaGrenades = equipData?.maxPlasmaGrenades ?? GRENADE_MAX_COUNT;
+    this.gametype = options.gametype ?? "slayer";
+    this.slayerHandicapEnabled = options.slayerHandicapEnabled ?? false;
+    this.catchupSpeedEnabled = options.catchupSpeedEnabled ?? false;
+    this.oddballSpeedMode = options.oddballSpeedMode ?? "normal";
+
+    if (equipData && equipData.spawns.length > 0) {
+      for (const sp of equipData.spawns) {
+        const perm = this.selectWeightedPermutation(sp.collection?.permutations ?? []);
+        const wDef = perm?.itemClass === "weap"
+          ? this.combatConfig.weaponsByDatum.get(perm.itemDatum) ?? null
+          : null;
+        this.equipmentSpawners.push({
+          index: sp.index,
+          objectIndex: this.allocateObjectIndex(),
+          spawn: sp,
+          active: true,
+          respawnTicks: 0,
+          activePermutation: perm,
+          activeWeaponDef: wDef,
+          activeWeaponAmmoLoaded: wDef ? wDef.magSize : 0,
+          activeWeaponAmmoReserve: wDef ? wDef.magInitial : 0,
+        });
+      }
+    }
+
+    const gtFlags: readonly GametypeFlag[] = equipData?.gametypeFlags ?? [];
+    for (const f of gtFlags) {
+      if (f.type === NETGAME_FLAG_CTF_FLAG && !this.ctfFlags.has(f.channel)) {
+        this.ctfFlags.set(f.channel, {
+          team: f.channel,
+          homePosition: { x: f.x, y: f.y, z: f.z },
+          position: { x: f.x, y: f.y, z: f.z },
+          carrierPlayerIndex: null,
+          atHome: true,
+          dropResetTicks: 0,
+        });
+      }
+    }
+    const oddballFlag = gtFlags.find((f) => f.type === NETGAME_FLAG_ODDBALL);
+    const obPos = oddballFlag
+      ? { x: oddballFlag.x, y: oddballFlag.y, z: oddballFlag.z }
+      : { x: this.spawnPoints[0].x, y: this.spawnPoints[0].y, z: this.spawnPoints[0].z };
+    this.oddball = {
+      homePosition: { ...obPos },
+      position: { ...obPos },
+      carrierPlayerIndex: null,
+    };
+    const hillFlags = gtFlags.filter((f) => f.type === NETGAME_FLAG_KING_HILL);
+    const hills =
+      hillFlags.length > 0
+        ? hillFlags.map((f) => ({ x: f.x, y: f.y, z: f.z }))
+        : [{ x: this.spawnPoints[0].x, y: this.spawnPoints[0].y, z: this.spawnPoints[0].z }];
+    this.koth = {
+      hills,
+      activeHillIndex: 0,
+      hillRadius: KOTH_HILL_RADIUS,
+      hillMoveTimer: 0,
+      hillMoveIntervalTicks: 0,
+      controlTicks: new Map<number, number>(),
+      teamControlTicks: [0, 0],
+    };
+  }
+
+  private nextRandom(): number {
+    let x = this.rngState | 0;
+    x ^= x << 13;
+    x ^= x >>> 17;
+    x ^= x << 5;
+    this.rngState = x;
+    return ((x >>> 0) & 0xffffff) / 0x1000000;
+  }
+
+  selectWeightedPermutation(perms: readonly ItemPermutationDef[]): ItemPermutationDef | null {
+    if (perms.length === 0) return null;
+    if (perms.length === 1) return perms[0];
+    let total = 0;
+    for (const perm of perms) {
+      total += perm.weight > 0 ? perm.weight : 0;
+    }
+    if (total <= 0) return perms[0];
+    let r = this.nextRandom() * total;
+    for (const perm of perms) {
+      const w = perm.weight > 0 ? perm.weight : 0;
+      if (r < w) return perm;
+      r -= w;
+    }
+    return perms[perms.length - 1];
   }
 
   spawnVehicle(spawn: VehicleSpawn): VehicleWorldState {
@@ -659,6 +836,14 @@ export class WorldState {
       seatIndex: -1,
       lastVehicleContactId: null,
       lastVehicleContactTimer: 0,
+      speedMultiplier: 1.0,
+      camoTimer: 0,
+      camoVisibility: 1.0,
+      camoBrokenTimer: 0,
+      overshieldChargeTicks: 0,
+      holdingSkull: false,
+      oddballHoldTicks: 0,
+      score: 0,
       updateTickCount: 0,
       localSeq: 0,
       updateId: 0,
@@ -756,7 +941,10 @@ export class WorldState {
       (p.controlFlags & CONTROL_FLAG_ACTION) !== 0 &&
       (p.prevControlFlags & CONTROL_FLAG_ACTION) === 0;
     if (actionPressed) {
-      this.handleVehicleAction(p);
+      const handledVeh = this.handleVehicleAction(p);
+      if (!handledVeh) {
+        this.trySwapGroundWeapon(p);
+      }
     }
 
     if (p.vehicleId !== null) {
@@ -821,8 +1009,9 @@ export class WorldState {
         Math.fround(cfg.runSidewaysSpeed * invC),
     );
 
-    const localFwd = Math.fround(Math.fround(fwd * fwdMaxPerSec) * TICK_DT);
-    const localStrafe = Math.fround(Math.fround(strafe * strafeMaxPerSec) * TICK_DT);
+    const speedMult = Math.fround(p.speedMultiplier);
+    const localFwd = Math.fround(Math.fround(Math.fround(fwd * fwdMaxPerSec) * speedMult) * TICK_DT);
+    const localStrafe = Math.fround(Math.fround(Math.fround(strafe * strafeMaxPerSec) * speedMult) * TICK_DT);
 
     // Forward along (cosY, sinY), left strafe along (-sinY, cosY) — matches FUN_00510ff0.
     const cosY = Math.fround(Math.cos(p.yaw));
@@ -1304,8 +1493,16 @@ export class WorldState {
     // Teleporter update (`FUN_0045cf60`, docs/physics/08_teleporters.md §4.5)
     this.updatePlayerTeleporters(p);
 
+    // Powerup timers & auto-pickups
+    this.updatePlayerPowerupsAndPickups(p);
+
     // Combat input update (firing, reload, weapon swap, melee, grenade throw)
     this.stepPlayerCombat(p);
+    if ((p.controlFlags & CONTROL_FLAG_PRIMARY_TRIGGER) !== 0 && p.camoTimer > 0) {
+      p.camoBrokenTimer = ACTIVE_CAMO_BROKEN_TICKS;
+      p.camoVisibility = 1.0;
+    }
+    this.stepGametypeRulesForPlayer(p);
     p.prevControlFlags = p.controlFlags;
 
     p.inputTickCounter += 1;
@@ -2046,10 +2243,16 @@ export class WorldState {
     const cause: DamageCause = options?.cause ?? "generic";
     const cfg = this.physics;
     let overflow = rawDamage;
+    if (p.camoTimer > 0 && rawDamage > 0) {
+      p.camoBrokenTimer = ACTIVE_CAMO_BROKEN_TICKS;
+      p.camoVisibility = 1.0;
+    }
     if (options?.instantKill) {
       p.shieldVitality = 0;
       p.bodyVitality = -1;
       p.damageFlags |= 0x08;
+      overflow = 0;
+    } else if (p.overshieldChargeTicks > 0) {
       overflow = 0;
     } else if (p.shieldVitality > 0 && !options?.bypassesShields) {
       const shieldNormDmg = rawDamage / cfg.maxShieldVitality;
@@ -2095,6 +2298,22 @@ export class WorldState {
       p.vy = 0;
       p.vz = 0;
       p.deaths += 1;
+      p.camoTimer = 0;
+      p.camoVisibility = 1.0;
+      p.camoBrokenTimer = 0;
+      p.overshieldChargeTicks = 0;
+      if (p.holdingSkull) {
+        p.holdingSkull = false;
+        this.oddball.carrierPlayerIndex = null;
+        this.oddball.position = { ...p.position };
+      }
+      for (const flag of this.ctfFlags.values()) {
+        if (flag.carrierPlayerIndex === p.playerIndex) {
+          flag.carrierPlayerIndex = null;
+          flag.position = { ...p.position };
+          flag.dropResetTicks = CTF_FLAG_AUTO_RESET_TICKS;
+        }
+      }
 
       let isBetrayal = false;
       if (attackerId !== null && attackerId !== p.playerIndex) {
@@ -2102,13 +2321,19 @@ export class WorldState {
         if (attacker) {
           if (this.teamPlay && attacker.team === p.team) {
             attacker.betrayals += 1;
+            attacker.score -= 1;
             isBetrayal = true;
           } else {
             attacker.kills += 1;
+            attacker.score += 1;
+            if (this.gametype === "slayer" && this.slayerHandicapEnabled) {
+              this.applySlayerHandicap(attacker, p);
+            }
           }
         }
       } else {
         p.suicides += 1;
+        p.score -= 1;
       }
 
       this.pendingEvents.push({
@@ -2586,6 +2811,305 @@ export class WorldState {
     }
     this.stepVehicles();
     this.stepProjectiles();
+    this.stepEquipmentSpawners();
+    this.stepGametypeWorld();
+  }
+
+  private updatePlayerPowerupsAndPickups(p: PlayerWorldState): void {
+    // Overshield charge-up & decay toward 1.0
+    if (p.overshieldChargeTicks > 0) {
+      p.overshieldChargeTicks -= 1;
+    } else if (p.shieldVitality > 1.0) {
+      p.shieldVitality = Math.fround(Math.max(1.0, p.shieldVitality - OVERSHIELD_DECAY_PER_TICK));
+      p.vitalityDirty = true;
+    }
+
+    // Active Camo timer & break/re-cloak visibility
+    if (p.camoTimer > 0) {
+      p.camoTimer -= 1;
+      if (p.camoBrokenTimer > 0) {
+        p.camoBrokenTimer -= 1;
+        p.camoVisibility = 1.0;
+      } else if (p.camoTimer > 0) {
+        p.camoVisibility = 0.05;
+      } else {
+        p.camoVisibility = 1.0;
+      }
+    } else {
+      p.camoVisibility = 1.0;
+    }
+
+    // Auto-pickup `eqip` spawners within pickup radius
+    const r2 = EQUIPMENT_PICKUP_RADIUS * EQUIPMENT_PICKUP_RADIUS;
+    for (const sp of this.equipmentSpawners) {
+      if (!sp.active || !sp.activePermutation) continue;
+      if (sp.activePermutation.itemClass !== "eqip") continue;
+      const dx = p.position.x - sp.spawn.position.x;
+      const dy = p.position.y - sp.spawn.position.y;
+      const dz = p.position.z - sp.spawn.position.z;
+      if (dx * dx + dy * dy + dz * dz > r2) continue;
+
+      let picked = false;
+      switch (sp.activePermutation.kind as EquipmentKind) {
+        case "health_pack":
+          if (p.bodyVitality < 1.0) {
+            p.bodyVitality = 1.0;
+            p.damageFlags &= ~0x04;
+            p.vitalityDirty = true;
+            picked = true;
+          }
+          break;
+        case "overshield":
+          p.shieldVitality = OVERSHIELD_MAX_VITALITY;
+          p.overshieldChargeTicks = OVERSHIELD_CHARGE_TICKS;
+          p.damageFlags &= ~0x08;
+          p.vitalityDirty = true;
+          picked = true;
+          break;
+        case "active_camo":
+          p.camoTimer = ACTIVE_CAMO_DURATION_TICKS;
+          p.camoBrokenTimer = 0;
+          p.camoVisibility = 0.05;
+          picked = true;
+          break;
+        case "frag_grenade":
+          if (p.grenadeCounts.frag < this.maxFragGrenades) {
+            p.grenadeCounts.frag += 1;
+            picked = true;
+          }
+          break;
+        case "plasma_grenade":
+          if (p.grenadeCounts.plasma < this.maxPlasmaGrenades) {
+            p.grenadeCounts.plasma += 1;
+            picked = true;
+          }
+          break;
+        default:
+          break;
+      }
+      if (picked) {
+        sp.active = false;
+        sp.respawnTicks = sp.spawn.effectiveSpawnTimeSeconds * 30;
+      }
+    }
+  }
+
+  trySwapGroundWeapon(p: PlayerWorldState): boolean {
+    const r2 = EQUIPMENT_PICKUP_RADIUS * EQUIPMENT_PICKUP_RADIUS;
+    for (const sp of this.equipmentSpawners) {
+      if (!sp.active || !sp.activePermutation || sp.activePermutation.itemClass !== "weap") {
+        continue;
+      }
+      const dx = p.position.x - sp.spawn.position.x;
+      const dy = p.position.y - sp.spawn.position.y;
+      const dz = p.position.z - sp.spawn.position.z;
+      if (dx * dx + dy * dy + dz * dz > r2) continue;
+      if (!sp.activeWeaponDef) continue;
+
+      const slot = Math.min(Math.max(p.weaponIndex, 0), p.weapons.length - 1);
+      const prevWeapon = p.weapons[slot];
+      const newObjIdx = this.allocateObjectIndex();
+      p.weapons[slot] = {
+        objectIndex: newObjIdx,
+        definitionIndex: sp.activeWeaponDef.datum,
+        def: sp.activeWeaponDef,
+        roundsLoaded: sp.activeWeaponAmmoLoaded,
+        roundsReserve: sp.activeWeaponAmmoReserve,
+        heat: 0,
+        age: 0,
+        reloadTimer: 0,
+        fireCooldown: 0,
+      };
+      if (prevWeapon) {
+        sp.activeWeaponDef = prevWeapon.def;
+        sp.activeWeaponAmmoLoaded = prevWeapon.roundsLoaded;
+        sp.activeWeaponAmmoReserve = prevWeapon.roundsReserve;
+        this.pendingEvents.push({
+          type: "weapon_swapped",
+          playerIndex: p.playerIndex,
+          objectIndex: p.objectIndex,
+          activeSlot: slot,
+          weaponObjectId: newObjIdx,
+          replacedWeaponObjectId: prevWeapon.objectIndex,
+        });
+      }
+      sp.active = false;
+      sp.respawnTicks = sp.spawn.effectiveSpawnTimeSeconds * 30;
+      return true;
+    }
+    return false;
+  }
+
+  stepEquipmentSpawners(): void {
+    for (const sp of this.equipmentSpawners) {
+      if (sp.active) continue;
+      sp.respawnTicks -= 1;
+      if (sp.respawnTicks <= 0) {
+        const perm = this.selectWeightedPermutation(sp.spawn.collection?.permutations ?? []);
+        sp.activePermutation = perm;
+        if (perm?.itemClass === "weap") {
+          const wDef = this.combatConfig.weaponsByDatum.get(perm.itemDatum) ?? null;
+          sp.activeWeaponDef = wDef;
+          sp.activeWeaponAmmoLoaded = wDef ? wDef.magSize : 0;
+          sp.activeWeaponAmmoReserve = wDef ? wDef.magInitial : 0;
+        } else {
+          sp.activeWeaponDef = null;
+          sp.activeWeaponAmmoLoaded = 0;
+          sp.activeWeaponAmmoReserve = 0;
+        }
+        sp.active = true;
+        sp.respawnTicks = 0;
+      }
+    }
+  }
+
+  /**
+   * `haloce.exe` `FUN_00472000` Slayer kill handicap speed multiplier (`player+0x6c`).
+   */
+  applySlayerHandicap(killer: PlayerWorldState, victim: PlayerWorldState): void {
+    let kMult = killer.speedMultiplier;
+    if (kMult >= 1.0) {
+      kMult = Math.max(1.0, kMult - 0.15);
+    } else {
+      kMult -= 0.02;
+    }
+    killer.speedMultiplier = Math.fround(Math.max(0.9, kMult));
+
+    let vMult = victim.speedMultiplier;
+    if (vMult < 1.0) {
+      vMult = Math.min(1.0, vMult + 0.1);
+    } else {
+      vMult += 0.1;
+    }
+    victim.speedMultiplier = Math.fround(Math.min(1.5, vMult));
+  }
+
+  /**
+   * `haloce.exe` `FUN_00470ec0` trailing-player catchup speed multiplier (`player+0x6c`).
+   */
+  applyCatchupSpeed(p: PlayerWorldState, maxScore: number): void {
+    const diff = maxScore - p.score;
+    if (diff <= 0) {
+      p.speedMultiplier = 1.0;
+    } else if (diff === 1) {
+      p.speedMultiplier = Math.fround(1.1);
+    } else {
+      p.speedMultiplier = Math.fround(1.2);
+    }
+  }
+
+  private stepGametypeRulesForPlayer(p: PlayerWorldState): void {
+    if (this.gametype === "oddball") {
+      if (this.oddball.carrierPlayerIndex === null) {
+        const dx = p.position.x - this.oddball.position.x;
+        const dy = p.position.y - this.oddball.position.y;
+        const dz = p.position.z - this.oddball.position.z;
+        if (dx * dx + dy * dy + dz * dz <= EQUIPMENT_PICKUP_RADIUS * EQUIPMENT_PICKUP_RADIUS) {
+          this.oddball.carrierPlayerIndex = p.playerIndex;
+          p.holdingSkull = true;
+        }
+      }
+      if (p.holdingSkull) {
+        this.oddball.position = { ...p.position };
+        p.speedMultiplier =
+          this.oddballSpeedMode === "fast"
+            ? Math.fround(1.25)
+            : this.oddballSpeedMode === "slow"
+              ? Math.fround(0.75)
+              : 1.0;
+        p.oddballHoldTicks += 1;
+        if (p.oddballHoldTicks % ODDBALL_SCORE_INTERVAL_TICKS === 0) {
+          p.score += 1;
+        }
+      } else {
+        p.speedMultiplier = 1.0;
+      }
+    } else if (this.gametype === "ctf") {
+      const r2 = CTF_FLAG_PICKUP_RADIUS * CTF_FLAG_PICKUP_RADIUS;
+      for (const flag of this.ctfFlags.values()) {
+        if (flag.carrierPlayerIndex === p.playerIndex) {
+          flag.position = { ...p.position };
+          const ownFlag = this.ctfFlags.get(p.team);
+          if (ownFlag && ownFlag.atHome) {
+            const dx = p.position.x - ownFlag.homePosition.x;
+            const dy = p.position.y - ownFlag.homePosition.y;
+            const dz = p.position.z - ownFlag.homePosition.z;
+            if (dx * dx + dy * dy + dz * dz <= r2) {
+              this.teamScores[p.team] = (this.teamScores[p.team] ?? 0) + 1;
+              flag.carrierPlayerIndex = null;
+              flag.position = { ...flag.homePosition };
+              flag.atHome = true;
+              flag.dropResetTicks = 0;
+            }
+          }
+          continue;
+        }
+        if (flag.carrierPlayerIndex !== null) continue;
+        const dx = p.position.x - flag.position.x;
+        const dy = p.position.y - flag.position.y;
+        const dz = p.position.z - flag.position.z;
+        if (dx * dx + dy * dy + dz * dz > r2) continue;
+
+        if (flag.team === p.team) {
+          if (!flag.atHome) {
+            flag.position = { ...flag.homePosition };
+            flag.atHome = true;
+            flag.dropResetTicks = 0;
+          }
+        } else {
+          flag.carrierPlayerIndex = p.playerIndex;
+          flag.atHome = false;
+          flag.dropResetTicks = 0;
+        }
+      }
+    }
+  }
+
+  private stepGametypeWorld(): void {
+    if (this.gametype === "ctf") {
+      for (const flag of this.ctfFlags.values()) {
+        if (!flag.atHome && flag.carrierPlayerIndex === null && flag.dropResetTicks > 0) {
+          flag.dropResetTicks -= 1;
+          if (flag.dropResetTicks <= 0) {
+            flag.position = { ...flag.homePosition };
+            flag.atHome = true;
+          }
+        }
+      }
+    } else if (this.gametype === "koth" && this.koth.hills.length > 0) {
+      const hill = this.koth.hills[this.koth.activeHillIndex % this.koth.hills.length];
+      const r2 = this.koth.hillRadius * this.koth.hillRadius;
+      for (const p of this.players.values()) {
+        if (p.dead) continue;
+        const dx = p.position.x - hill.x;
+        const dy = p.position.y - hill.y;
+        if (dx * dx + dy * dy <= r2) {
+          const ticks = (this.koth.controlTicks.get(p.playerIndex) ?? 0) + 1;
+          this.koth.controlTicks.set(p.playerIndex, ticks);
+          if (ticks % KOTH_SCORE_TICKS_PER_SECOND === 0) {
+            p.score += 1;
+          }
+          this.koth.teamControlTicks[p.team] = (this.koth.teamControlTicks[p.team] ?? 0) + 1;
+        }
+      }
+      if (this.koth.hillMoveIntervalTicks > 0) {
+        this.koth.hillMoveTimer += 1;
+        if (this.koth.hillMoveTimer >= this.koth.hillMoveIntervalTicks) {
+          this.koth.hillMoveTimer = 0;
+          this.koth.activeHillIndex = (this.koth.activeHillIndex + 1) % this.koth.hills.length;
+        }
+      }
+    } else if (this.gametype === "slayer" && this.catchupSpeedEnabled) {
+      let maxScore = -Infinity;
+      for (const p of this.players.values()) {
+        if (p.score > maxScore) maxScore = p.score;
+      }
+      if (Number.isFinite(maxScore)) {
+        for (const p of this.players.values()) {
+          this.applyCatchupSpeed(p, maxScore);
+        }
+      }
+    }
   }
 
   getPlayerCameraZ(p: PlayerWorldState): number {

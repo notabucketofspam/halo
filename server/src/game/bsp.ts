@@ -697,6 +697,76 @@ export interface MapVehicleData {
   palette: VehicleDef[];
 }
 
+export const NETGAME_FLAG_CTF_FLAG = 0;
+export const NETGAME_FLAG_ODDBALL = 1;
+export const NETGAME_FLAG_KING_HILL = 2;
+
+export type EquipmentKind =
+  | "health_pack"
+  | "overshield"
+  | "active_camo"
+  | "frag_grenade"
+  | "plasma_grenade"
+  | "weapon"
+  | "other";
+
+export interface ItemPermutationDef {
+  weight: number; // +0x20 float32
+  itemClass: string; // +0x24 ("weap" | "eqip" | ...)
+  itemDatum: number; // +0x30 uint32
+  itemName: string;
+  kind: EquipmentKind;
+}
+
+export interface ItemCollectionDef {
+  datum: number;
+  tagIndex: number;
+  name: string;
+  spawnTimeSeconds: number; // +0x0c uint16
+  permutations: ItemPermutationDef[];
+}
+
+export interface NetgameEquipmentSpawn {
+  index: number;
+  flags: number; // +0x00 uint32 (bit 0 = levitate)
+  levitate: boolean;
+  type0: number; // +0x04 int16
+  type1: number; // +0x06 int16
+  type2: number; // +0x08 int16
+  type3: number; // +0x0a int16
+  teamIndex: number; // +0x0c int16
+  spawnTimeSeconds: number; // +0x0e int16 (override; 0 = use itmc default)
+  effectiveSpawnTimeSeconds: number; // override > 0 ? override : itmc.spawnTimeSeconds
+  position: Vec3; // +0x40..+0x48 float32[3]
+  facing: number; // +0x4c float32
+  itmcDatum: number; // +0x5c uint32
+  collection?: ItemCollectionDef;
+}
+
+export interface GametypeFlag {
+  index: number;
+  x: number;
+  y: number;
+  z: number;
+  facing: number;
+  type: number;
+  channel: number;
+}
+
+export interface MapEquipmentData {
+  spawns: NetgameEquipmentSpawn[];
+  maxFragGrenades: number;
+  maxPlasmaGrenades: number;
+  gametypeFlags: GametypeFlag[];
+}
+
+export const EMPTY_MAP_EQUIPMENT: MapEquipmentData = {
+  spawns: [],
+  maxFragGrenades: 4,
+  maxPlasmaGrenades: 4,
+  gametypeFlags: [],
+};
+
 export interface MapPhysicsData {
   sampler: SbspFloorSampler;
   spawnPoints: MapSpawnPoint[];
@@ -705,6 +775,7 @@ export interface MapPhysicsData {
   teleporters: TeleporterFlag[];
   teleporterPairs: TeleporterPair[];
   vehicles: MapVehicleData;
+  equipment: MapEquipmentData;
 }
 
 interface FloorTri {
@@ -2044,6 +2115,246 @@ export function resolveTeleporterPairs(flags: readonly TeleporterFlag[]): Telepo
   return pairs;
 }
 
+function classifyEquipmentTag(itemClass: string, itemName: string): EquipmentKind {
+  if (itemClass === "weap") {
+    return "weapon";
+  }
+  if (itemClass === "eqip") {
+    const lower = itemName.toLowerCase();
+    if (lower.includes("health pack")) return "health_pack";
+    if (lower.includes("over shield") || lower.includes("overshield")) return "overshield";
+    if (lower.includes("active camouflage") || lower.includes("camouflage")) return "active_camo";
+    if (lower.includes("frag grenade")) return "frag_grenade";
+    if (lower.includes("plasma grenade")) return "plasma_grenade";
+  }
+  return "other";
+}
+
+function readTagFourCC(buf: Buffer, offset: number): string {
+  if (offset < 0 || offset + 4 > buf.length) return "";
+  return (
+    String.fromCharCode(buf[offset + 3]) +
+    String.fromCharCode(buf[offset + 2]) +
+    String.fromCharCode(buf[offset + 1]) +
+    String.fromCharCode(buf[offset])
+  );
+}
+
+/**
+ * Parses non-teleporter objective flags from `scnr+0x378` `netgame_flags`
+ * (CTF flag bases `type === 0`, Oddball `type === 1`, KOTH hills `type === 2`, etc.).
+ */
+export function parseMapGametypeFlags(buf: Buffer): GametypeFlag[] {
+  const ctx = getMapTagContext(buf);
+  if (!ctx || ctx.scnrMetaOff + 0x380 > buf.length) {
+    return [];
+  }
+  const count = buf.readInt32LE(ctx.scnrMetaOff + 0x378);
+  const ptr = buf.readUInt32LE(ctx.scnrMetaOff + 0x37c);
+  if (count <= 0 || ptr === 0) {
+    return [];
+  }
+  const baseOff = ctx.tagPtrToOff(ptr);
+  const STRIDE = 0x94;
+  if (baseOff < 0 || baseOff + STRIDE > buf.length) {
+    return [];
+  }
+  const flags: GametypeFlag[] = [];
+  for (let i = 0; i < count; i++) {
+    const o = baseOff + i * STRIDE;
+    if (o + STRIDE > buf.length) break;
+    const type = buf.readInt16LE(o + 0x10);
+    if (type === NETGAME_FLAG_TELEPORT_FROM || type === NETGAME_FLAG_TELEPORT_TO) {
+      continue;
+    }
+    const x = buf.readFloatLE(o + 0x00);
+    const y = buf.readFloatLE(o + 0x04);
+    const z = buf.readFloatLE(o + 0x08);
+    const facing = buf.readFloatLE(o + 0x0c);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z) || !Number.isFinite(facing)) {
+      continue;
+    }
+    const channel = buf.readInt16LE(o + 0x12);
+    flags.push({ index: i, x, y, z, facing, type, channel });
+  }
+  return flags;
+}
+
+/**
+ * Parses `scnr+0x384` `netgame_equipment` (stride `0x90`), resolved `itmc`
+ * (`item_collection`) permutations (stride `0x54`), `matg+0x128` grenade limits,
+ * and `scnr+0x378` gametype objective flags.
+ */
+export function parseMapEquipment(buf: Buffer): MapEquipmentData {
+  const ctx = getMapTagContext(buf);
+  if (!ctx) {
+    return { spawns: [], maxFragGrenades: 4, maxPlasmaGrenades: 4, gametypeFlags: [] };
+  }
+  const { indexOffset, tagCount, scnrMetaOff, tagPtrToOff } = ctx;
+  const tagEntryBase = indexOffset + 0x28;
+
+  const readTagEntry = (tagIdx: number): { datum: number; metaOff: number; name: string } | null => {
+    if (tagIdx < 0 || tagIdx >= tagCount) return null;
+    const ent = tagEntryBase + tagIdx * 0x20;
+    if (ent + 0x20 > buf.length) return null;
+    const datum = buf.readUInt32LE(ent + 0x0c);
+    const namePtr = buf.readUInt32LE(ent + 0x10);
+    const metaPtr = buf.readUInt32LE(ent + 0x14);
+    const metaOff = tagPtrToOff(metaPtr);
+    if (metaOff < 0 || metaOff >= buf.length) return null;
+    let name = "";
+    const nameOff = tagPtrToOff(namePtr);
+    if (nameOff >= 0 && nameOff < buf.length) {
+      let end = nameOff;
+      while (end < buf.length && end < nameOff + 256 && buf[end] !== 0) end++;
+      name = buf.toString("ascii", nameOff, end);
+    }
+    return { datum, metaOff, name };
+  };
+
+  // Parse matg+0x128 grenades max_count (default 4)
+  let maxFragGrenades = 4;
+  let maxPlasmaGrenades = 4;
+  for (let i = 0; i < tagCount; i++) {
+    const ent = tagEntryBase + i * 0x20;
+    if (ent + 0x20 > buf.length) break;
+    if (readTagFourCC(buf, ent) === "matg") {
+      const matgOff = tagPtrToOff(buf.readUInt32LE(ent + 0x14));
+      if (matgOff >= 0 && matgOff + 0x130 <= buf.length) {
+        const gCount = buf.readInt32LE(matgOff + 0x128);
+        const gPtr = buf.readUInt32LE(matgOff + 0x12c);
+        const gOff = tagPtrToOff(gPtr);
+        const G_STRIDE = 0x44;
+        if (gCount >= 1 && gOff >= 0 && gOff + G_STRIDE <= buf.length) {
+          const fragMax = buf.readInt16LE(gOff + 0x00);
+          if (fragMax > 0) maxFragGrenades = fragMax;
+        }
+        if (gCount >= 2 && gOff >= 0 && gOff + G_STRIDE * 2 <= buf.length) {
+          const plasmaMax = buf.readInt16LE(gOff + G_STRIDE + 0x00);
+          if (plasmaMax > 0) maxPlasmaGrenades = plasmaMax;
+        }
+      }
+      break;
+    }
+  }
+
+  const itmcCache = new Map<number, ItemCollectionDef>();
+  const resolveItmc = (datum: number): ItemCollectionDef | undefined => {
+    if (datum === 0 || datum === 0xffffffff) return undefined;
+    const cached = itmcCache.get(datum);
+    if (cached) return cached;
+    const tagIdx = datum & 0xffff;
+    const entry = readTagEntry(tagIdx);
+    if (!entry || entry.datum !== datum || entry.metaOff + 0x10 > buf.length) {
+      return undefined;
+    }
+    const permCount = buf.readInt32LE(entry.metaOff + 0x00);
+    const permPtr = buf.readUInt32LE(entry.metaOff + 0x04);
+    const spawnTimeSeconds = buf.readUInt16LE(entry.metaOff + 0x0c);
+    const permutations: ItemPermutationDef[] = [];
+    if (permCount > 0 && permPtr !== 0) {
+      const permBase = tagPtrToOff(permPtr);
+      const P_STRIDE = 0x54;
+      if (permBase >= 0 && permBase + P_STRIDE <= buf.length) {
+        for (let p = 0; p < permCount; p++) {
+          const po = permBase + p * P_STRIDE;
+          if (po + P_STRIDE > buf.length) break;
+          const weight = buf.readFloatLE(po + 0x20);
+          const itemClass = readTagFourCC(buf, po + 0x24);
+          const itemDatum = buf.readUInt32LE(po + 0x30);
+          let itemName = "";
+          if (itemDatum !== 0 && itemDatum !== 0xffffffff) {
+            const itemEntry = readTagEntry(itemDatum & 0xffff);
+            if (itemEntry && itemEntry.datum === itemDatum) {
+              itemName = itemEntry.name;
+            }
+          }
+          permutations.push({
+            weight: Number.isFinite(weight) && weight > 0 ? weight : 1.0,
+            itemClass,
+            itemDatum,
+            itemName,
+            kind: classifyEquipmentTag(itemClass, itemName),
+          });
+        }
+      }
+    }
+    const def: ItemCollectionDef = {
+      datum,
+      tagIndex: tagIdx,
+      name: entry.name,
+      spawnTimeSeconds,
+      permutations,
+    };
+    itmcCache.set(datum, def);
+    return def;
+  };
+
+  const spawns: NetgameEquipmentSpawn[] = [];
+  if (scnrMetaOff + 0x38c <= buf.length) {
+    const count = buf.readInt32LE(scnrMetaOff + 0x384);
+    const ptr = buf.readUInt32LE(scnrMetaOff + 0x388);
+    const STRIDE = 0x90;
+    if (count > 0 && ptr !== 0) {
+      const baseOff = tagPtrToOff(ptr);
+      if (baseOff >= 0 && baseOff + STRIDE <= buf.length) {
+        for (let i = 0; i < count; i++) {
+          const o = baseOff + i * STRIDE;
+          if (o + STRIDE > buf.length) break;
+          const flags = buf.readUInt32LE(o + 0x00);
+          const type0 = buf.readInt16LE(o + 0x04);
+          const type1 = buf.readInt16LE(o + 0x06);
+          const type2 = buf.readInt16LE(o + 0x08);
+          const type3 = buf.readInt16LE(o + 0x0a);
+          const teamIndex = buf.readInt16LE(o + 0x0c);
+          const spawnTimeSeconds = buf.readInt16LE(o + 0x0e);
+          const x = buf.readFloatLE(o + 0x40);
+          const y = buf.readFloatLE(o + 0x44);
+          const z = buf.readFloatLE(o + 0x48);
+          const facing = buf.readFloatLE(o + 0x4c);
+          const itmcDatum = buf.readUInt32LE(o + 0x5c);
+          if (
+            !Number.isFinite(x) ||
+            !Number.isFinite(y) ||
+            !Number.isFinite(z) ||
+            !Number.isFinite(facing)
+          ) {
+            continue;
+          }
+          const collection = resolveItmc(itmcDatum);
+          const effectiveSpawnTimeSeconds =
+            spawnTimeSeconds > 0
+              ? spawnTimeSeconds
+              : (collection?.spawnTimeSeconds ?? 0);
+          spawns.push({
+            index: i,
+            flags,
+            levitate: (flags & 0x01) !== 0,
+            type0,
+            type1,
+            type2,
+            type3,
+            teamIndex,
+            spawnTimeSeconds,
+            effectiveSpawnTimeSeconds,
+            position: { x, y, z },
+            facing,
+            itmcDatum,
+            collection,
+          });
+        }
+      }
+    }
+  }
+
+  return {
+    spawns,
+    maxFragGrenades,
+    maxPlasmaGrenades,
+    gametypeFlags: parseMapGametypeFlags(buf),
+  };
+}
+
 export function parseMapVehicles(buf: Buffer): MapVehicleData {
   const ctx = getMapTagContext(buf);
   if (!ctx) {
@@ -2916,6 +3227,7 @@ export class SbspFloorSampler {
   readonly teleporters: readonly TeleporterFlag[];
   readonly teleporterPairs: readonly TeleporterPair[];
   readonly vehicles: MapVehicleData;
+  readonly equipment: MapEquipmentData;
   private readonly wallGrid = new Map<number, number[]>();
   private readonly ceilingGrid = new Map<number, number[]>();
   private readonly floorGrid = new Map<number, number[]>();
@@ -2939,6 +3251,7 @@ export class SbspFloorSampler {
     teleporters: readonly TeleporterFlag[] = [],
     combatConfig: MapCombatConfig | null = null,
     vehicles: MapVehicleData = { spawns: [], palette: [] },
+    equipment: MapEquipmentData = EMPTY_MAP_EQUIPMENT,
   ) {
     this.triangles = triangles;
     this.wallTriangles = wallTriangles;
@@ -2947,6 +3260,7 @@ export class SbspFloorSampler {
     this.physicsConfig = physicsConfig;
     this.combatConfig = combatConfig;
     this.vehicles = vehicles;
+    this.equipment = equipment;
     this.bounds = bounds ?? stats?.sbspBounds ?? null;
     this.teleporters = teleporters;
     this.teleporterPairs = resolveTeleporterPairs(teleporters);
@@ -5075,6 +5389,7 @@ export class SbspFloorSampler {
       teleporters,
       combatConfig,
       parseMapVehicles(buf),
+      parseMapEquipment(buf),
     );
   }
 
@@ -5250,6 +5565,12 @@ export function loadMapPhysicsData(
     vehicles: {
       spawns: [...sampler.vehicles.spawns],
       palette: [...sampler.vehicles.palette],
+    },
+    equipment: {
+      spawns: [...sampler.equipment.spawns],
+      maxFragGrenades: sampler.equipment.maxFragGrenades,
+      maxPlasmaGrenades: sampler.equipment.maxPlasmaGrenades,
+      gametypeFlags: [...sampler.equipment.gametypeFlags],
     },
   };
 }
