@@ -623,6 +623,80 @@ function buildDefaultCombatConfig(): MapCombatConfig {
 
 export const DEFAULT_COMBAT_CONFIG: MapCombatConfig = buildDefaultCombatConfig();
 
+export interface VehicleSeatDef {
+  flags: number; // +0x00 uint32
+  label: string; // +0x04 char[32]
+}
+
+export interface PoweredMassPointDef {
+  name: string; // +0x00 char[32]
+  flags: number; // +0x20 uint32 (bit 6 = 0x40 = antigravity)
+  antigravStrength: number; // +0x24 float32
+  antigravOffset: number; // +0x28 float32
+  antigravHeight: number; // +0x2c float32
+  antigravDampFrac: number; // +0x30 float32
+  antigravNormalK1: number; // +0x34 float32
+  antigravNormalK0: number; // +0x38 float32
+}
+
+export interface MassPointDef {
+  name: string; // +0x00 char[32]
+  poweredMassPointIndex: number; // +0x20 int16
+  flags: number; // +0x22 uint16
+  relativeMass: number; // +0x24 float32
+  position: Vec3; // +0x2c..+0x34 float32[3]
+  radius: number; // +0x44 float32
+}
+
+export interface PhysicsDef {
+  datum: number;
+  tagIndex: number;
+  name: string;
+  mass: number; // +0x08 float32
+  gravityScale: number; // +0x1c float32
+  groundFriction: number; // +0x20 float32
+  groundDepth: number; // +0x24 float32
+  groundDampFrac: number; // +0x28 float32
+  airFriction: number; // +0x48 float32
+  poweredMassPoints: PoweredMassPointDef[]; // +0x68 reflexive, stride 0x80
+  massPoints: MassPointDef[]; // +0x74 reflexive, stride 0x80
+}
+
+export interface VehicleDef {
+  datum: number;
+  tagIndex: number;
+  name: string;
+  flags: number; // +0x2f0 uint32
+  type: number; // +0x2f4 int16 (0=tank, 1=jeep, 4=ghost, 5=banshee, 6=turret)
+  maxForwardSpeed: number; // +0x2f8 float32
+  maxReverseSpeed: number; // +0x2fc float32
+  speedAcceleration: number; // +0x300 float32
+  speedDeceleration: number; // +0x304 float32
+  maxLeftTurn: number; // +0x308 float32
+  maxRightTurn: number; // +0x30c float32
+  turnRate: number; // +0x310 float32
+  flipMin: number; // +0x340 float32
+  flipMax: number; // +0x344 float32
+  seats: VehicleSeatDef[]; // +0x2e4 reflexive, stride 0x11c
+  physicsDatum: number; // obje+0x8c uint32
+  physics?: PhysicsDef;
+}
+
+export interface VehicleSpawn {
+  index: number;
+  typeIndex: number; // +0x00 int16
+  notPlacedFlags: number; // +0x04 uint16
+  position: Vec3; // +0x08..+0x10 float32[3]
+  rotation: { yaw: number; pitch: number; roll: number }; // +0x14..+0x1c float32[3]
+  vehicleDatum: number;
+  def?: VehicleDef;
+}
+
+export interface MapVehicleData {
+  spawns: VehicleSpawn[];
+  palette: VehicleDef[];
+}
+
 export interface MapPhysicsData {
   sampler: SbspFloorSampler;
   spawnPoints: MapSpawnPoint[];
@@ -630,6 +704,7 @@ export interface MapPhysicsData {
   combatConfig: MapCombatConfig | null;
   teleporters: TeleporterFlag[];
   teleporterPairs: TeleporterPair[];
+  vehicles: MapVehicleData;
 }
 
 interface FloorTri {
@@ -1969,6 +2044,209 @@ export function resolveTeleporterPairs(flags: readonly TeleporterFlag[]): Telepo
   return pairs;
 }
 
+export function parseMapVehicles(buf: Buffer): MapVehicleData {
+  const ctx = getMapTagContext(buf);
+  if (!ctx) {
+    return { spawns: [], palette: [] };
+  }
+  const { indexOffset, tagCount, scnrMetaOff, tagPtrToOff } = ctx;
+  if (scnrMetaOff + 0x258 > buf.length) {
+    return { spawns: [], palette: [] };
+  }
+
+  const readFinite = (off: number, fallback = 0): number => {
+    if (off < 0 || off + 4 > buf.length) return fallback;
+    const v = buf.readFloatLE(off);
+    return Number.isFinite(v) ? v : fallback;
+  };
+
+  const readFixedCString = (off: number, maxLen: number): string => {
+    if (off < 0 || off >= buf.length) return "";
+    const endLimit = Math.min(buf.length, off + maxLen);
+    let end = off;
+    while (end < endLimit && buf[end] !== 0) end++;
+    return buf.toString("ascii", off, end);
+  };
+
+  const readTagName = (nameOff: number): string => {
+    if (nameOff < 0 || nameOff >= buf.length) return "";
+    let end = nameOff;
+    const maxEnd = Math.min(buf.length, nameOff + 256);
+    while (end < maxEnd && buf[end] !== 0) end++;
+    return buf.toString("ascii", nameOff, end);
+  };
+
+  const parsePhysTag = (physDatum: number): PhysicsDef | undefined => {
+    if (physDatum === 0xffffffff) return undefined;
+    const tagIndex = physDatum & 0xffff;
+    if (tagIndex >= tagCount) return undefined;
+    const tagEntry = indexOffset + 0x28 + tagIndex * 0x20;
+    if (tagEntry + 0x18 > buf.length) return undefined;
+    const metaOff = tagPtrToOff(buf.readUInt32LE(tagEntry + 0x14));
+    if (metaOff < 0 || metaOff + 0x80 > buf.length) return undefined;
+    const name = readTagName(tagPtrToOff(buf.readUInt32LE(tagEntry + 0x10)));
+
+    const poweredMassPoints: PoweredMassPointDef[] = [];
+    const pmpCount = buf.readUInt32LE(metaOff + 0x68);
+    const pmpPtr = buf.readUInt32LE(metaOff + 0x6c);
+    if (pmpCount > 0 && pmpPtr !== 0 && pmpCount <= 256) {
+      const pmpOff = tagPtrToOff(pmpPtr);
+      if (pmpOff >= 0) {
+        for (let i = 0; i < pmpCount; i++) {
+          const eo = pmpOff + i * 0x80;
+          if (eo + 0x3c > buf.length) break;
+          poweredMassPoints.push({
+            name: readFixedCString(eo + 0x00, 32),
+            flags: buf.readUInt32LE(eo + 0x20),
+            antigravStrength: readFinite(eo + 0x24),
+            antigravOffset: readFinite(eo + 0x28),
+            antigravHeight: readFinite(eo + 0x2c),
+            antigravDampFrac: readFinite(eo + 0x30),
+            antigravNormalK1: readFinite(eo + 0x34),
+            antigravNormalK0: readFinite(eo + 0x38),
+          });
+        }
+      }
+    }
+
+    const massPoints: MassPointDef[] = [];
+    const mpCount = buf.readUInt32LE(metaOff + 0x74);
+    const mpPtr = buf.readUInt32LE(metaOff + 0x78);
+    if (mpCount > 0 && mpPtr !== 0 && mpCount <= 512) {
+      const mpOff = tagPtrToOff(mpPtr);
+      if (mpOff >= 0) {
+        for (let i = 0; i < mpCount; i++) {
+          const eo = mpOff + i * 0x80;
+          if (eo + 0x48 > buf.length) break;
+          massPoints.push({
+            name: readFixedCString(eo + 0x00, 32),
+            poweredMassPointIndex: buf.readInt16LE(eo + 0x20),
+            flags: buf.readUInt16LE(eo + 0x22),
+            relativeMass: readFinite(eo + 0x24),
+            position: {
+              x: readFinite(eo + 0x2c),
+              y: readFinite(eo + 0x30),
+              z: readFinite(eo + 0x34),
+            },
+            radius: readFinite(eo + 0x44),
+          });
+        }
+      }
+    }
+
+    return {
+      datum: physDatum,
+      tagIndex,
+      name,
+      mass: readFinite(metaOff + 0x08),
+      gravityScale: readFinite(metaOff + 0x1c, 1.0),
+      groundFriction: readFinite(metaOff + 0x20),
+      groundDepth: readFinite(metaOff + 0x24),
+      groundDampFrac: readFinite(metaOff + 0x28),
+      airFriction: readFinite(metaOff + 0x48),
+      poweredMassPoints,
+      massPoints,
+    };
+  };
+
+  const palette: VehicleDef[] = [];
+  const palCount = buf.readUInt32LE(scnrMetaOff + 0x24c);
+  const palPtr = buf.readUInt32LE(scnrMetaOff + 0x250);
+  if (palCount > 0 && palPtr !== 0 && palCount <= 256) {
+    const palOff = tagPtrToOff(palPtr);
+    if (palOff >= 0) {
+      for (let i = 0; i < palCount; i++) {
+        const eo = palOff + i * 0x30;
+        if (eo + 0x10 > buf.length) break;
+        const vehiDatum = buf.readUInt32LE(eo + 0x0c);
+        if (vehiDatum === 0xffffffff) continue;
+        const tagIndex = vehiDatum & 0xffff;
+        if (tagIndex >= tagCount) continue;
+        const tagEntry = indexOffset + 0x28 + tagIndex * 0x20;
+        if (tagEntry + 0x18 > buf.length) continue;
+        const metaOff = tagPtrToOff(buf.readUInt32LE(tagEntry + 0x14));
+        if (metaOff < 0 || metaOff + 0x348 > buf.length) continue;
+        const name = readTagName(tagPtrToOff(buf.readUInt32LE(tagEntry + 0x10)));
+
+        const seats: VehicleSeatDef[] = [];
+        const seatCount = buf.readUInt32LE(metaOff + 0x2e4);
+        const seatPtr = buf.readUInt32LE(metaOff + 0x2e8);
+        if (seatCount > 0 && seatPtr !== 0 && seatCount <= 64) {
+          const seatOff = tagPtrToOff(seatPtr);
+          if (seatOff >= 0) {
+            for (let s = 0; s < seatCount; s++) {
+              const so = seatOff + s * 0x11c;
+              if (so + 0x24 > buf.length) break;
+              seats.push({
+                flags: buf.readUInt32LE(so + 0x00),
+                label: readFixedCString(so + 0x04, 32),
+              });
+            }
+          }
+        }
+
+        const physicsDatum = buf.readUInt32LE(metaOff + 0x8c);
+        const physics = parsePhysTag(physicsDatum);
+
+        palette.push({
+          datum: vehiDatum,
+          tagIndex,
+          name,
+          flags: buf.readUInt32LE(metaOff + 0x2f0),
+          type: buf.readInt16LE(metaOff + 0x2f4),
+          maxForwardSpeed: readFinite(metaOff + 0x2f8),
+          maxReverseSpeed: readFinite(metaOff + 0x2fc),
+          speedAcceleration: readFinite(metaOff + 0x300),
+          speedDeceleration: readFinite(metaOff + 0x304),
+          maxLeftTurn: readFinite(metaOff + 0x308),
+          maxRightTurn: readFinite(metaOff + 0x30c),
+          turnRate: readFinite(metaOff + 0x310),
+          flipMin: readFinite(metaOff + 0x340, -1.0),
+          flipMax: readFinite(metaOff + 0x344, 1.0),
+          seats,
+          physicsDatum,
+          physics,
+        });
+      }
+    }
+  }
+
+  const spawns: VehicleSpawn[] = [];
+  const spCount = buf.readUInt32LE(scnrMetaOff + 0x240);
+  const spPtr = buf.readUInt32LE(scnrMetaOff + 0x244);
+  if (spCount > 0 && spPtr !== 0 && spCount <= 1024) {
+    const spOff = tagPtrToOff(spPtr);
+    if (spOff >= 0) {
+      for (let i = 0; i < spCount; i++) {
+        const po = spOff + i * 0x78;
+        if (po + 0x20 > buf.length) break;
+        const typeIndex = buf.readInt16LE(po + 0x00);
+        const notPlacedFlags = buf.readUInt16LE(po + 0x04);
+        if ((notPlacedFlags & 1) !== 0) continue;
+        if (typeIndex < 0 || typeIndex >= palette.length) continue;
+        const x = readFinite(po + 0x08);
+        const y = readFinite(po + 0x0c);
+        const z = readFinite(po + 0x10);
+        const yaw = readFinite(po + 0x14);
+        const pitch = readFinite(po + 0x18);
+        const roll = readFinite(po + 0x1c);
+        const def = palette[typeIndex];
+        spawns.push({
+          index: i,
+          typeIndex,
+          notPlacedFlags,
+          position: { x, y, z },
+          rotation: { yaw, pitch, roll },
+          vehicleDatum: def.datum,
+          def,
+        });
+      }
+    }
+  }
+
+  return { spawns, palette };
+}
+
 /**
  * Parses `jpt!`, `proj`, and `weap` combat tag definitions from a Halo CE `.map` buffer.
  * Returns `null` if the buffer does not contain a valid tag index.
@@ -2637,6 +2915,7 @@ export class SbspFloorSampler {
   readonly bounds: MapBounds | null;
   readonly teleporters: readonly TeleporterFlag[];
   readonly teleporterPairs: readonly TeleporterPair[];
+  readonly vehicles: MapVehicleData;
   private readonly wallGrid = new Map<number, number[]>();
   private readonly ceilingGrid = new Map<number, number[]>();
   private readonly floorGrid = new Map<number, number[]>();
@@ -2659,6 +2938,7 @@ export class SbspFloorSampler {
     bounds: MapBounds | null = null,
     teleporters: readonly TeleporterFlag[] = [],
     combatConfig: MapCombatConfig | null = null,
+    vehicles: MapVehicleData = { spawns: [], palette: [] },
   ) {
     this.triangles = triangles;
     this.wallTriangles = wallTriangles;
@@ -2666,6 +2946,7 @@ export class SbspFloorSampler {
     this.spawnPoints = spawnPoints;
     this.physicsConfig = physicsConfig;
     this.combatConfig = combatConfig;
+    this.vehicles = vehicles;
     this.bounds = bounds ?? stats?.sbspBounds ?? null;
     this.teleporters = teleporters;
     this.teleporterPairs = resolveTeleporterPairs(teleporters);
@@ -4793,6 +5074,7 @@ export class SbspFloorSampler {
       sbspBounds,
       teleporters,
       combatConfig,
+      parseMapVehicles(buf),
     );
   }
 
@@ -4965,6 +5247,10 @@ export function loadMapPhysicsData(
     combatConfig: sampler.combatConfig,
     teleporters: [...sampler.teleporters],
     teleporterPairs: [...sampler.teleporterPairs],
+    vehicles: {
+      spawns: [...sampler.vehicles.spawns],
+      palette: [...sampler.vehicles.palette],
+    },
   };
 }
 
