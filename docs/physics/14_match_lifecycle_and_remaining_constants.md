@@ -157,9 +157,26 @@ if (0.0001f < *(float *)(iVar3 + 0x20)) {  // default_acceleration_scale
 - **Active Camo per-tick recovery & decay (`FUN_00514540`, `0x00514979..0x005149ca`):**
   - **Recovery** (while active): adds **`+0.008333334f` (`0x3c088889`, `1/120`) per tick** (`0.0f` → `1.0f` in **`120` ticks = `4.0 s`** at 30 Hz), or `*(float *)(unit_tag + 0x4d0)` if non-zero. Clamps at `1.0f` (`0x3f800000`) and clears `word [obj+0x422] = 0`.
   - **Decay** (when inactive): subtracts **`0.008333334f` (`0x3c088889`, `1/120`) per tick**, clamped at `0.0f`.
-- **Active Camo weapon-fire break (`FUN_00519430`, `0x00519509..0x0051953c`):**
-  - When `obj+0x204 & 0x10` is set, subtracts `*(float *)(trigger_def + 0x1c)` (per-trigger firing penalty) from `obj+0x37c`, clamped at `0.0f`.
-- **Active Camo damage break:** `jpt!+0x1e0` (`active_camouflage_damage`, verified in §2.4) scales opacity break on damage (e.g., `1.0f` full break for sniper/rocket/plasma grenade, `0.60f` for frag, `0.45f` for pistol).
+- **Active Camo weapon-fire / damage break (`FUN_00519430`, `0x00519473..0x0051953c`):**
+  - When `obj+0x204 & 0x10` is set, subtracts `*(float *)(jpt! + 0x1e0)` (`active_camouflage_damage`, loaded as `*(float *)(EDX + 0x1c)` where `EDX = jpt! + 0x1c4`) from `obj+0x37c`, clamped at `0.0f` (`0x00000000`). *(Note: weapon `trigger_def + 0x1c` is `0.0f` for all 7 core MP weapons in `maps/bloodgulch.map`; both firing-effect `jpt!` and projectile/explosion damage `jpt!` tags carry the active-camo break penalty at `+0x1e0`.)*
+
+| Weapon | `jpt!` Tag | Index | Datum | `jpt!+0x1e0` | IEEE-754 Hex |
+| --- | --- | ---: | --- | ---: | --- |
+| Pistol | `weapons\pistol\bullet` | `514` | `0xe3760202` | **`0.45`** | `0x3ee66666` |
+| Assault Rifle | `weapons\assault rifle\bullet` | `303` | `0xe2a3012f` | **`0.25`** | `0x3e800000` |
+| Assault Rifle *(firing)* | `weapons\assault rifle\trigger` | `472` | `0xe34c01d8` | **`0.01`** | `0x3c23d70a` |
+| Sniper Rifle | `weapons\sniper rifle\sniper bullet` | `1301` | `0xe6890515` | **`1.0`** | `0x3f800000` |
+| Shotgun | `weapons\shotgun\pellet` | `1089` | `0xe5b50441` | **`0.18`** | `0x3e3851ec` |
+| Rocket Launcher | `weapons\rocket launcher\explosion` | `948` | `0xe52803b4` | **`1.0`** | `0x3f800000` |
+| Plasma Rifle | `weapons\plasma rifle\bolt` | `1171` | `0xe6070493` | **`0.12`** | `0x3df5c28f` |
+| Plasma Pistol *(bolt)* | `weapons\plasma pistol\bolt` | `1526` | `0xe76a05f6` | **`0.12`** | `0x3df5c28f` |
+| Plasma Pistol *(firing)* | `weapons\plasma pistol\trigger` | `1542` | `0xe77a0606` | **`1.0`** | `0x3f800000` |
+| Plasma Pistol *(overcharge dmg)* | `weapons\plasma rifle\charged bolt` | `1554` | `0xe7860612` | **`1.0`** | `0x3f800000` |
+| Plasma Pistol *(overcharge fire)* | `weapons\plasma pistol\trigger overcharge` | `1574` | `0xe79a0626` | **`1.0`** | `0x3f800000` |
+| Frag Grenade | `weapons\frag grenade\explosion` | `1217` | `0xe63504c1` | **`0.60`** | `0x3f19999a` |
+| Plasma Grenade | `weapons\plasma grenade\explosion` | `1356` | `0xe6c0054c` | **`1.0`** | `0x3f800000` |
+
+*(All MP weapon `melee` / `melee_response` tags and `weapons\plasma grenade\attached` (`0xe7be064a`) have `jpt!+0x1e0 = 0.0f`.)*
 
 ---
 
@@ -183,8 +200,19 @@ if (0.0001f < *(float *)(iVar3 + 0x20)) {  // default_acceleration_scale
 
 ### 4.2 Equipment, Dropped-Weapon Despawn & Vehicle Respawn
 
-- **Equipment respawn timers (`scnr+0x384` / `itmc+0x0c`):** Exact per-placement timers documented in [13_pickups_gametypes_and_rules.md](13_pickups_gametypes_and_rules.md) §1.3 (e.g., Rocket `90s`, Sniper `120s`, Overshield `60s`, 50/50 Camo/OS `180s`, Grenades `60s`).
-- **Vehicle respawn:** Managed via `scnr+0x240` placements (see [11_vehicles_physics_and_sync.md](11_vehicles_physics_and_sync.md)). *(Exact dropped-weapon despawn timer and abandoned-vehicle idle/distance thresholds remain pending further RE trace in `haloceded.exe`.)*
+- **Equipment respawn timers (`scnr+0x384` / `itmc+0x0c`, `FUN_0045b470` in `haloceded.exe`):**
+  - Default interval: **`900` ticks (`30.0 s` at 30 Hz)**, overridden by `placement+0x0e * 30` or `itmc+0x0c * 30` when non-zero (exact per-placement timers documented in [13_pickups_gametypes_and_rules.md](13_pickups_gametypes_and_rules.md) §1.3).
+  - If the spawned netgame item (`obj+0x1f4 & 0x40`) has moved `> 0.5f` (`0x3f000000`) wu from its placement origin and is resting (`obj+0x10 & 0x20`), it is deleted via `FUN_004e0400()` and respawned; otherwise its `obj+0x204` timestamp is extended by `interval - 900`.
+- **Dropped-weapon & corpse garbage collection (`FUN_0045ada0` in `haloceded.exe`):**
+  - **Dropped weapons / items** (type mask `0x1c`: `weap` / `eqip` / `garb`): deleted via `FUN_004e0400()` when **`(int)item->obj+0x204 < game_time - 900`** (**`900` ticks = `30.0 s` at 30 Hz**), provided it is not held (`(obj+0x1f4 & 0x01) == 0`), not a netgame-managed pickup (`(obj+0x1f4 & 0x40) == 0`), and not an objective weapon (`weap+0x308` bit 3).
+  - **No player-proximity pause:** `FUN_0045ada0` checks only the last-touched/held timestamp `obj+0x204` (continuously refreshed to `game_time` inside `FUN_004a9310` while `obj+0x1f4 & 0x01` is set).
+  - **Dead bipeds / corpses** (type mask `0x01`): deleted via `FUN_004e0200()` when `dead_ticks` (`obj+0xbc`) **`> 900` ticks (`30.0 s`)** and `(obj+0x106 & 0x04) != 0`.
+- **Abandoned-vehicle respawn (`FUN_00522e40` → `FUN_00522d40` in `haloceded.exe`):**
+  - Managed via `scnr+0x240` placements (see [11_vehicles_physics_and_sync.md](11_vehicles_physics_and_sync.md)).
+  - **Idle timer:** Compares `veh+0x5ac + DAT_005f54e0 <= game_time`, where `DAT_005f54e0` is `game_variant + 0x68` (`vehicle_respawn_time`; default **`1800` ticks = `60.0 s`** in Slayer & Team Slayer, `0` = disabled).
+  - **Distance-from-spawn threshold:** **`> 1.5f` (`0x3fc00000`) wu** from the `scnr+0x240` spawn position (`FUN_004088c0`).
+  - **Preconditions:** Multiplayer server (`0x005f6c55` state `== 2`), vehicle resting (`FUN_00522be0()`, `obj+0x10 & 0x20`), and no biped occupying any seat (`FUN_00522cd0()`, bit `0x20` on attached object `obj+0xb4`). When met, `FUN_00522d40()` resets position/orientation to the spawn placement.
+  - Otherwise, resets `veh+0x5ac = game_time` to check again after another `DAT_005f54e0` ticks.
 
 ---
 
@@ -192,16 +220,17 @@ if (0.0001f < *(float *)(iVar3 + 0x20)) {  // default_acceleration_scale
 
 ### 5.1 Respawn Delay & Suicide/Betrayal Penalties (`FUN_0045bba0` in `haloceded.exe`)
 
-Executed in multiplayer (`DAT_005f5554 != 0`) on player death. `player_t` lives at `*(int *)(DAT_006e1460 + 0x34) + (player_idx & 0xffff) * 0x200`:
+Executed in multiplayer (`DAT_005f5554 != 0`) on player death. `player_t` lives at `*(int *)(DAT_006e1460 + 0x34) + (player_idx & 0xffff) * 0x200`. The live `game_variant` struct sits at **`0x005f5478`** (`0x36` dwords = `0xd8` bytes, copied in `FUN_004595c0` and validated in `FUN_00460dd0`; wire-serialized as `game_variant` Kind 9 in [HALO_CE_NETWORK_SPEC.md](../network/HALO_CE_NETWORK_SPEC.md) §5):
 
-| Global Address | Field Meaning | Notes |
-| --- | --- | --- |
-| `DAT_005f54bc` | `respawn_time_growth` (ticks) | Added to victim `player+0x30` up to `5 * growth`; subtracted from killer `player+0x30` (clamped `>= 0`) on enemy kill. |
-| `DAT_005f54c0` | `respawn_time` (ticks) | Base respawn delay added to `player+0x30`. |
-| `DAT_005f54c4` | `suicide_penalty` (ticks) | Added to `player+0x2c` when `killer == victim`. |
-| `DAT_005f54e4` | `friendly_fire` mode | `0` = off, `2` = shields only, `3` = `jpt!+0x1c8 & 0x20` only (read in `FUN_004db080`). |
-| `DAT_005f54e8` | `friendly_fire_penalty` (ticks) | Multiplied by `player+0xc0` (accumulated betrayal count), added to `player+0x2c`, then `player+0xc0` is reset to `0`. |
-| `DAT_005f54ec` | `force_even_teams` (bool) | Checked during team-switch validation (`FUN_0046ae90`). |
+| Global Address | Variant Offset | Field Meaning | Default `slayer` (`FUN_004620b0`) | Default `team_slayer` (`FUN_00462480`) | Notes |
+| --- | --- | --- | --- | --- | --- |
+| `DAT_005f54bc` | `+0x44` | `respawn_time_growth` (ticks) | **`0`** (`0.0 s`) | **`0`** (`0.0 s`) | Added to victim `player+0x30` up to `5 * growth`; subtracted from killer `player+0x30` (clamped `>= 0`) on enemy kill. |
+| `DAT_005f54c0` | `+0x48` | `respawn_time` (ticks) | **`0`** *(clamped to `90` / `3.0 s`)* | **`300`** (`10.0 s`) | Base respawn delay added to `player+0x30`. |
+| `DAT_005f54c4` | `+0x4c` | `suicide_penalty` (ticks) | **`150`** (`0x96`, `5.0 s`) | **`150`** (`0x96`, `5.0 s`) | Added to `player+0x2c` when `killer == victim` (`300` / `10.0 s` in `classic_slayer`). |
+| `DAT_005f54e0` | `+0x68` | `vehicle_respawn_time` (ticks) | **`1800`** (`0x708`, `60.0 s`) | **`1800`** (`0x708`, `60.0 s`) | Idle timer before abandoned vehicles reset (`FUN_00522e40`, §4.2). |
+| `DAT_005f54e4` | `+0x6c` | `friendly_fire` mode | **`1`** (on) | **`1`** (on) | `0` = off, `1` = on, `2` = shields only, `3` = `jpt!+0x1c8 & 0x20` only (read in `FUN_004db080`). |
+| `DAT_005f54e8` | `+0x70` | `friendly_fire_penalty` (ticks) | **`0`** (`0.0 s`) | **`300`** (`10.0 s`) | Multiplied by `player+0xc0` (accumulated betrayal count), added to `player+0x2c`, then `player+0xc0` is reset to `0`. |
+| `DAT_005f54ec` | `+0x74` | `force_even_teams` (bool) | **`0`** (false) | **`1`** (true) | Checked during team-switch validation (`FUN_0046ae90`). |
 
 ```c
 // player+0x2c = respawn_timer (ticks)
@@ -238,7 +267,7 @@ Documented in [HALO_CE_NETWORK_SPEC.md](../network/HALO_CE_NETWORK_SPEC.md) §3.
 | `2` | `5.0 s` (`150` ticks) | Broadcast `0x16 (2)` | PGCR Active. |
 | `3` | Configurable | Broadcast `0x16 (3)` | Post-PGCR / Ready to cycle via Channel 0 `0x21` (no GT2 teardown). |
 
-### 5.2 Complete Wire Descriptor Verification Summary (`0x00`–`0x38`)
+### 5.3 Complete Wire Descriptor Verification Summary (`0x00`–`0x38`)
 
 All 57 retail descriptors (`0x00`–`0x38`) in `haloceded.exe` are indexed in [HALO_CE_NETWORK_SPEC.md](../network/HALO_CE_NETWORK_SPEC.md) §5.1–§5.6. Key live multiplayer descriptors verified in `haloceded.exe` (see also [AUDIT_REPORT.md](../AUDIT_REPORT.md) §3.3):
 
