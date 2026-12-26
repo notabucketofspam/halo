@@ -1,13 +1,12 @@
-# Halo CE Biped Movement, Physics & Collision Specification
+# Halo CE Physics, Movement & Collision Specification
 
-**Status:** Clean-Room Reference Specification (Consolidated from verified server implementation, tests, and RE notes)  
+**Status:** Clean-Room Reference Specification  
 **Target:** Halo: Combat Evolved PC Retail / Dedicated Server (`haloce.exe` / `haloceded.exe`, build 1.0.10 / `bloodgulch.map`)  
-**Scope:** 30 Hz biped simulation tick order, `0x23` reconciliation loop, runtime globals and struct offsets, `matg`/`cyborg_mp` tag constants, per-tick movement/slope/jump/crouch rules, `sbsp` + `scnr`/`scen`/`coll` collision geometry, and known parity gaps.
+**Scope:** 30 Hz biped simulation tick order, `0x23` reconciliation loop, runtime globals and struct offsets, `matg`/`cyborg_mp` tag constants, per-tick movement/slope/jump/crouch rules, `sbsp` + `scnr`/`scen`/`coll` collision geometry, vehicle 30 Hz physics and splatters, projectile/grenade ballistics, damage knockback impulses, and deferred engine features.
 
 > **Companion Specs (3-Pillar Architecture):**  
 > - [HALO_CE_NETWORK_SPEC.md](../network/HALO_CE_NETWORK_SPEC.md) — GT2 transport, bitstream codecs (`0x0d`, `0x15`, `0x23`, `0x26`, `0x29`), and wire framing.  
-> - [HALO_CE_GAMEPLAY_SPEC.md](../gameplay/HALO_CE_GAMEPLAY_SPEC.md) — Vitality, shields & damage, weapons/melee/grenades, pickups/powerups, spawning/despawn/respawn, gametypes, and match lifecycle.  
-> **Primary Implementation & Tests:** [world.ts](../../server/src/game/world.ts), [bsp.ts](../../server/src/game/bsp.ts), [messages.ts](../../server/src/game/messages.ts), [phase3.test.ts](../../server/test/phase3.test.ts), [bsp.test.ts](../../server/test/bsp.test.ts).
+> - [HALO_CE_GAMEPLAY_SPEC.md](../gameplay/HALO_CE_GAMEPLAY_SPEC.md) — Vitality, shields & damage, weapons/melee/grenades, pickups/powerups, spawning/despawn/respawn, gametypes, and match lifecycle.
 
 ---
 
@@ -15,7 +14,7 @@
 
 ### 1.1 30 Hz Tick Execution Order
 
-Fixed simulation timestep: `30 Hz` (`~33.3 ms`; server timer `TICK_INTERVAL_MS = 33`).
+Fixed simulation timestep: `30 Hz` (`~33.3 ms`; `TICK_DT = 1/30`).
 
 ```mermaid
 flowchart TD
@@ -86,7 +85,7 @@ flowchart TD
 | `_DAT_005ad5bc` | `0x3b69a5c8` | `0.0035651792f` | Gravity per tick² subtracted from `vz` before sweep (`FUN_00510ff0`). |
 | `DAT_0056b088` | `0x3c000000` | `1/128` (`0.0078125f`) | Ground-contact downward bias along ground normal (`FUN_00510ff0`). |
 | `DAT_0056b1a0` | `0x40000000` | `2.0f` | Scalar constant in `haloceded.exe` `.rdata`. |
-| literal in `FUN_0050eff0` | `0x3d088889` | `Math.fround(1 / 30)` (`0.033333335f`) | Fixed 30 Hz simulation timestep multiplier (`TICK_DT`). |
+| literal in `FUN_0050eff0` | `0x3d088889` | `1/30` (`0.033333335f`) | Fixed 30 Hz simulation timestep multiplier (`TICK_DT`). |
 
 ### 2.2 Player Struct Offsets (`DAT_00815920` entries)
 
@@ -129,7 +128,7 @@ flowchart TD
 
 ### 3.1 `matg` (`globals\globals`, `player_information` reflexive `+0x170` → `+0x174`)
 
-Consumed by `haloce.exe` `FUN_00560490` and mirrored in [world.ts](../../server/src/game/world.ts). Raw IEEE-754 hex and file offsets verified in [07_tag_hex_and_runtime_globals_reference.md](07_tag_hex_and_runtime_globals_reference.md):
+Consumed by `haloce.exe` `FUN_00560490` (`haloceded.exe` `FUN_0050eff0`). Raw IEEE-754 hex and file offsets verified in [07_tag_hex_and_runtime_globals_reference.md](07_tag_hex_and_runtime_globals_reference.md):
 
 | Reflexive Field | Raw Hex (`bloodgulch.map`) | Name | Value | Per-Tick Equivalent (`÷ 30`) |
 | --- | --- | --- | --- | --- |
@@ -172,30 +171,29 @@ Consumed by `haloce.exe` `FUN_00560490` and mirrored in [world.ts](../../server/
 
 | Constant | Value | Source / Notes |
 | --- | --- | --- |
-| `GRAVITY_PER_TICK_SQ` | `Math.fround(0.0035651792)` | `haloceded.exe` `_DAT_005ad5bc` / `haloce.exe` `DAT_00637be4` (`0x3b69a5c8`) |
-| `TICK_DT` | `Math.fround(1 / 30)` (`0.033333335f`) | Fixed 30 Hz timestep factor used in `FUN_0050eff0` |
+| `GRAVITY_PER_TICK_SQ` | `0.0035651792f` | `haloceded.exe` `_DAT_005ad5bc` / `haloce.exe` `DAT_00637be4` (`0x3b69a5c8`) |
+| `TICK_DT` | `1/30` (`0.033333335f`) | Fixed 30 Hz timestep factor used in `FUN_0050eff0` |
 | `JUMP_COOLDOWN_TICKS` | `5` | `FUN_00562150` requires `jumpTimer > 5` (6-tick grounded cooldown) |
-| `DEFAULT_STEP_UP_HEIGHT` | `0.25` | Legacy/fallback constant (no longer used in `stepPlayer`'s swept collision path) |
-| `DEFAULT_MAX_STEP_UP` | `0.65` | Legacy/fallback constant (no longer used in `stepPlayer`'s swept collision path) |
-| `DEFAULT_GROUND_EPSILON` | `0.03` | Legacy/fallback constant (no longer used in `stepPlayer`'s swept collision path) |
+| `DEFAULT_STEP_UP_HEIGHT` | `0.25` | Legacy riser reference (not used by the swept collision path) |
+| `DEFAULT_MAX_STEP_UP` | `0.65` | Legacy step-up reference (not used by the swept collision path) |
+| `DEFAULT_GROUND_EPSILON` | `0.03` | Legacy ground tolerance reference (not used by the swept collision path) |
 | `LOCAL_POS_UPDATE_INTERVAL_TICKS` | `15` | `500 ms` (`2 Hz`) `0x23` emission cadence (`captures/halo_move.pcap`) |
-| `BLOODGULCH_SPAWN_POINTS` | 16 embedded (of 72) | Legacy/fallback constant (unit-test fallback when no `.map` is loaded; live maps load `scnr+0x354`) |
 
 ---
 
 ## 4. Per-Tick Biped Physics Rules & Order of Operations
 
-Matches `WorldState.stepPlayer` in [world.ts](../../server/src/game/world.ts) and verified against `haloceded.exe` (`FUN_0050eff0` → `FUN_00510ff0` → `FUN_004f08f0`/`FUN_004f00f0` → `FUN_00510cb0`/`FUN_00510d10`) and `captures/halo_move.pcap`. All per-tick constants, `TICK_DT = Math.fround(1 / 30)`, `vx/vy/vz`, `position`, and `crouchScale` updates are wrapped with `Math.fround()` for IEEE-754 float32 parity.
+Verified against `haloceded.exe` (`FUN_0050eff0` → `FUN_00510ff0` → `FUN_004f08f0`/`FUN_004f00f0` → `FUN_00510cb0`/`FUN_00510d10`) and `captures/halo_move.pcap`. All per-tick constants, `TICK_DT = 1/30` (`0x3d088889`), `vx/vy/vz`, `position`, and `crouchScale` updates use IEEE-754 single-precision (`float32`).
 
 1. **Start-of-Tick Snapshot (`FUN_0050eff0`):**
    - Store `prevPosition = position` (tick `N - 1`) and `onGroundBefore = !airborne`.
-   - Snapshot `startCrouchScale = Math.fround(crouchScale)` and compute the sweep `pillHeight = STANDING_HEIGHT + (CROUCH_HEIGHT - STANDING_HEIGHT) * startCrouchScale` **before** ramping `crouchScale`.
+   - Snapshot `startCrouchScale = crouchScale` (`float32`) and compute the sweep `pillHeight = STANDING_HEIGHT + (CROUCH_HEIGHT - STANDING_HEIGHT) * startCrouchScale` **before** ramping `crouchScale`.
 2. **Digital Throttle Unpacking (`FUN_004d7b60`):**
    - 4-bit wire mask: bit 3 (`0x8`) forward, bit 2 (`0x4`) back, bit 1 (`0x2`) left, bit 0 (`0x1`) right.
    - `fwd = (+forward) - (-back)`, `strafe = (+left) - (-right)`.
    - Normalize `(fwd, strafe)` onto the unit circle if `hypot(fwd, strafe) >= 0.0001`; otherwise zero both. Diagonal inputs therefore have component magnitude `1/√2 ≈ 0.7071`.
 3. **Desired Velocity & Yaw Basis (`FUN_0050eff0` + `FUN_00510ff0`):**
-   - Using **start-of-tick** `c = startCrouchScale` (`invC = 1 - c`) and `TICK_DT = Math.fround(1 / 30)`:
+   - Using **start-of-tick** `c = startCrouchScale` (`invC = 1 - c`) and `TICK_DT = 1/30` (`0.033333335f`):
      - `fwdMax = (fwd > 0) ? (0.9 * c + 2.25 * invC) : (0.65 * c + 2.0 * invC)`
      - `strafeMax = 0.6 * c + 2.0 * invC`
      - `localFwd = fwd * fwdMax * TICK_DT`, `localStrafe = strafe * strafeMax * TICK_DT`.
@@ -230,7 +228,6 @@ Matches `WorldState.stepPlayer` in [world.ts](../../server/src/game/world.ts) an
      - No `stepUpHeight = 0.25` riser-ignore filter, no pre-sweep `clampedToWalkableFloor` raycast clamp, no post-sweep `sampleFloor` Z-clamping, no `sampleWalkableFloorSupport` ledge-edge hack, and no sloped-wall floor-clamp re-embedding push-out are used in `stepPlayer`.
      - **Walkable / climbable contact:** any contact with `n.z >= MAX_WALKABLE_NORMAL_Z` (`cos 45°`) or a climbable contact (`surfaceFlags & 0x04`, `pushDot <= 0.5`) sets `airborne = false`, updates `groundNx/Ny/Nz` from the contact normal, and retains the clipped tangent velocity (keeping `nextZ` from the 3D capsule sweep). Climbable vertical planes (`groundNz <= 0.0001`) dispatch the vertical-plane climbing branch in step 4.
      - **Zero-contact lift-off / ledge step-off:** when `resolvePillCollisionSwept` returns zero contacts, the biped transitions to `airborne = true` preserving post-sweep position and velocity (gravity `-_DAT_005ad5bc` resumes on the next tick).
-   - *(Legacy `resolvePillCollision` and `sampleWalkableFloorSupport` remain in `bsp.ts` only as backward-compatible helpers for existing unit tests/callers.)*
 7. **Uncrouch Headroom Check (`outputFlags & 4` in `FUN_00510ff0`):**
    - When `crouchScale !== 0` and crouch is released, call `hasStandingHeadroom(position, 0.2, STANDING_HEIGHT)` against all `nz < 0` ceiling/underside triangles.
    - If blocked: keep crouched (`crouchScale = startCrouchScale`), set `crouchBlocked = true`, and **skip** step 8 (jump timer & takeoff).
@@ -252,8 +249,6 @@ Matches `WorldState.stepPlayer` in [world.ts](../../server/src/game/world.ts) an
 ---
 
 ## 5. World Collision Geometry (`sbsp` + `scnr`/`scen`/`coll`) & Slide Response
-
-Implemented in [bsp.ts](../../server/src/game/bsp.ts) (`SbspFloorSampler`).
 
 ### 5.1 `.map` Navigation & Tag Pointer Resolution
 
@@ -279,7 +274,7 @@ Implemented in [bsp.ts](../../server/src/game/bsp.ts) (`SbspFloorSampler`).
 - `coll+0x28c`: nodes reflexive (stride `0x40`, `+0x34` = `bsps` count/ptr, BSP stride `0x60`; selects `desiredPerm < count ? desiredPerm : 0`).
 - **`mod2` Default Node Transforms (matches `haloceded.exe` `FUN_004eeb40`):** `scen+0x28` tag ID `"mod2"`, `scen+0x34` `mod2Datum`, `mod2+0xb8` nodes reflexive (stride `0x9c`: `+0x24` `int16 parentIndex`, `+0x28..0x30` default translation, `+0x34..0x40` default rotation quaternion `(qx, qy, qz, qw)`). Node transforms are composed along the parent chain and multiplied onto the placement transform (`placement * nodeModelTransform`). On Blood Gulch, `boulder_crouch` has node 0 translation `(0, 0, +0.16186)` and `boulder_doublewide` has `(0, 0, +0.28688)`.
 - **Transform Convention (verified in `haloceded.exe` `FUN_004df0b0` → `FUN_004b7d90` → `FUN_004b8160`):** `M * v + t` with `R = Rx(roll) * Ry(-pitch) * Rz(yaw)`. `FUN_004b7d90(yaw, pitch, roll)` writes `real_matrix4x3` with `forward = m[1..3]`, `left = m[4..6]`, `up = m[7..9]` (`FUN_004ba060` extracts `forward` and `up`). Surface normals are rotated by `R` and re-normalized.
-- **Blood Gulch Verification (`phase3.test.ts`):** `scnr+0x210` contains `47` total placements: `19` with `coll` loaded and `28` decorative placements with no `coll` tag (`skipped_no_coll`). Verified against `boulder_large_grey[3]` at `(94.55, -97.67, 3.75)`, `boulder[0]` at `(37.93, -88.69, 0.09)`, and `tree_desert_whitebark[19]` underside at `(39.59, -96.76)`.
+- **Blood Gulch Verification:** `scnr+0x210` contains `47` total placements: `19` with `coll` loaded and `28` decorative placements with no `coll` tag (`skipped_no_coll`). Verified against `boulder_large_grey[3]` at `(94.55, -97.67, 3.75)`, `boulder[0]` at `(37.93, -88.69, 0.09)`, and `tree_desert_whitebark[19]` underside at `(39.59, -96.76)`.
 
 ### 5.3 Surface Classification & Spatial Indexing
 
@@ -298,15 +293,13 @@ Implemented in [bsp.ts](../../server/src/game/bsp.ts) (`SbspFloorSampler`).
 Biped collision volume: radius `r = 0.2` (`bipd+0x42c`), height `h = 0.7 * (1 - crouchScale) + 0.5 * crouchScale`.
 
 - **Analytical Swept Capsule Resolution (`resolvePillCollisionSwept`, active path):**
-  - Invoked every tick by `WorldState.stepPlayer` with start-of-tick `pillHeight`, `sweepDisp = (vx, vy, vz + local614)`, and live non-self `DynamicCapsuleObstacle` entries (matching `haloceded.exe` `FUN_004ee4f0` + `FUN_004f00f0`).
+  - Invoked every tick during biped simulation with start-of-tick `pillHeight`, `sweepDisp = (vx, vy, vz + local614)`, and live non-self `DynamicCapsuleObstacle` entries (matching `haloceded.exe` `FUN_004ee4f0` + `FUN_004f00f0`).
   - Represents the biped strictly as the 3D capsule segment `A = (x, y, z + r)` to `B = (x, y, z + pillHeight - r)` with `r = 0.2` (matching `haloceded.exe` `FUN_0050c300`: lower sphere at `z + 0.2`, upper sphere at `z + 0.5` standing / `z + 0.3` crouched).
   - Queries **`ceilingGrid` (`nz < 0`), `wallGrid` (`nz >= 0`, `nz < cos 45°`), walkable `floorGrid` (`nz >= cos 45°`), and `DynamicCapsuleObstacle` biped-vs-biped capsules** (`combinedRadius = r_self + r_other`, `combinedSegLen = segLen_self + segLen_other`, `surfaceFlags = 0`) using closed-form analytical sphere/capsule vs. vertex, edge, and convex polygon TOI (up to `16` iterations).
   - Separates velocity and displacement clipping with up to 3 active planes (`dot(n, disp) < -0.0001f`), near-parallel normal deduplication (`dot > 0.999`), 1-plane slide `v - (v·n)n`, 2-plane crease projection `dot(v, d) * d` (`d = normalize(cross(n_i, n_j))`), and 3-plane complete stop `(0, 0, 0)` only when no 1-plane slide or 2-plane crease satisfies all active halfspaces.
   - Propagates `surfaceFlags` on hits (including `0x04` `climbable` and `0x01` `two_sided`).
 - **Standing Headroom Check (`hasStandingHeadroom`):**
   - Tests the standing pill (`[z + r, z + STANDING_HEIGHT - r]`) against all `nz < 0` triangles in `ceilingGrid` when crouched and crouch is released (`outputFlags & 4`).
-- **Legacy Backward-Compatible Helpers (`resolvePillCollision` / `sampleFloor` / `sampleFloorFootprint` / `sampleWalkableFloorSupport` / `resolveWallCollision` / `resolveCeilingCollision`):**
-  - Retained in [bsp.ts](../../server/src/game/bsp.ts) for backward compatibility with direct callers and legacy unit tests; no longer used in `WorldState.stepPlayer`'s swept collision path.
 
 ---
 
@@ -348,46 +341,8 @@ Consolidated from [14_match_lifecycle_and_remaining_constants.md](14_match_lifec
 
 ---
 
-## 9. Known Parity Gaps / Open Work
+## 9. Deferred / Out-of-Scope Engine Features
 
-### Recently Resolved (Matches `haloceded.exe` `FUN_0050eff0` → `FUN_00510ff0` → `FUN_004f08f0`/`FUN_004f00f0` → `FUN_00510cb0`/`FUN_00510d10`)
-
-- ✅ **Exact 30 Hz Tick Ordering:** Start-of-tick `crouchScale` / `pillHeight` snapshot before ramping; pre-sweep gravity (`-_DAT_005ad5bc`); `local_614` folded into `sweepDisp.z` and subtracted back out of `p.vz` after clipping.
-- ✅ **Unified 3D Pill & Underside Resolution:** All `nz < 0` triangles (including `-0.5 < nz < 0` sloped undersides) are indexed in `ceilingGrid` and resolved in full 3D without `z > prevZ` gating using the lower sphere, cylinder, and upper sphere with 1-plane slide, 2-plane crease projection, and 3-plane stop (`FUN_004f00f0`).
-- ✅ **Uncrouch Headroom Gate & World-Up Jump:** Standing-height clearance check blocks uncrouching and skips jump timer/takeoff (`outputFlags & 4`); jump takeoff applies `(jumpVel - dot(v, up)) * up` along the object's world-up vector `obj+0x80..0x88` (`(0, 0, 1)` for a biped, zero horizontal impulse on ramps) in `FUN_00510d10`.
-- ✅ **Float32 Precision & JSDoc Drift:** `TICK_DT = Math.fround(1 / 30)` (`0.033333335f`), per-tick constants, and `vx/vy/vz`/`position`/`crouchScale` updates wrapped in `Math.fround()`. Fixed stale `0.25` radius JSDoc comment in `bsp.ts`.
-- ✅ **Steep-Slope Velocity Sliding:** Removed the legacy velocity zeroing/revert when `sampleFloor` hits a non-walkable triangle (`nz < cos 45°`) above `prevPos.z + 0.05`. `sampleFloor` only suppresses snapping `z` up onto non-walkable faces while `resolvePillCollision` + grounded crease clipping handle smooth 3D tangential sliding.
-- ✅ **Exact Ledge Step-Off & Fall Trajectory (`FUN_00510ff0` `0x00511681..0x00511df0`):** Replaced the 8-point `sampleFloorFootprint` ring ledge check with `sampleWalkableFloorSupport` (3D lower-hemisphere roll-off against nearby walkable floor triangles, detaching when `n.z < cos 45°`, i.e., `horizDist > r * sin 45° ≈ 0.1414`). On the step-off tick, the `0.0078125f` (`1/128`, `DAT_0056b088`) ground-stick bias along `n_ground` now carries into `outVel` and `outPos.z`, with gravity deferred until the next tick. Verified no airborne terminal velocity / air drag clamp exists in `FUN_00510ff0`.
-
-- ✅ **Floor Spatial Indexing & Unified Floor/Wall/Ceiling 3D Capsule Resolution:** All `floorTris` are now indexed in `floorGrid` (`WALL_GRID_CELL_SIZE = 4.0`) with monotonic stamp deduplication (`floorSeenStamps`), eliminating the linear scan in `sampleFloor()` and `sampleWalkableFloorSupport()`. Walkable `floorTris` (`nz >= cos 45°`) are now tested inside `resolvePillCollision`'s unified 3D capsule loop alongside `wallGrid` and `ceilingGrid`, resolving edge/ledge/stair contacts via the `FUN_004ed6d0` normal rule so descending onto a rock edge where the 1D ray misses lands cleanly instead of tunneling into the steep side wall underneath.
-- ✅ **Pre-Sweep `DAT_0056b088` Ground-Stick Bias & Unified Slope Contact Handling (`FUN_00510ff0` `0x00511681`):** Subtracted `0.0078125f * n_ground` from `sweepDisp` before every grounded `resolvePillCollision` call (with walkable floors enabled in grounded sweeps), eliminating downhill `air=0 / air=1` oscillation on slopes such as Blood Gulch `(89.0, -147.6)` (`nz ≈ 0.968`). Walkable 3D contacts keep `airborne = false`, retain clipped slope-tangent velocity (no `vz = 0` clobber on slopes), and preserve the 3D capsule resting height `nextZ` instead of snapping down to `sampleFloor`'s 1D `z_ray`.
-- ✅ **Sub-Stepped Swept `resolvePillCollision`:** Added adaptive sub-stepping (`PILL_MAX_SUBSTEP_DIST = 0.05`, capped at `16` sub-steps) with per-substep front-to-back plane-crossing checks and iterative 1/2/3-plane velocity clipping (`FUN_004f00f0`) to prevent tunneling and reduce rock-side / roof-edge jitter.
-- ✅ **Ramp-Crest Lift-Off:** When `onGroundBefore` is true, `resolvePillCollision` returns zero contacts, `!supportedOnLedgeEdge`, and `nextZ > floorZ + 1e-4` (upward `vz` exceeds the `1/128` ground-stick bias), `world.ts` transitions to `airborne = true` instead of clamping down to `floorZ` (matching `FUN_00510ff0`'s zero-contact path).
-- ✅ **Roof-Edge Detachment Velocity Guard:** Prevented steep rolled-edge normals from `sampleWalkableFloorSupport` on a 90° roof drop from overwriting `p.groundNx/Ny/Nz`, avoiding projection of full horizontal run speed downward into a phantom dive on the detachment tick.
-- ✅ **Sloped-Wall Floor-Clamp Re-Embedding Fix:** When clamping `z` back to `floorZ` after a sloped non-walkable wall (`0 < nz < cos 45°`) lifts the capsule (`pillNextZ > clampedZ`), `world.ts` pushes `(x, y)` outward by `((pillNextZ - clampedZ) * hit.nz) / (hit.nx² + hit.ny²)` to preserve horizontal wall clearance and prevent re-embedding / backward popping on the next tick.
-- ✅ **Hit-Plane Deduplication & Terrain-Seam Guard:** Added near-parallel normal deduplication (`dot > 0.999`) and the halfspace convex-seam check in `clipVelocityAgainstPlanes` so convex rock facets and smooth `sbsp` floor seams do not trigger a false 3-plane stop.
-- ✅ **Soft/Hard Landing Recovery State Machine (`FUN_00510ac0` / `FUN_00510bb0` / `FUN_0050eff0`):** Added verified `bipd+0x3d4/0x3d8/0x3dc/0x3e0/0x3e4` constants and runtime `landingType` (`obj+0x508`), `landingTimer` (`obj+0x4d0`), and `landingDuration` (`obj+0x4d1`) fields in `WorldState.stepPlayer`. Soft landings (`0.05 <= impact < 0.1667` wu/tick) scale up to `18` ticks without locking movement; hard landings (`impact >= 0.1667` wu/tick) scale up to `30` ticks at `0.2667` wu/tick, zero desired horizontal velocity while still stepping the crouch ramp, and clear when `landingTimer >= landingDuration`.
-- ✅ **Standing / Crouched Camera Height (`bipd+0x400/0x404`):** Added `STANDING_CAMERA_HEIGHT` (`0.62` wu), `CROUCHING_CAMERA_HEIGHT` (`0.35` wu), and `WorldState.getPlayerCameraZ()` / `getPlayerEyePosition()` interpolating linearly by `crouchScale`.
-- ✅ **Ladders & Climbable Surfaces (`surface.flags & 0x04`):** Parsed `surfaceFlags` (`+0x08`) in `bsp.ts` (including emitting opposite orientations for `two_sided` `0x01` surfaces), propagated `surfaceFlags` on `FloorTri`/`WallTri`/`CeilingTri`/`PillHit`, accepted climbable contacts (`pushDot <= 0.5`) as grounded in `world.ts`, and added the vertical-plane climbing movement branch (`groundNz <= 0.0001`) projecting the 3D aim vector onto the ladder tangent plane with `computeSlopeSpeedScale`. See [06_ladders_and_climbing_volumes.md](06_ladders_and_climbing_volumes.md).
-- ✅ **Teleporters (`scnr+0x378` `netgame_flags` / `FUN_0045cf60`):** Parsed `type === 6` (`teleport_from`) and `type === 7` (`teleport_to`) flags in `bsp.ts` (`parseMapTeleporters` / `resolveTeleporterPairs`, matching the first exit with the same `channel`) and implemented per-tick teleportation in `world.ts` (`updatePlayerTeleporters`): `0.5` wu 3D trigger sphere, `1.0` wu spatial anti-loop clearance via `lastTeleportFlag` (`player+0x70`), exit occupancy check (no telefrag), direct `dst.position` placement with `dst.facing - src.facing` yaw delta, and full velocity/airborne/ground-normal/landingType preservation. See [08_teleporters.md](08_teleporters.md).
-- ✅ **Biped-vs-Biped Collision (`FUN_004ecca0` / `FUN_00506c70`):** Implemented Minkowski-sum dynamic capsule obstacles (`DynamicCapsuleObstacle`) directly inside `resolvePillCollisionSwept` in `bsp.ts` (`combinedRadius = r_self + r_other`, `combinedSegLen = segLen_self + segLen_other`, upper/lower sphere vertices and vertical edge segment, `surfaceFlags = 0`, no extra padding) and wired live non-self player obstacles into `WorldState.stepPlayer` in `world.ts` with no soft-pushing, no impulse transfer, no team filtering, and sequential update order. Head-standing/stacking works automatically via the existing grounded selection (`n.z >= cos 45°`). See [09_biped_vs_biped_collision.md](09_biped_vs_biped_collision.md).
-
-- ✅ **Exact Analytical Swept TOI (`FUN_004ee4f0` + `FUN_004f00f0`):** `WorldState.stepPlayer` now calls `resolvePillCollisionSwept` (closed-form sphere/capsule vs. vertex, edge, and convex polygon TOI with 16 max bounces, 3 active planes, `dot(n, disp) < -0.0001f`, and velocity-vs-displacement separation) directly.
-- ✅ **Empirical Step-Up Constants Removed from `stepPlayer`:** Removed `DEFAULT_STEP_UP_HEIGHT = 0.25` riser-ignore filtering, pre-sweep `clampedToWalkableFloor` raycast clamping, post-sweep `sampleFloor` Z-clamping, `sampleWalkableFloorSupport` ledge-edge hacking, and sloped-wall floor-clamp re-embedding push-out from `WorldState.stepPlayer`. Grounded contact selection now matches `FUN_00510ff0` (`0x00511e65..0x005120a8`).
-- ✅ **Fall Damage (`FUN_00510510`):** See [10_health_damage_and_respawn.md](10_health_damage_and_respawn.md). Implemented `coll` vitality (`75.0`/`75.0`, `180`-tick delay, `120`-tick recharge), `matg+0x188` `falling_damage` / `distance_damage` `jpt!` parsing (`10.0..155.0` / `105.0`), `applyDamage` (`FUN_004db080`), fall damage (`FUN_00510510`), death state, and unoccupied spawn-point respawn loop in `bsp.ts` and `world.ts`.
-- ✅ **Health, Shields, Fall Damage & Respawn Network Sync:** Implemented `0x0b` (damage event, 209b), `0x0c` (unit health/shield/state update, 160b), and `0x18` (kill/death/suicide HUD event, 69b) codecs in `messages.ts`; added per-tick lifecycle events (`damaged`, periodic `vitality` recharge, `died`, `respawned` with fresh biped `objectIndex` allocation and `0x23` baseline reset) and callback hooks on `WorldState`; wired `0x0b`, `0x0c`, `0x18`, `0x15`, `0x00`, `0x1d`, and `0x08` emission in `index.ts`. Covered by `server/test/vitality_net.test.ts`.
-- ✅ **Dynamic `scnr+0x354` Spawn Points:** `parseMapSpawnPoints(buf)` in [bsp.ts](../../server/src/game/bsp.ts) parses all `scnr+0x354` (`player_starting_locations`, stride `0x34`) entries including `x/y/z`, `facing`, `teamIndex`, `bspIndex`, and `type0..type3`. `WorldState` consumes the loaded map's spawn points automatically (retaining `BLOODGULCH_SPAWN_POINTS` only as the unit-test fallback when no `.map` is loaded).
-- ✅ **Dynamic `matg`/`bipd` Physics Constant Loading:** `parseMapPhysicsConfig(buf)` in [bsp.ts](../../server/src/game/bsp.ts) extracts the 9 `matg+0x170` movement floats (`+0x34..+0x54`), `matg+0x188` (`falling_damage`, ptr `+0x18c`, `+0x8c..+0x94`), and multiplayer `bipd` constants (`+0x364`, `+0x370`, `+0x3b4`, `+0x3d4..+0x3e4`, `+0x400..+0x404`, `+0x424..+0x42c`, `+0x4cc..+0x4e0` via `matg+0x164` entry `+0x10` with fallback to `characters\cyborg_mp\cyborg_mp` and `matg+0x170+0x00`), passed into `WorldState` as `BipedPhysicsConfig`. Verified byte-for-byte identical across all 29 MP maps in `maps/` and matching the exact IEEE-754 hex constants in [07_tag_hex_and_runtime_globals_reference.md](07_tag_hex_and_runtime_globals_reference.md).
-- ✅ **Multi-Map Test Coverage:** Added [multimap.test.ts](../../server/test/multimap.test.ts) covering all 39 scenario `.map` files in `maps/` (19 retail MP, 10 campaign with auto `structure_bsps` selection for `b40`/`c40`, custom `tube.map`, and 9 `cursed-*.map` mods) plus graceful handling of the 4 non-playable resource/UI maps (`bitmaps.map`, `loc.map`, `sounds.map`, `ui.map`). Validates `.map` header/bounds hardening, spawn settling, 60-tick movement/jump/crouch bounds & velocity invariants, real ladder climbing (`surfaceFlags & 0x04`), `two_sided` + `invisible` clip walls, and exact `bloodgulch.map` IEEE-754 hex parity. All raw `.map` IEEE-754 hex encodings, the `FUN_00510ac0` `landing_duration` formula, and cross-binary §2 runtime global/offset verification are complete across all 14 RE docs (`01_`–`14_`) and Phases 1–10B.
-- ✅ **Phase 8A Combat Simulation (Weapons, Projectiles, Melee & Grenades):** See [12_weapons_projectiles_and_melee.md](12_weapons_projectiles_and_melee.md). Implemented `parseMapCombatConfig` (`weap`, `proj`, `jpt!`) and `raycastWorld` on `SbspFloorSampler` in [bsp.ts](../../server/src/game/bsp.ts); added weapon inventory, reload/cooldown/heat state, `0x0d` combat `control_flags` handling, 30 Hz swept projectile ballistics & headshots, melee/back-smack attacks, and Frag/Plasma grenade physics in [world.ts](../../server/src/game/world.ts). Covered by [combat.test.ts](../../server/test/combat.test.ts).
-- ✅ **Phase 8B Weapons, Projectiles, Melee & Grenades Network Sync:** Added `0x03`, `0x0a`, `0x1b`, `0x1f`, and `0x20` encoders/decoders in [messages.ts](../../server/src/game/messages.ts) (plus `angular_velocity` in [codecs.ts](../../server/src/net/codecs.ts)); allocated per-weapon `objectIndex` handles on spawn/respawn, upgraded `damaged`/`died` with `attackerId` and kill/betrayal/suicide scoreboard attribution, and emitted `weapon_swapped`, `melee_attack`, `grenade_thrown`, and `projectile_detonated` lifecycle events in [world.ts](../../server/src/game/world.ts); wired `0x20`, `0x1b`, `0x0a`, `0x1f`, `0x00`, `0x0b`, `0x0c`, `0x18`, and `0x15` broadcasts in [index.ts](../../server/src/index.ts). Covered by [combat_net.test.ts](../../server/test/combat_net.test.ts).
-- ✅ **Phase 9A Vehicle Simulation (`scnr+0x240`, `vehi`, `phys`):** See [11_vehicles_physics_and_sync.md](11_vehicles_physics_and_sync.md). Implemented `parseMapVehicles` (`scnr+0x240`/`0x24c`, `vehi`, `phys`) in [bsp.ts](../../server/src/game/bsp.ts) and exposed `vehicles` on `MapPhysicsData` / `SbspFloorSampler`. Added `VehicleWorldState`, seat entry/exit & flipping (`0x0d` `control_flags & 0x0040`), 30 Hz Warthog/Scorpion/Ghost/Banshee physics (`stepVehicles`), falling-vehicle terminal velocity (`globals\distance` `105.0`), and vehicle-vs-biped splatters (`globals\vehicle_collision` `1000.0`) with 60-tick contact attribution in [world.ts](../../server/src/game/world.ts). Covered by [vehicles.test.ts](../../server/test/vehicles.test.ts).
-- ✅ **Phase 9B Vehicles Network Sync (`0x05`, `0x09`, `0x1e`, `0x24`, `0x28`, `0x2a`):** Added encoders/decoders for `0x05` (`H_VEH`), `0x09`, `0x1e`, `0x24`, `0x28` (`H_RPOS`), and `0x2a` (`H_RP`) in [messages.ts](../../server/src/game/messages.ts); added `vehicle_entered`, `vehicle_exited`, and `vehicle_flipped` lifecycle events plus `LOCAL_PLAYER_VEHICLE_UPDATE_RATE = 15`, `REMOTE_PLAYER_VEHICLE_UPDATE_RATE = 15`, and `VEHICLE_INCREMENTAL_RATE = 4` cadence constants in [world.ts](../../server/src/game/world.ts); wired initial `0x1e` spawn sync, `0x0a`/`0x09`/`0x08` enter/exit/flip broadcasts, `0x23` exit baseline reset, and 30 Hz `0x24`/`0x28`/`0x2a`/`0x05` periodic emission in [index.ts](../../server/src/index.ts). Covered by [vehicles_net.test.ts](../../server/test/vehicles_net.test.ts).
-- ✅ **Phase 10A Pickups, Powerups, Speed Multipliers & Gametype Simulation:** See [13_pickups_gametypes_and_rules.md](13_pickups_gametypes_and_rules.md). Implemented `parseMapEquipment` (`scnr+0x384` `netgame_equipment`, `itmc` weighted permutations, `matg+0x128` grenade limits) and `parseMapGametypeFlags` (`scnr+0x378` CTF/Oddball/KOTH flags) in [bsp.ts](../../server/src/game/bsp.ts). Added equipment spawners, Health Pack / Overshield / Active Camo / Grenade auto-pickups, `0x0040` weapon swaps, dynamic `player+0x6c` `speedMultiplier` (Slayer handicap, catchup, Oddball carrier), and core Slayer/CTF/Oddball/KOTH rules in [world.ts](../../server/src/game/world.ts). Covered by [pickups_gametypes.test.ts](../../server/test/pickups_gametypes.test.ts).
-- ✅ **Phase 10B Pickups, Powerups, Speed Multipliers & Gametypes Network Sync:** Added encoders/decoders for `0x06` (HUD item/pickup notification), `0x10` (Slayer decoder), `0x11` (CTF), `0x12` (Oddball), `0x13` (KOTH), and `0x15` decoder (verifying `field[16]` `player+0x6c` speed multiplier) plus `0x18` gametype HUD event constants (`0x2d` CTF, `0x26` KOTH/Oddball) in [messages.ts](../../server/src/game/messages.ts); emitted `item_spawned`, `item_picked_up`, `speed_multiplier_changed`, `gametype_event`, `scoreboard_updated`, and overshield/health-pack `vitality` events in [world.ts](../../server/src/game/world.ts); wired initial `0x1f`/`0x20` spawn sync, `0x00`/`0x06`/`0x0a`/`0x0c` pickup broadcasts, `0x15` speed-multiplier updates, and `0x18`/`0x10`–`0x13` gametype HUD & scoreboard broadcasts in [index.ts](../../server/src/index.ts). Covered by [pickups_gametypes_net.test.ts](../../server/test/pickups_gametypes_net.test.ts).
-
-### Remaining Open Work
-
-- **Device Machines (`mach`, `scnr+0x294` placements stride `0x40` / `scnr+0x2a0` palette stride `0x30`):** Audited across all 43 `.map` files in `maps/`. Among all 29 MP maps (19 retail + `tube.map` + 9 `cursed-*.map`), only 3 reference `mach`: `deathisland.map` (`0` placements, 1 non-`coll` `beam emitter`), `infinity.map` (`2` placements, 2 non-`coll` `beam emitter`s), and `wizard.map` (`4` placements, 2 `wiz_alert_light`/`alert_light` wall fixtures with `coll`, 6 surfaces each). Campaign maps (`a10..d40`) carry `4..357` `mach` placements (doors, elevators, cryotubes, displays) with `1..20` palette entries having `coll`. Because zero retail MP maps contain static platform/door/ramp `mach` geometry, `mach` `coll` loading is intentionally deferred until dynamic device/door state is implemented.
-- **Static World Geometry Only:** No dynamic/moving objects, elevators/devices/machinery (`scnr+0x294`), water/physics volumes, or BSP/portal PVS acceleration.
-- **Server-Side Replay:** Server-side `0x26` input-queue replay / lag compensation is not yet implemented.
+- **Device Machines (`mach`, `scnr+0x294` placements stride `0x40` / `scnr+0x2a0` palette stride `0x30`):** Audited across all 43 `.map` files in `maps/`. Among the 29 MP maps (19 retail + `tube.map` + 9 `cursed-*.map`), only 3 reference `mach`: `deathisland.map` (`0` placements, 1 non-`coll` `beam emitter`), `infinity.map` (`2` placements, 2 non-`coll` `beam emitter`s), and `wizard.map` (`4` placements, 2 `wiz_alert_light`/`alert_light` wall fixtures with `coll`, 6 surfaces each). Campaign maps (`a10..d40`) carry `4..357` `mach` placements (doors, elevators, cryotubes, displays) with `1..20` palette entries having `coll`. Because zero retail MP maps contain static platform/door/ramp `mach` geometry, `mach` `coll` loading is intentionally deferred until dynamic device/door state is specified.
+- **Static World Geometry Only:** Dynamic/moving scenery objects, elevators/devices/machinery (`scnr+0x294`), water/physics volumes, and BSP/portal PVS acceleration are out of scope for the current reference baseline.
+- **Server-Side Replay / Lag Compensation:** Server-side `0x26` input-queue replay and lag compensation are deferred.

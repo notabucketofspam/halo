@@ -314,7 +314,7 @@ Extracted from `FUN_00460dd0` (validator/clamps), `FUN_00461a00`–`FUN_00462390
 | `+0x30` | `4` B | `int32` | `game_engine_type` | `1`=CTF, `2`=Slayer, `3`=Oddball, `4`=King, `5`=Race (clamped `1..5`) |
 | `+0x34` | `1` B | `bool` | `universal_variant.teams` | Forced `1` for CTF |
 | `+0x35..0x37` | `3` B | `uint8[3]` | *(padding / reserved)* | Wire: 3 × `integer_small` (24b) |
-| `+0x38` | `4` B | `uint32` | `universal_variant.flags` | Wire: 9 bits (`0x103` default: `other_players_on_radar`, `friends_indicate`, etc.) |
+| `+0x38` | `4` B | `uint32` | `universal_variant.flags` | Wire: 9 bits (`0x103` default; see bitmask table below) |
 | `+0x3c` | `4` B | `int32` | `universal_variant.goal_radar` | `0`=motion_tracker, `1`=nav_points, `2`=none |
 | `+0x40` | `1` B | `bool` | `universal_variant.odd_man_out` | `0` |
 | `+0x44` | `4` B | `int32` | `universal_variant.respawn_time_growth` | `0` (clamped `>= 0` ticks) |
@@ -334,6 +334,22 @@ Extracted from `FUN_00460dd0` (validator/clamps), `FUN_00461a00`–`FUN_00462390
 | `+0x7c..0x9b` | `32` B | `uint8[32]` | *(reserved)* | Zeroed |
 | `+0x9c..0xd3` | `56` B | `union` | `game_engine_variant` | Wire: `56 × uint8` (`448` bits); see table below |
 | `+0xd4` | `2` B | `uint16` | `game_variant_flags` | `1` (wire: `1` bit) |
+
+#### `universal_variant.flags` Bitmask (`+0x38`, 9 Wire Bits)
+
+Verified against `haloceded.exe` (`DAT_005f54b0`) and `haloce.exe` (`DAT_0068cc80`):
+
+| Bit | Mask | Field Name / Effect | Binary Verification |
+| ---: | --- | --- | --- |
+| `0` | `0x001` | `other_players_on_radar` | `haloce.exe` `FUN_004b6a90` (player navpoint/radar visibility), `FUN_004644a0` (indicator enable). |
+| `1` | `0x002` | `friends_indicate` | `haloce.exe` `FUN_004aca00` (renders friendly navpoint arrow via `FUN_004ad830` when `(flags & 0x02) != 0 && teams != 0`). |
+| `2` | `0x004` | `infinite_grenades` | `FUN_0045ccf0` (refills frag/plasma grenades to max), `FUN_005201c0` (skips count decrement on throw), `FUN_0045e3f0` (suppresses grenade pickups), `FUN_0045e390`. |
+| `3` | `0x008` | `no_shields` | `FUN_0045b7a0` (zeroes `obj+0xdc` / `obj+0xe4`), `FUN_0045e3d0` (returns `~(flags >> 3) & 1`), `FUN_0045e3f0` (suppresses Overshield `eqip+0x308 == 2`), `haloce.exe` `FUN_004b3710` (hides HUD shield bar). |
+| `4` | `0x010` | `invisible_players` | `FUN_0045b980` (calls `FUN_00474240(0)` active camo), `FUN_0045e3f0` (suppresses Active Camo `eqip+0x308 == 3`). |
+| `5` | `0x020` | `starting_equipment_generic` | `FUN_0045ccf0` (skips `FUN_0045cb20` `scnr+0x390` scenario starting equipment override when set). |
+| `6` | `0x040` | `only_friends_on_radar` | `haloce.exe` `FUN_004b7510` (skips radar blip types `2` and `4` when set). |
+| `7` | `0x080` | `game_classic` | `FUN_00529940` case `0x36` (QR2 key `game_classic`); `FUN_0045e5b0` (suppresses weapon indices `1` & `14` when `DAT_005f5558 != 0`). |
+| `8` | `0x100` | `reserved` / default-set bit | Set in `FUN_00461a00` CTF default (`local_a8 = local_a8 & 0xffffff03 \| 0x103`) and transmitted as the 9th wire bit (`0x005986f8`); no direct read xref observed in `haloceded.exe` (`0x005f54b0`/`0x005f54b1`) or `haloce.exe` (`0x0068cc80`/`0x0068cc81`). |
 
 #### `game_engine_variant` Union (`+0x9c..0xd3`, `0x38` = `56` bytes)
 

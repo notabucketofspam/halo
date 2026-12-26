@@ -186,7 +186,7 @@ In addition to `0x0e` (documented in [§3.1](#31-pre-game-join-request-0x0e-chan
 | `0x06` (`6`) | `2` | `message_server_machine_rejected_packet` | `reason_code` (`uint32` BE; see [§3.5](#35-kick-ban--rejection-reason-codes-0x000x07)). |
 | `0x0a` (`10`) | `2` | `message_server_begin_game_packet` | `value` (`uint32` BE, `0` on join acceptance confirmation). |
 | `0x1a` (`26`) | `5` | `message_client_loaded_packet` | `value` (`uint32` BE, `0` — signals map loaded & assets precached / ready). |
-| `0x21` (`33`) | `2` *(reliable)* | `message_server_map_rotation_packet` | Mid-session map rotation (flags nibble `0xC`, priority `3`), carries new `map_name` and `game_variant` without tearing down GT2 (see [§3.4](#34-pgcr-state-machine-0x16-sv_map_reset-0x17--map-rotation)). |
+| `0x21` (`33`) | `6` | `message_server_reconnect_packet` (`0x005aa258`) | **Struct size `0x08` (`8` B), `max_version = 1`, flags nibble `0xC`:** `0x005aa244` descriptor `{type=3, count=2}` (`uint32[2]` BE, `8` B total) + `0x09` sentinel. *(Note: no `message_server_map_rotation_packet` string exists in `haloceded.exe`; mid-session map rotation in `FUN_004c9a90` sends **Channel 1 bitstream `0x21`** with `map_name`/`game_variant`, followed by **Channel 0 `0x0a`** `message_server_begin_game_packet` — see [§3.4](#34-pgcr-state-machine-0x16-sv_map_reset-0x17--map-rotation).)* |
 
 #### GT2 / Client Inactivity Timeouts (`FUN_004cbb70`, `FUN_004c7950`, `FUN_004c98f0`)
 
@@ -574,7 +574,7 @@ Message **`0x16`** (`integer_large`, 32 bits, Channel 1, priority 3) broadcasts 
 **Mid-Session Map Rotation (No GT2 Teardown):**
 1. The server preserves all GT2 UDP connections, encryption keys, and client slot identities.
 2. It clears each client's map-loaded flag (bit `2`), resets per-match buffers and player slot handles, loads the new map/variant, and sets `server_state = 1`.
-3. It sends a Channel 0 framed **`0x21`** (flags nibble `0xC`, priority 3) unicast to every connected client with the new map name and game variant.
+3. It sends **Channel 1 bitstream `0x21`** (Server Info & Initial Roster, priority 3) unicast to every connected client with the new map name and game variant, followed by **Channel 0 `0x0a`** (`message_server_begin_game_packet`, flags nibble `0xC`, priority 3) (`FUN_004c9a90`).
 4. Clients **must** reset all entity baselines, `0x29`/`0x2a` delta baselines, scoreboard baselines (`0x10`–`0x15`), roster baselines, and input tick counters, then complete the Channel 0 class `5` ready handshake **without** dropping GT2.
 
 ### 3.5 Kick, Ban & Rejection Reason Codes (`0x00`–`0x07`)
