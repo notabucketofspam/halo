@@ -617,7 +617,7 @@ Numeric rejection codes are **not** placed inside GT2 close packets. Instead, th
 | `control_flags` | **`10` bits** | **10 wire-enabled bits** from a 15-bit unit control mask (see table below). |
 | `integer_medium` | `16` bits | Raw 16-bit integer. |
 | `fixed_width_normal_8bit` | `40` bits (PC) / `16` bits (legacy) | **PC mode (`[0x00636a08] == 0`, `0x00630a68` / `0x004ee380`):** two **20-bit** angles `(q1, q2)` in `0..0xfffff`: `ang1 = (q1 / 1048575.0) * pi`, `ang2 = (q2 / 1048575.0) * 2*pi - pi/2`; unit vector `(cos(ang2)*sin(ang1), sin(ang2)*sin(ang1), cos(ang1))` (terms `|v| < 0.0001` clamped to `0`). |
-| `fixed_width_normal_16bit` | **`32` bits** | Same spherical normal encoding as `fixed_width_normal_8bit`, using two 16-bit angles (`q1, q2` in `0..65535`, divisor `65535.0`). |
+| `fixed_width_normal_16bit` | `40` bits (PC) / `32` bits (legacy) | Same spherical normal encoding as `fixed_width_normal_8bit`. **PC mode (`[0x00636a08] == 0` / `[0x005ac3e0] == 0`):** two 20-bit angles (`q1, q2` in `0..0xfffff`). **Legacy mode:** two 16-bit angles (`q1, q2` in `0..65535`, divisor `65535.0`). |
 | `integer_large` / `definition_index` | `32` bits | Raw 32-bit integer / tag definition ID. |
 | `real` | `32` bits | IEEE-754 single-precision float. |
 | `time` | `32` bits | Delta-suppressed raw 32-bit tick/time value (0 bits if unchanged). |
@@ -708,7 +708,7 @@ Numeric rejection codes are **not** placed inside GT2 close packets. Instead, th
 | `0x2e` | `46` | `1` | *(empty)* | `4` | Object/item `3 × int16` state event (`57`b). |
 | `0x2f` | `47` | `1` | *(empty)* | `3` | Game/object damage or event sync (`57`b). |
 | `0x30` | `48` | `1` | *(empty)* | `2` | Object position sync (`105`b). |
-| `0x31` | `49` | `1` | *(empty)* | `3` | Object float + 16-bit normal state update (`73`b: `9 + 32 + 32`). |
+| `0x31` | `49` | `1` | *(empty)* | `3` | Object float + 16-bit normal state update (`81`b PC: `9 + 32 + 40` / `73`b legacy: `9 + 32 + 32`). |
 | `0x32` | `50` | `1` | *(empty)* | `3` | Object 6-bit state + boolean flag update (`16`b). |
 | `0x33` | `51` | `1` | *(empty)* | `3` | Object-pair + `int16` interaction/event (`34`b). |
 | `0x34` | `52` | `1` | *(empty)* | `1` | Player ping / latency update. |
@@ -738,13 +738,13 @@ Numeric rejection codes are **not** placed inside GT2 close packets. Instead, th
 - **`0x02` (`H_OBJ`):** `[point3d, translational_velocity, angular_velocity]`
 - **`0x03` (`H_OBJ`):** `[point3d, translational_velocity, integer_medium, integer_medium, fixed_width_6bits]`
 - **`0x04` (`H_UNIT`):** `[grenade_counts, fixed_width_3bits, fixed_width_6bits, boolean]`
-- **`0x05` (`H_VEH`):** `[boolean, locality_reference_position, translational_velocity, angular_velocity, fixed_width_normal_8bit, fixed_width_normal_8bit]`
+- **`0x05` (`H_VEH`):** `[boolean, locality_reference_position, translational_velocity, angular_velocity, fixed_width_normal_8bit (40b PC / 16b legacy), fixed_width_normal_8bit (40b PC / 16b legacy)]`
 - **`0x1b` (Active Weapon):** `[object_index (unit), object_index (weapon), boolean]`
-- **`0x1c` (Large Entity):** `[definition_index, object_index, integer_medium, player_index, object_index × 5, integer_small, point3d, fixed_width_normal_8bit × 2, translational_velocity, angular_velocity]`
-- **`0x1d` (Unit/Biped Create, `FUN_0055e5d0` / `0x00636588`):** `[definition_index, object_index, integer_medium, player_index, object_index (parent), fixed_width_normal_8bit (forward, 40b PC), fixed_width_normal_8bit (up, 40b PC, orthogonal — 80b total placing point3d at +550b from definition_index), object_change_colors, boolean, fixed_width_6bits, integer_small, point3d (96b raw IEEE-754 float32), translational_velocity (1b zero / 49b), grenade_counts, fixed_width_3bits (health: 0x7 = 100%), fixed_width_6bits (shield: val/63 * 3.0, 0x15 = 100%, 0x3f = 300% overshield), boolean]`
-- **`0x1e` (Vehicle/Object Create):** `[definition_index, object_index, integer_medium, player_index, object_index, fixed_width_normal_8bit × 2, angular_velocity, integer_small, locality_reference_position, translational_velocity]`
-- **`0x1f` (Item/Equipment Create):** `[definition_index, object_index, integer_medium, player_index, object_index, integer_large, fixed_width_normal_8bit × 2, integer_small, point3d, translational_velocity, angular_velocity]`
-- **`0x20` (Weapon Create):** `[definition_index, object_index, integer_medium, player_index, object_index, integer_large, fixed_width_normal_8bit × 2, integer_small, point3d, translational_velocity, integer_medium × 2, fixed_width_6bits, integer_medium × 2]`
+- **`0x1c` (Large Entity):** `[definition_index, object_index, integer_medium, player_index, object_index × 5, integer_small, point3d, fixed_width_normal_8bit × 2 (40b PC / 16b legacy each), translational_velocity, angular_velocity]`
+- **`0x1d` (Unit/Biped Create, `FUN_0055e5d0` / `0x00636588`):** `[definition_index, object_index, integer_medium, player_index, object_index (parent), fixed_width_normal_8bit (forward, 40b PC / 16b legacy), fixed_width_normal_8bit (up, 40b PC / 16b legacy, orthogonal — 80b PC total placing point3d at +550b from definition_index), object_change_colors, boolean, fixed_width_6bits, integer_small, point3d (96b raw IEEE-754 float32), translational_velocity (1b zero / 49b), grenade_counts, fixed_width_3bits (health: 0x7 = 100%), fixed_width_6bits (shield: val/63 * 3.0, 0x15 = 100%, 0x3f = 300% overshield), boolean]`
+- **`0x1e` (Vehicle/Object Create):** `[definition_index, object_index, integer_medium, player_index, object_index, fixed_width_normal_8bit × 2 (40b PC / 16b legacy each), angular_velocity, integer_small, locality_reference_position, translational_velocity]`
+- **`0x1f` (Item/Equipment Create):** `[definition_index, object_index, integer_medium, player_index, object_index, integer_large, fixed_width_normal_8bit × 2 (40b PC / 16b legacy each), integer_small, point3d, translational_velocity, angular_velocity]`
+- **`0x20` (Weapon Create):** `[definition_index, object_index, integer_medium, player_index, object_index, integer_large, fixed_width_normal_8bit × 2 (40b PC / 16b legacy each), integer_small, point3d, translational_velocity, integer_medium × 2, fixed_width_6bits, integer_medium × 2]`
 - **`0x2b` / `0x2d` / `0x2e`:** `[object_index, integer_medium × 3]`
 - **`0x2c`:** `[object_index, integer_medium × 2]`
 - **`0x2f`:** `[object_index, integer_large, integer_medium]`
@@ -773,13 +773,13 @@ Numeric rejection codes are **not** placed inside GT2 close packets. Instead, th
 - **`0x23` (Local Player Position, `FUN_004e8ca0` / `FUN_004ea2c0` / `FUN_004ea260` / `FUN_004ea900`):** `[local_player_update_sequence_number (5b), update_id (6b), point3d (96b abs; 3b mask + axes when hf=1)]`. The 5-bit `local_player_update_sequence_number` uses a mod-32 half-range sliding window (`delta` in `1..15` accepted, duplicates/out-of-window discarded). There is **no position-error threshold**: once accepted, `FUN_004ea900` unconditionally looks up `starting_update` for `update_id`, overwrites the local biped position with the server's `0x23` position, and replays all unacknowledged inputs forward (`FUN_00565a70` + `FUN_0055c560`).
   - **Server cadence & `update_id` (verified in `captures/halo_move.pcap`):** `haloceded.exe` sends `0x23` unconditionally once every **15 ticks (`500 ms` = 2 Hz)**, NOT on every `0x0d`. Every captured `0x23` (38/38) carries `update_id = N - 1` (one tick behind the most recent `0x0d` `update_id = N`) and the authoritative position from tick `N - 1`.
   - **Ground movement integration (`FUN_00560490` / `FUN_00562490`, verified in `captures/halo_move.pcap`):** Horizontal velocity ramps toward desired velocity by `0.32 / 30` wu/tick (`GROUND_ACCEL_PER_TICK`), with max forward speed `0.075` wu/tick (`2.25` wu/s) and back/strafe speed `2.0 / 30` wu/tick (`2.0` wu/s), matching `haloceded.exe` (`0.44867` vs `0.44838` over 9 ticks, `0.075` steady-state).
-- **`0x24` (Local Vehicle Physics):** `[local_player_update_sequence_number, update_id, object_index, locality_reference_position, translational_velocity, angular_velocity, fixed_width_normal_8bit × 2]`
-- **`0x25` / `0x26` (`H_ACT`, `0x26` has `max_count = 16`):** `[update_tick_count, control_flags, fixed_width_normal_8bit, digital_throttle, fixed_width_1bit, fixed_width_weapon_index, fixed_width_grenade_index]`
+- **`0x24` (Local Vehicle Physics):** `[local_player_update_sequence_number, update_id, object_index, locality_reference_position, translational_velocity, angular_velocity, fixed_width_normal_8bit × 2 (40b PC / 16b legacy each)]`
+- **`0x25` / `0x26` (`H_ACT`, `0x26` has `max_count = 16`):** `[update_tick_count, control_flags, fixed_width_normal_8bit (40b PC / 16b legacy), digital_throttle, fixed_width_1bit, fixed_width_weapon_index, fixed_width_grenade_index]`
   - **Client movement gate (`haloce.exe`):** `FUN_00476c30()` (normal-tick local player movement → `FUN_00566eb0()`) is gated behind `FUN_00475c90()`, which returns `0` while `DAT_00692ea0` remains `-1`. Only the `0x26` handler (`FUN_004dd160`) calls `FUN_00476070()` to advance `DAT_00692ea0` to `update_id`. Sending `element_count = 0` is sufficient for a single local player's movement because `FUN_004dd160` zero-pads any missing slots up to `*(short *)(param_1 + 0xcf4)` before calling `FUN_00476070()`. During live play, `0x26` is sent unreliable at 30 Hz (`33.3 ms`) after an initial reliable `0x26` (`hf = 0`).
 - **`0x27` (`H_RPOS`):** `[locality_reference_position]`
-- **`0x28` (`H_RPOS`):** `[object_index, locality_reference_position, translational_velocity, angular_velocity, fixed_width_normal_8bit × 2]`
+- **`0x28` (`H_RPOS`):** `[object_index, locality_reference_position, translational_velocity, angular_velocity, fixed_width_normal_8bit × 2 (40b PC / 16b legacy each)]`
 - **`0x29` (`H_RP`):** Same 7 leading action fields as `0x25` + `[locality_reference_position]`
-- **`0x2a` (`H_RP`):** Same 7 leading action fields as `0x25` + `[object_index (vehicle), locality_reference_position, translational_velocity, angular_velocity, fixed_width_normal_8bit × 2]`
+- **`0x2a` (`H_RP`):** Same 7 leading action fields as `0x25` + `[object_index (vehicle), locality_reference_position, translational_velocity, angular_velocity, fixed_width_normal_8bit × 2 (40b PC / 16b legacy each)]`
 
 ### 5.5 Combat, Killfeed & HUD Events (`0x06`, `0x0b`, `0x0c`, `0x0e`, `0x18`)
 

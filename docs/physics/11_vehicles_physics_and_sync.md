@@ -1,6 +1,6 @@
 # 11 — Vehicles: Tag Layouts, Seat Entry/Exit, 30 Hz Physics, Splatters & Network Sync
 
-**Status:** Research & Specification Pass (Verified against `maps/bloodgulch.map`, `haloceded.exe` string anchors, and `HALO_CE_NETWORK_SPEC.md`; no `server/` code modified)  
+**Status:** Verified reference specification; implemented in `server/` (Phases 9A–9B). See [HALO_CE_PHYSICS_SPEC.md](HALO_CE_PHYSICS_SPEC.md) §6.  
 **Target:** Halo: Combat Evolved PC Retail / Dedicated Server (`haloceded.exe` / `haloce.exe`, build 1.0.10 / `bloodgulch.map`)  
 **Companion Specs:** [HALO_CE_PHYSICS_SPEC.md](HALO_CE_PHYSICS_SPEC.md), [HALO_CE_NETWORK_SPEC.md](../network/HALO_CE_NETWORK_SPEC.md)
 
@@ -56,13 +56,13 @@
 | --- | --- | --- | --- | --- | --- |
 | `flags` (`uint32`) | `+0x2f0` | `0x00000cd1` | `0x000008d1` | `0x000029c5` | `0x00001984` |
 | `type` (`int16`) | `+0x2f4` | `1` (`human_jeep`) | `0` (`human_tank`) | `4` (`alien_scout`) | `5` (`alien_fighter`) |
-| `max_forward_speed` | `+0x2f8` | `0x3e8ccccd` (`0.275000`) | `0x3e0f5c29` (`0.140000`) | `0x3e666666` (`0.225000`) | `0x3e6147ae` (`0.220000`) |
-| `max_reverse_speed` | `+0x2fc` | `0x3df5c28f` (`0.120000`) | `0x3df5c28f` (`0.120000`) | `0x00000000` (`0.000000`) | `0x3cf5c28f` (`0.030000`) |
-| `speed_acceleration` | `+0x300` | `0x3b378034` (`0.002800`) | `0x3b03126f` (`0.002000`) | `0x3ba3d70a` (`0.005000`) | `0x3c03126f` (`0.008000`) |
-| `speed_deceleration` | `+0x304` | `0x3c343958` (`0.011000`) | `0x3bc49ba6` (`0.006000`) | `0x00000000` (`0.000000`) | `0x3c83126f` (`0.016000`) |
-| `max_left_turn` | `+0x308` | `0x41f00000` (`30.000000`) | `0x00000000` (`0.000000`) | `0x00000000` (`0.000000`) | `0x3fc90ff9` (`1.570800`) |
-| `max_right_turn` | `+0x30c` | `0xc1f00000` (`-30.000000`) | `0x00000000` (`0.000000`) | `0x00000000` (`0.000000`) | `0x00000000` (`0.000000`) |
-| `turn_rate` | `+0x310` | `0x3f800000` (`1.000000`) | `0x40000000` (`2.000000`) | `0x00000000` (`0.000000`) | `0x00000000` (`0.000000`) |
+| `max_forward_speed` (wu/tick) | `+0x2f8` | `0x3e8ccccd` (`0.275000`) | `0x3e0f5c29` (`0.140000`) | `0x3e666666` (`0.225000`) | `0x3e6147ae` (`0.220000`) |
+| `max_reverse_speed` (wu/tick) | `+0x2fc` | `0x3df5c28f` (`0.120000`) | `0x3df5c28f` (`0.120000`) | `0x00000000` (`0.000000`) | `0x3cf5c28f` (`0.030000`) |
+| `speed_acceleration` (wu/tick²) | `+0x300` | `0x3b378034` (`0.002800`) | `0x3b03126f` (`0.002000`) | `0x3ba3d70a` (`0.005000`) | `0x3c03126f` (`0.008000`) |
+| `speed_deceleration` (wu/tick²) | `+0x304` | `0x3c343958` (`0.011000`) | `0x3bc49ba6` (`0.006000`) | `0x00000000` (`0.000000`) | `0x3c83126f` (`0.016000`) |
+| `max_left_turn` (deg) | `+0x308` | `0x41f00000` (`30.000000`) | `0x00000000` (`0.000000`) | `0x00000000` (`0.000000`) | `0x3fc90ff9` (`1.570800` rad) |
+| `max_right_turn` (deg) | `+0x30c` | `0xc1f00000` (`-30.000000`) | `0x00000000` (`0.000000`) | `0x00000000` (`0.000000`) | `0x00000000` (`0.000000`) |
+| `turn_rate` (deg/s) | `+0x310` | `0x3f800000` (`1.000000`) | `0x40000000` (`2.000000`) | `0x00000000` (`0.000000`) | `0x00000000` (`0.000000`) |
 | `seats` count | `+0x2e4` | `3` | `5` | `1` | `1` |
 
 **Verified `seats` (`unit+0x2e4`, stride `0x11c`):**
@@ -207,7 +207,7 @@ Confirmed string anchors in `haloceded.exe`:
   - `obj+0x11c` (`puVar3[0x47]`): parent handle (zeroes velocity & angular velocity when attached).
   - `obj+0x208` (`puVar3[0x82]`): control flags (bit `0` = primary/slide, bit `1` = handbrake).
   - `obj+0x278` (`puVar3[0x9e]`): desired throttle; `obj+0x27c` (`puVar3[0x9f]`): desired slide/strafe.
-  - `obj+0x4cc` (`puVar3[0x133]`): vehicle state flags (bit `0` = blur, bit `3` = braking, bit `4` = flipping).
+  - `obj+0x4cc` (`puVar3[0x133]`): vehicle state flags (bit `0` = blur, bit `3` = braking, bit `4` = flipping). *(Note: `obj+0x4cc..0x4dc` are subtype-specific union fields — on `bipd`, `+0x4cc` holds biped flags and `+0x4d0/+0x4d1` hold `landing_timer`/`landing_duration`, whereas on `vehi`, `+0x4d1` holds `flip_dir` and `+0x4d2` holds `flip_timer`.)*
   - `obj+0x4ce` (`int16`): settle/sleep countdown timer (reset to `0xf` = `15` ticks on sleep).
   - `obj+0x4d4` / `obj+0x4d8` / `obj+0x4dc` (`puVar3[0x135..0x137]`): smoothed throttle, slide, and steering angle.
 - **`vehi+0x2f4` Type Dispatch Switch (`FUN_00522e40`):**

@@ -74,7 +74,7 @@ flowchart TD
 | `DAT_00637be4` (`haloceded.exe`: `_DAT_005ad5bc`) | Gravity (`float`) | `0x3b69a5c8` = `0.0035651792f` wu/tick² (subtracted from `vz` each airborne tick **before** collision sweep). |
 | `DAT_00692ea0` | Movement gate tick index | Starts at `-1`; advanced to `update_id` only by `0x26` handler `FUN_004dd160` → `FUN_00476070`. |
 | `DAT_00815918` | `players_globals` | Offset `+0x11` is input inhibit flag. |
-| `DAT_00815920` | `players` table | Datum array of runtime player structs. |
+| `DAT_00815920` (`haloceded.exe`: `DAT_006e1460`) | `players` table | Datum array of runtime player structs (stride `0x200`). |
 | `DAT_007fb710` (`haloceded.exe`: `DAT_006c69d0`) | `object_table` | Datum array of runtime object/unit/biped structs. See [07_tag_hex_and_runtime_globals_reference.md](07_tag_hex_and_runtime_globals_reference.md). |
 
 #### Verified `haloceded.exe` Floating-Point Constants
@@ -93,6 +93,7 @@ flowchart TD
 | `+0x02` | `int16` | `local_player_index` | Local player slot index. |
 | `+0x34` | `uint32` | `unit_handle` | Datum handle to controlled biped/unit object. |
 | `+0x6c` | `float` | Speed multiplier (`psVar5 + 0x36`) | Initialized to `0x3f800000` (`1.0f`) in `FUN_00476340`, `FUN_00476500`, `FUN_0045cdd0`. Written by `0x15` `field[16]` in `FUN_00469840` (sending `0.0f` zeroes horizontal velocity in `FUN_00560490`). Also written by `FUN_0046f010` (`1.0`/`1.25`/`0.75`), `FUN_00470ec0` (`1.0`/`1.1`/`1.2`), `FUN_00472000` (clamped `0.9..1.5`). |
+| `+0x70` | `int16` | `last_teleport_flag` | Anti-loop teleporter flag index (cleared once player moves `> 1.0` wu from exit). |
 | `+0x88` | `uint32` | `0x15` `field[14]` | `0xffffffff` = NONE (verified in `captures/halo_normal_join.pcap` frame 10). |
 | `+0x8c` | `bool` | `0x15` `field[15]` | Copied from `0x15` stats struct `+0x20` by `FUN_00469840`. |
 | `+0x120` | struct[] | Action ring buffer | Queued client input history used during `0x23` replay. |
@@ -347,7 +348,6 @@ Biped collision volume: radius `r = 0.2` (`bipd+0x42c`), height `h = 0.7 * (1 - 
 
 ### Remaining Open Work
 
-- **Crouch `local_614` Verification:** `local_614` (`> 0.01`, airborne-only, unclamped) is verified in [05_landing_fall_damage_and_crouch_camera.md](05_landing_fall_damage_and_crouch_camera.md) and matches `world.ts`.
 - **Device Machines (`mach`, `scnr+0x294` placements stride `0x40` / `scnr+0x2a0` palette stride `0x30`):** Audited across all 43 `.map` files in `maps/`. Among all 29 MP maps (19 retail + `tube.map` + 9 `cursed-*.map`), only 3 reference `mach`: `deathisland.map` (`0` placements, 1 non-`coll` `beam emitter`), `infinity.map` (`2` placements, 2 non-`coll` `beam emitter`s), and `wizard.map` (`4` placements, 2 `wiz_alert_light`/`alert_light` wall fixtures with `coll`, 6 surfaces each). Campaign maps (`a10..d40`) carry `4..357` `mach` placements (doors, elevators, cryotubes, displays) with `1..20` palette entries having `coll`. Because zero retail MP maps contain static platform/door/ramp `mach` geometry, `mach` `coll` loading is intentionally deferred until dynamic device/door state is implemented.
 - **Static World Geometry Only:** No dynamic/moving objects, elevators/devices/machinery (`scnr+0x294`), water/physics volumes, or BSP/portal PVS acceleration.
-- **Unimplemented Gameplay Physics:** Vehicles (`0x05`, `0x09`, `0x1e`, `0x24`, `0x28`, `0x2a`), dynamic `player+0x6c` speed multipliers (flag/oddball/overshield), and server-side `0x26` input-queue replay / lag compensation.
+- **Server-Side Replay:** Server-side `0x26` input-queue replay / lag compensation is not yet implemented.

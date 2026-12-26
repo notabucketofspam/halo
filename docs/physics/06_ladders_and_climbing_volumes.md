@@ -95,10 +95,12 @@ Because `groundNz <= 0.0001f` on a vertical ladder surface, `FUN_00510ff0` enter
 
 ---
 
-## 4. Delta vs. Current `server/src/game/bsp.ts` & `world.ts`
+## 4. Delta vs. `server/src/game/bsp.ts` & `world.ts` *(Resolved)*
 
-| Mechanism | Retail `haloceded.exe` | Current `server/` | Status |
-| --- | --- | --- | --- |
-| `surface.flags` byte (`+0x08`) | Parsed in `FUN_004ed590` and preserved in hit struct (`+0x28`) | Not parsed in `bsp.ts` | Gap |
-| Climbable flag (`0x04`) | Accepted as walkable ground plane when alive and `pushDot <= 0.5f` | Not implemented | Gap |
-| Vertical-plane movement (`groundNz <= 0.0001f`) | Projects aim vector onto ladder plane; uses `matg` speeds & `computeSlopeSpeedScale` | Not implemented | Gap |
+> **Status:** All items below are now implemented in `server/src/game/bsp.ts` and `server/src/game/world.ts`. See [HALO_CE_PHYSICS_SPEC.md](HALO_CE_PHYSICS_SPEC.md) §6.
+
+| Mechanism | Retail `haloceded.exe` | Status |
+| --- | --- | --- |
+| `surface.flags` byte (`+0x08`) | Parsed in `FUN_004ed590` and preserved in hit struct (`+0x28`) | ✅ Resolved |
+| Climbable flag (`0x04`) | Accepted as walkable ground plane when alive and `pushDot <= 0.5f` | ✅ Resolved |
+| Vertical-plane movement (`groundNz <= 0.0001f`) | Projects aim vector onto ladder plane; uses `matg` speeds & `computeSlopeSpeedScale` | ✅ Resolved |

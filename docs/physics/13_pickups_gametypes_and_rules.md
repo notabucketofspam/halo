@@ -2,7 +2,7 @@
 
 **Status:** Research & Documentation Pass (Verified against `maps/bloodgulch.map`, `haloce.exe`, and `haloceded.exe` build 1.0.10)  
 **Scope:** `scnr` `netgame_equipment` reflexive, `itmc` (`item_collection`) weighted permutation layout, `eqip` powerup/health/grenade tags, `matg` grenade globals, pickup mechanics & powerup effects (Overshield, Active Camo, Health Pack), dynamic `player+0x6c` speed multipliers (`FUN_0046f010`, `FUN_00470ec0`, `FUN_00472000`), core gametype rules (Slayer, CTF, Oddball, King of the Hill), and network synchronization.  
-**Note:** Documentation only — `server/` code has not been modified.
+**Note:** Verified reference specification; implemented in `server/` (Phases 10A–10B). See [HALO_CE_PHYSICS_SPEC.md](HALO_CE_PHYSICS_SPEC.md) §6.
 
 ---
 
@@ -81,8 +81,17 @@ Each permutation entry has stride **`0x54`**:
   - Normalized `obj+0xe4` (`shield_vitality`) charges up to **`3.0f`** (`225.0` raw shields for `cyborg_mp`'s `75.0` max shield vitality; encoded in `0x1d` 6-bit shield field as `0x3f`).
   - Grants a brief damage-immunity/charge-up window while filling; once above `1.0f`, overshield slowly decays back toward `1.0f` over time (normal recharge logic only refills when `shield_vitality < 1.0f` after the `180`-tick delay).
 - **Active Camo:**
-  - Renders the biped semi-transparent for the powerup duration (standard Halo CE MP duration is `60s` = `1800` ticks).
+  - Renders the biped semi-transparent for the powerup duration (**`45.0` s / `1350` ticks**, `eqip+0x30c` = `0x42340000` in `bloodgulch.map`).
   - Firing a weapon or taking damage temporarily breaks/reduces cloak opacity before re-cloaking.
+
+#### Verified `eqip+0x308` / `eqip+0x30c` Powerup Table (`maps/bloodgulch.map`)
+
+| `eqip` Tag | Index | Datum | `type` (`+0x308`) | `duration` (`+0x30c`) | IEEE-754 Hex | Ticks @ 30 Hz |
+| --- | --- | --- | ---: | ---: | --- | ---: |
+| `powerups\active camouflage` | `1180` | `0xe610049c` | `3` | **`45.0` s** | `0x42340000` | **`1350`** |
+| `powerups\over shield` | `1191` | `0xe61b04a7` | `2` | `60.0` s | `0x42700000` | `1800` |
+| `powerups\health pack` | `1199` | `0xe62304af` | `5` | `1.0` | `0x3f800000` | `30` |
+| `powerups\double speed` | `1775` | `0xe86306ef` | `1` | `60.0` s | `0x42700000` | `1800` |
 - **Health Pack:**
   - Restores `obj+0xe0` (`body_vitality`) back to `1.0f` (`75.0` raw health) and clears low-health damage flags.
 
@@ -131,9 +140,9 @@ In `FUN_0046f010`, Oddball also checks the player's held weapon flags (`tag+0x30
 | Item / equipment creation | `0x1f` (`12` fields) | S → C | Spawns `eqip` (health pack, powerup, grenade) in world. |
 | Weapon creation | `0x20` (`16` fields) | S → C | Spawns `weap` in world with ammo/age state. |
 | Item / weapon removal | `0x00` (`9`b) | S → C | Deletes picked-up or despawned object. |
-| HUD pickup notification | `0x06` (`3` fields, unicast) | S → C | `[definition_index, integer_small, integer_medium]` sent to picker. |
-| Health / shield / overshield update | `0x0c` (`12` fields) | S → C | Syncs normalized body/shield vitality and state flags. |
+| HUD pickup notification | `0x06` (`56`b, `3` fields, unicast) | S → C | `[definition_index, integer_small, integer_medium]` sent to picker. |
+| Health / shield / overshield update | `0x0c` (`160`b, `12` fields) | S → C | Syncs normalized body/shield vitality and state flags. |
 | Player swap / pickup action | `0x0a` (`87`b) | S → C | Action type `6` = swap, `7` = pickup. |
 | Scoreboard / `player+0x6c` sync | `0x15` (`289`b + `5`b `H_PSTAT`) | S → C | `field[16]` (`float32`) overwrites `player+0x6c` speed multiplier. |
 | Gametype HUD events | `0x18` (`69`b, unicast) | S → C | Kill/death/betrayal (`0x00..0x1f`), CTF (`0x2d`), KOTH/Oddball (`0x26`). |
-| Gametype scoreboards | `0x10`–`0x14` | S → C | Slayer (`0x10`), CTF (`0x11`), Oddball (`0x12`), KOTH (`0x13`), Race (`0x14`). |
+| Gametype scoreboards | `0x10`–`0x14` | S → C | Slayer (`0x10`), CTF (`0x11`, `H_CTF` `32`b), Oddball (`0x12`), KOTH (`0x13`), Race (`0x14`). |

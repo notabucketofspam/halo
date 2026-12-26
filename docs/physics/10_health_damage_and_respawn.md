@@ -2,7 +2,7 @@
 
 **Status:** Research & Documentation Pass (Verified via `ghidra-mcp` on `haloceded.exe` build 1.0.10 and `maps/bloodgulch.map`)  
 **Scope:** `cyborg_mp` `coll` vitality constants, runtime object health/shield struct offsets, `FUN_00510510` → `FUN_004db080` (`apply_damage`) with `FUN_004dc2c0` (shield) and `FUN_004dbd40` (body), `matg` `falling_damage` / `distance_damage` `jpt!` tags, death state transitions (`FUN_004da4c0` / `FUN_004da5b0` / `FUN_004e0200` / `FUN_004e02d0`), respawn timer & spawn-point selection, and network synchronization summary.  
-**Note:** Documentation only — `server/` code has not been modified yet.
+**Note:** Verified reference specification; implemented in `server/` (Phases 7A–7B). See [HALO_CE_PHYSICS_SPEC.md](HALO_CE_PHYSICS_SPEC.md) §6.
 
 ---
 
@@ -137,7 +137,7 @@ Summary against [HALO_CE_NETWORK_SPEC.md](../network/HALO_CE_NETWORK_SPEC.md):
 | Event | Wire Message | Direction | Notes |
 | --- | --- | --- | --- |
 | Damage / hit event | `0x0b` (`209`b) | S → C | Already listed in master table (`HALO_CE_NETWORK_SPEC.md` §5.1). |
-| Health / shield / unit state | `0x0c` (12 fields) | S → C | Unit/biped health, shield & state update. |
+| Health / shield / unit state | `0x0c` (`160`b, 12 fields) | S → C | Unit/biped health, shield & state update. |
 | Object deletion | `0x00` (`9`b) | S → C | Emitted via `FUN_004e02d0` when destroyed/removed. |
 | Kill / death / betrayal HUD event | `0x18` (`69`b, unicast) | S → C | Multiplayer kill/death/betrayal/suicide feed. |
 | Respawn: biped creation | `0x1d` (17 fields) | S → C | Creates the new biped unit object. |

@@ -20,9 +20,9 @@ Instead, stepping onto low ledges and beveled stairs emerges **purely** from thr
 
 ---
 
-## 2. Complete `bipd` Tag Field Audit (`cyborg_mp`, tag index `147`, `0x91bf68`)
+## 2. `bipd` Movement Tag Field Audit (`cyborg_mp`, tag index `147`, `0x91bf68`)
 
-Every `bipd` tag offset read by `FUN_0050eff0`, `FUN_00510ff0`, and `FUN_0050c300` (plus `bipd+0x3b4` read by `FUN_00510d10`):
+Covers the `bipd` tag offsets read by `FUN_0050eff0`, `FUN_00510ff0`, `FUN_0050c300`, and `FUN_00510d10` (for landing recovery and camera-height offsets `bipd+0x3d4..0x3e4` / `+0x400..0x408`, see [05_landing_fall_damage_and_crouch_camera.md](05_landing_fall_damage_and_crouch_camera.md) and [07_tag_hex_and_runtime_globals_reference.md](07_tag_hex_and_runtime_globals_reference.md)):
 
 | Offset | Type | Raw Hex (`bloodgulch.map`) | Value | Role / Where Read |
 | --- | --- | --- | --- | --- |
@@ -72,11 +72,13 @@ $$1 - \frac{h}{r} \ge \cos 45^\circ \implies h \le 0.2 \times (1 - 0.70710677) \
 
 ---
 
-## 4. Delta vs. Current `server/src/game/bsp.ts` & `world.ts`
+## 4. Delta vs. `server/src/game/bsp.ts` & `world.ts` *(Historical Pre-Implementation Snapshot — Now Resolved)*
 
-| Mechanism | Retail `haloceded.exe` | Current `server/` (`bsp.ts` / `world.ts`) |
+> **Status:** Empirical `DEFAULT_STEP_UP_HEIGHT` / `DEFAULT_MAX_STEP_UP` filtering has been removed from `WorldState.stepPlayer`, which now uses `resolvePillCollisionSwept`. See [HALO_CE_PHYSICS_SPEC.md](HALO_CE_PHYSICS_SPEC.md) §6.
+
+| Mechanism | Retail `haloceded.exe` | Status |
 | --- | --- | --- |
-| **Step-up lift / riser filter** | None — emergent lower-hemisphere roll-up only (`r = 0.2`) | `DEFAULT_STEP_UP_HEIGHT = 0.25` (ignores low step risers in grounded sweeps) |
-| **Floor raycast ceiling** | None — no separate vertical floor raycast | `DEFAULT_MAX_STEP_UP = 0.65` (`refZ + maxStepUp` in `sampleFloor`) |
-| **Ground-stick bias** | Hardcoded `0.0078125f` (`1/128`) along `n_ground` before sweep | Matches (`0.0078125f` subtracted before grounded `resolvePillCollision`) |
-| **Tall vertical risers (`h >= 0.2`)** | Blocks cleanly unless map geometry uses a beveled/ramp collision plane | Ignored up to `0.25` wu due to `DEFAULT_STEP_UP_HEIGHT`, then snapped up by `sampleFloor` |
+| **Step-up lift / riser filter** | None — emergent lower-hemisphere roll-up only (`r = 0.2`) | ✅ Resolved (`resolvePillCollisionSwept`) |
+| **Floor raycast ceiling** | None — no separate vertical floor raycast | ✅ Resolved (removed from `stepPlayer`) |
+| **Ground-stick bias** | Hardcoded `0.0078125f` (`1/128`) along `n_ground` before sweep | ✅ Matches |
+| **Tall vertical risers (`h >= 0.2`)** | Blocks cleanly unless map geometry uses a beveled/ramp collision plane | ✅ Resolved |

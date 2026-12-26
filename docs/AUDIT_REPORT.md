@@ -431,12 +431,12 @@ Dumped directly from the 57 retail descriptors (`0x00`–`0x38`) in `haloceded.e
 
 ### 4.1 Doc-Only Fixes (Zero Code Risk — Execute First)
 
-| Priority | IDs | Target Files | Change |
-| --- | --- | --- | --- |
-| **P0 (CRITICAL)** | **D-01**, **D-02**, **D-03 / B-03**, **D-04** | `docs/network/HALO_CE_NETWORK_SPEC.md`, `35_`, `38_`, `39_`, `40_` | Fix `fixed_width_normal_8bit` (`40`b PC / `16`b legacy), `control_flags` (`10`b wire-enabled), `fixed_width_normal_16bit` (`40`b PC / `32`b legacy; `0x31` = `81`b PC / `73`b legacy), and `translational_velocity` (`1`b zero / `49`b full-sync). |
-| **P1 (MEDIUM)** | **D-05**, **D-08**, **D-09**, **D-10**, **B-01**, **B-02** | `docs/network/38_`, `docs/physics/05_`, `12_`, `13_`, `HALO_CE_PHYSICS_SPEC.md` | Fix `object_change_colors` (`count=12, elem_size=4`); fix `12_` §4.1 (`coll+0x28c` = `nodes`, `coll+0x234` = `materials`, `jpt!+0x1c4 == 2` = melee back-smack `dot > 0.0f`); update `12_` §5.1–§5.2 with verified `bipd+0x2c0` (`10.0f` wu/s = `0.33333334f` wu/tick) and frag/plasma fuse timers (`0.5s`/`2.0s`); update `13_` §2 Active Camo duration (`45.0s` = `1350` ticks); standardize `matg+0x188` (`ptr +0x18c`); add `DAT_006e1460` to `HALO_CE_PHYSICS_SPEC.md` §2. |
-| **P1 (MEDIUM)** | **D-06**, **D-07**, **D-11**, §2.2 | `docs/physics/HALO_CE_PHYSICS_SPEC.md`, `02_`, `03_`, `05_`, `06_`, `10_`–`13_`, `README.md` | Remove completed items from `Remaining Open Work`; update stale delta tables and `"Documentation only"` banners; clarify `03_` §2 audit scope; broaden `docs/physics/README.md`. |
-| **P2 (MINOR)** | **D-12**–**D-17** | `docs/network/36_`, `39_`, `47_`, `docs/physics/10_`, `11_`, `13_` | Add subtype-union note (`obj+0x4cc..0x4dc`), fix stale `time` note in `39_`, add bit-widths to `10_`/`13_`, add units to `11_`, fix 2 broken markdown links in `36_`/`47_`. |
+| Priority | IDs | Target Files | Change | Status |
+| --- | --- | --- | --- | --- |
+| **P0 (CRITICAL)** | **D-01**, **D-02**, **D-03 / B-03**, **D-04** | `docs/network/HALO_CE_NETWORK_SPEC.md`, `35_`, `38_`, `39_`, `40_` | Fix `fixed_width_normal_8bit` (`40`b PC / `16`b legacy), `control_flags` (`10`b wire-enabled), `fixed_width_normal_16bit` (`40`b PC / `32`b legacy; `0x31` = `81`b PC / `73`b legacy), and `translational_velocity` (`1`b zero / `49`b full-sync). | ✅ |
+| **P1 (MEDIUM)** | **D-05**, **D-08**, **D-09**, **D-10**, **B-01**, **B-02** | `docs/network/38_`, `docs/physics/05_`, `12_`, `13_`, `HALO_CE_PHYSICS_SPEC.md` | Fix `object_change_colors` (`count=12, elem_size=4`); fix `12_` §4.1 (`coll+0x28c` = `nodes`, `coll+0x234` = `materials`, `jpt!+0x1c4 == 2` = melee back-smack `dot > 0.0f`); update `12_` §5.1–§5.2 with verified `bipd+0x2c0` (`10.0f` wu/s = `0.33333334f` wu/tick) and frag/plasma fuse timers (`0.5s`/`2.0s`); update `13_` §2 Active Camo duration (`45.0s` = `1350` ticks); standardize `matg+0x188` (`ptr +0x18c`); add `DAT_006e1460` to `HALO_CE_PHYSICS_SPEC.md` §2. | ✅ |
+| **P1 (MEDIUM)** | **D-06**, **D-07**, **D-11**, §2.2 | `docs/physics/HALO_CE_PHYSICS_SPEC.md`, `02_`, `03_`, `05_`, `06_`, `10_`–`13_`, `README.md` | Remove completed items from `Remaining Open Work`; update stale delta tables and `"Documentation only"` banners; clarify `03_` §2 audit scope; broaden `docs/physics/README.md`. | ✅ |
+| **P2 (MINOR)** | **D-12**–**D-17** | `docs/network/36_`, `39_`, `47_`, `docs/physics/10_`, `11_`, `13_` | Add subtype-union note (`obj+0x4cc..0x4dc`), fix stale `time` note in `39_`, add bit-widths to `10_`/`13_`, add units to `11_`, fix 2 broken markdown links in `36_`/`47_` (already backticked). | ✅ |
 
 ### 4.2 `server/` Code Fixes (Separate Follow-Up Passes)
 

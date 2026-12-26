@@ -197,13 +197,15 @@ Fires **only** when `FUN_004f08f0` returns `0` contacts (`sVar12 == 0`) **and** 
 
 ---
 
-## 5. Delta vs. Current `server/src/game/bsp.ts` & `world.ts`
+## 5. Delta vs. `server/src/game/bsp.ts` & `world.ts` *(Historical Pre-Implementation Snapshot)*
+
+> **Status:** `WorldState.stepPlayer` now uses `resolvePillCollisionSwept` (analytical closed-form TOI, 16 max bounces, 3 active planes, velocity-vs-displacement separation). See [HALO_CE_PHYSICS_SPEC.md](HALO_CE_PHYSICS_SPEC.md) §6 for current parity status.
 
 | Area | Retail `haloceded.exe` | Current `server/` (`bsp.ts` / `world.ts`) |
 | --- | --- | --- |
-| **Swept TOI** | Analytical closed-form sphere/capsule vs. vertex, edge, convex polygon (`t ∈ [0, 1]`, `FUN_004ee4f0`) | Adaptive sub-stepping (`PILL_MAX_SUBSTEP_DIST = 0.05`, max `16` sub-steps) with closest-point depenetration |
+| **Swept TOI** | Analytical closed-form sphere/capsule vs. vertex, edge, convex polygon (`t ∈ [0, 1]`, `FUN_004ee4f0`) | ✅ `resolvePillCollisionSwept` (closed-form TOI) |
 | **Primitive limits** | 256 vertices, 256 edges, 256 surfaces per query (`0x1c` / `0x28` / `0x68` stride) | Unbounded dynamic spatial grid lookup (`floorGrid`, `wallGrid`, `ceilingGrid`) |
-| **Slide solver iterations** | Up to `16` bounces per tick (`param_5 = 0x10`), active plane set max `3` | Single clipped velocity pass per sub-step using `clipVelocityAgainstPlanes` (dedup `dot > 0.999`) |
-| **Velocity vs. pos** | `remDisp` scaled by `(1 - t)` per bounce for position; **original** full-tick `disp` projected on final active planes for output velocity | Clipped velocity applied directly per sub-step |
-| **Ledge/bevel fallback** | `0x005117b0` adjacent-edge check (`0 < dot <= 0.053333335f`, `dist <= 2*r`, vel nudge `-0.033333335f`) when `hitCount == 0` | `sampleWalkableFloorSupport` lower-hemisphere roll-off (no adjacent-edge `0.053333335f` fallback) |
-| **Grounded selection** | Walks all contacts; prefers walkable with `dot(moveDir2D, n2D) <= 0.5` and max `-(dot(vel, n))` | Picks walkable contact from `resolvePillCollision` with roof-edge normal overwrite guard |
+| **Slide solver iterations** | Up to `16` bounces per tick (`param_5 = 0x10`), active plane set max `3` | ✅ Up to `16` iterations, max `3` active planes |
+| **Velocity vs. pos** | `remDisp` scaled by `(1 - t)` per bounce for position; **original** full-tick `disp` projected on final active planes for output velocity | ✅ Separated in `resolvePillCollisionSwept` |
+| **Ledge/bevel fallback** | `0x005117b0` adjacent-edge check (`0 < dot <= 0.053333335f`, `dist <= 2*r`, vel nudge `-0.033333335f`) when `hitCount == 0` | Open (deferred in `AUDIT_REPORT.md` **S-06**) |
+| **Grounded selection** | Walks all contacts; prefers walkable with `dot(moveDir2D, n2D) <= 0.5` and max `-(dot(vel, n))` | ✅ Matches `FUN_00510ff0` (`0x00511e65..0x005120a8`) |

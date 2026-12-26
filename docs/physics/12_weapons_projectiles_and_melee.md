@@ -2,7 +2,7 @@
 
 **Status:** Research & Documentation Pass (Verified via `ghidra-mcp` on `haloceded.exe` build 1.0.10 and `maps/bloodgulch.map`)  
 **Scope:** `weap` and `proj` tag layouts with raw IEEE-754 hex tables from `maps/bloodgulch.map`, runtime object type vtables and struct offsets, `0x0d` control flag transitions, 30 Hz projectile ballistics and swept hit detection (including headshots and `jpt!` flags), melee attacks and back-smack assassinations, grenade throwing/bouncing/sticking/fuse timers, and combat network synchronization (`0x03`, `0x0a`, `0x0b`, `0x1f`, `0x20`).  
-**Note:** Documentation only — `server/` code has not been modified.
+**Note:** Verified reference specification; implemented in `server/` (Phases 8A–8B). See [HALO_CE_PHYSICS_SPEC.md](HALO_CE_PHYSICS_SPEC.md) §6.
 
 > **Companion Specs:**  
 > - [HALO_CE_PHYSICS_SPEC.md](HALO_CE_PHYSICS_SPEC.md) — 30 Hz biped simulation tick order, runtime unit offsets, and `sbsp`/`coll` collision geometry.  
@@ -162,11 +162,14 @@ if (hit.hit) {
 
 ### 4.1 Headshots & Damage Application (`FUN_004db080`)
 
-- Each `coll` model (`obj_tag+0x7c`) divides hit geometry into `regions` (`coll+0x28c` count, `coll+0x290` ptr, stride `0x40`) and `materials` (`coll+0x234` count, `coll+0x238` ptr, stride `0x48`).
+- Each `coll` model (`obj_tag+0x7c`) divides hit geometry into:
+  - `materials` (`coll+0x234` count, `coll+0x238` ptr, stride `0x48` — e.g. `characters\cyborg\cyborg`: `['head', 'body', 'legs', 'shield generator']`)
+  - `regions` (`coll+0x240` count, `coll+0x244` ptr, stride `0x40` — e.g. `['cyborg']`)
+  - `nodes` (`coll+0x28c` count, `coll+0x290` ptr, stride `0x40` — `19` entries, `'bip01 pelvis'`...)
 - `jpt!+0x1c4` is a `short*` pointer (`local_6c`):
   - `*(uint *)(local_6c + 2)` (`jpt!+0x1c8`): bit `9` (`0x200`) = `bypasses_shields` (skips `FUN_004dc2c0`); bit `6` (`0x40`) = skips body damage (`FUN_004dbd40`); bit `5` (`0x20`) = overrides `coll` flag `0x20` body-damage ignore.
 - Instant kill (`bVar16 = 1`) in `FUN_004db080`:
-  - Set when caller passes `damage_data+0x04 & 4` (e.g., back-smack), OR when `*local_6c == 2` and `FUN_0051dc10()` returns non-zero (with `obj+0x107 & 8 == 0`, not invulnerable), OR when `DAT_006e1c27 != 0` and attacker handle != `-1`.
+  - Set when caller passes `damage_data+0x04 & 4` (e.g., back-smack), OR when `*(short *)(jpt! + 0x1c4) == 2` (melee category) and `FUN_0051dc10()` (back-smack check, see §5.1) returns non-zero (with `obj+0x107 & 8 == 0`, not invulnerable), OR when `DAT_006e1c27 != 0` and attacker handle != `-1`.
   - When `bVar16 == 1` on a biped/vehicle (`local_64 == 1`), zeroes `obj+0xe0`, calls `FUN_004da4c0()` (death), and sets `local_78 |= 0x41`.
 
 ---
@@ -175,27 +178,29 @@ if (hit.hit) {
 
 ### 5.1 Melee Attack & Back-Smack
 
-```c
-// Melee attack pseudocode
-float3 fwd = unit_forward_vector(attacker);
-float3 eye = get_player_eye_position(attacker);
-Hit hit = sweep_melee_capsule(eye, eye + fwd * MELEE_REACH, MELEE_RADIUS);
-if (hit.is_unit) {
-    float3 victim_fwd = unit_forward_vector(hit.victim);
-    bool is_back_smack = (dot(fwd, victim_fwd) > BACK_SMACK_COS_THRESHOLD);
-    if (is_back_smack) {
-        apply_damage(melee_jpt, hit.victim, /* instant_kill = */ true);
-    } else {
-        apply_damage(melee_jpt, hit.victim, /* scale = */ 1.0f);
-    }
-}
-```
+Verified in `haloceded.exe` and `maps/bloodgulch.map`:
+- **Animation & cooldown (`FUN_005173b0`):** Cases `0x1e`, `0x1f`, `0x29` dispatch to `FUN_00521210`; cooldown is animation-driven via `FUN_00520b50` (not a hardcoded `20`-tick timer).
+- **Origin & reach (`FUN_00521210`):** Resolves the unit's **`"melee"` model marker** via `FUN_004e0810(unit, "melee", ...)`, falling back to `obj+0xa0..0xa8` if missing or blocked by raycast `FUN_004ef1c0(0x1000e9, ...)`. Uses `bipd+0x294` (`characters\cyborg\melee`, `0xe24c00d8`) as default `jpt!`, overridden by held weapon `weap+0x3a0` when `weap+0x308 & 0x8000` is set.
+- **Query radius (`FUN_004da7d0`):** Queries sphere radius **`jpt!+0x04`** via `FUN_004e1770`:
+  - All 7 MP weapons (`pistol`, `plasma pistol`, `assault rifle`, `sniper rifle`, `shotgun`, `plasma rifle`, `rocket launcher`): `jpt!+0x04` = **`0.5f` (`0x3f000000`)**, `category` (`+0x1c4`) = **`2`**, `damage` (`+0x1d0/+0x1d4`) = `40.0f` / `50.0f`.
+  - Fallback `bipd+0x294`: `jpt!+0x04` = **`0.2f` (`0x3e4ccccd`)**, `category` = `0`, `damage` = `1000.0f`.
+- **Back-smack check (`FUN_0051dc10`, called from `FUN_004db080` @ `0x004db8fc` when `jpt!+0x1c4 == 2`):**
+  ```c
+  dot = (victim.pos[0x28..0x2a] - attacker.pos) · victim.aim[0x98..0x9a];
+  is_back_smack = (dot > 0.0f) || (anim_state == "asleep");
+  ```
+  **Exact threshold:** **`0.0f` (`0x00000000`)** — a 90° rear hemisphere.
 
 ### 5.2 Grenades (Frag & Plasma)
 
-- **Throw:** Spawns a `proj` (`0xe7aa0636` for Frag, `0xe7b70643` for Plasma) from the player's eye/throw origin with base throw velocity plus inherited player velocity.
-- **Frag Grenade (`flags = 0x00000002`):** Bounces off `sbsp`/`scen`/`vehi` using `material_responses`; fuse timer counts down after the first bounce, then detonates into `FUN_004db080` splash radius falloff.
-- **Plasma Grenade (`flags = 0x00000006`):** Sticks to bipeds and vehicles on contact (follows the attached object's transform/position); fuse timer counts down after sticking or coming to rest, then detonates with high lethal splash damage.
+- **Throw (`FUN_00520380`, dispatched from `FUN_005173b0` case `0x21`):**
+  - Spawns a `proj` (`0xe7aa0636` for Frag, `0xe7b70643` for Plasma).
+  - **Base throw speed:** `*(float *)(bipd + 0x2c0) * 0.033333335f` (`1/30`, `0x3d088889`) along unit aiming vector (`obj+0x23c..0x244`). **No `+0.05` Z arc boost.**
+  - For `characters\cyborg_mp\cyborg_mp` (`[147]`): `bipd+0x2c0` = **`10.0f` (`0x41200000`)** → **`0.33333334f` wu/tick (`0x3eaaaaab`)**.
+  - **Partial/dropped throw (`param_2 != 0`):** blends toward `FUN_00401050(0.020000001f, 0.046666667f)` (`0.6/30` to `1.4/30` wu/tick).
+  - **Impulse application:** subtracts current grenade velocity and calls `FUN_004abd70` (adds impulse directly to `obj+0x68..0x70` plus randomized angular velocity scaled by `pi/2`).
+- **Frag Grenade (`0xe7aa0636`, `flags = 0x00000002`):** Bounces off `sbsp`/`scen`/`vehi` using `proj+0x240` `material_responses` (`33` entries); `+0x1bc/+0x1c0` fuse timer = **`0.5` s (`15` ticks, `0x3f000000`)** after the first bounce, then detonates into `FUN_004db080` splash radius falloff.
+- **Plasma Grenade (`0xe7b70643`, `flags = 0x00000006`):** Sticky attachment (`FUN_00521e90`, `proj.flags & 0x1000`) on unit type `0` (`bipd`) or `1` (`vehi`): attaches via `FUN_004e0bd0`, zeroes `vel`/`ang_vel`, sets `obj+0x10 |= 0x20` and `obj+0x204 |= 0x8000`, and calls `FUN_0051b9b0`. Fuse timer `+0x1bc/+0x1c0` = **`2.0` s (`60` ticks, `0x40000000`)**.
 
 ---
 

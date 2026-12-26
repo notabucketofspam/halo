@@ -65,7 +65,7 @@ All header fields were read directly from `haloceded.exe` memory (`PTR_DAT_00557
 | `0x2e` | `46` | `0x005a72a8` | `1` | `0x00597f98` (empty) | `4` | `FUN_004b17f0` | **Object/item 3×`int16` state event** (`57` bits; `docs/40`) |
 | `0x2f` | `47` | `0x00598998` | `1` | `0x00597f98` (empty) | `3` | `FUN_0045b2d0` | **Game/object damage or event sync** (`57` bits; `docs/40`) |
 | `0x30` | `48` | `0x005a6eb8` | `1` | `0x00597f98` (empty) | `2` | `FUN_004aa850` | **Object position sync** (`105` bits; `docs/40`) |
-| `0x31` | `49` | `0x005ac0f0` | `1` | `0x00597f98` (empty) | `3` | `FUN_004dc690` | **Object float + 16-bit normal state update** (`57` bits; `docs/40`) |
+| `0x31` | `49` | `0x005ac0f0` | `1` | `0x00597f98` (empty) | `3` | `FUN_004dc690` | **Object float + 16-bit normal state update** (`81` bits PC / `73` bits legacy; `docs/40`) |
 | `0x32` | `50` | `0x005ac158` | `1` | `0x00597f98` (empty) | `3` | `FUN_004dae60` | **Object 6-bit state + boolean flag update** (`16` bits; `docs/40`) |
 | `0x33` | `51` | `0x005a6f28` | `1` | `0x00597f98` (empty) | `3` | `FUN_004abf10` | **Object-pair + `int16` interaction/event** (`34` bits; `docs/40`) |
 | `0x34` | `52` | `0x005a8e18` | `1` | `0x00597f98` (empty) | `1` | `FUN_004c6300` | **Player ping / latency update** (`player + 0xdc`; `docs/34`) |

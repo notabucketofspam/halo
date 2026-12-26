@@ -47,7 +47,7 @@
 
 ## 2. Fall Damage (`FUN_00510510` & `matg` `falling_damage`)
 
-Called at `FUN_0050eff0` line 558 (`FUN_00510510(obj_handle, local_588)`). Reads `matg` `falling_damage` reflexive at `DAT_00629440 + 0x18c` (in `bloodgulch.map`: `count = 1`, `ptr = 0x408490B8`, file offset `0x00C5AA2C`).
+Called at `FUN_0050eff0` line 558 (`FUN_00510510(obj_handle, local_588)`). Reads `matg` `falling_damage` reflexive at `matg+0x188` (`ptr +0x18c`; in `bloodgulch.map`: `count = 1`, `ptr = 0x408490B8`, file offset `0x00C5AA2C`).
 
 | Reflexive Offset | Raw Hex (`bloodgulch.map`) | Value (wu/tick) | Role in `FUN_00510510` |
 | --- | --- | --- | --- |
@@ -105,11 +105,13 @@ if ((0.01 < ABS(fVar17)) && ((puVar4[0x133] & 1) != 0)) {
 
 ---
 
-## 5. Delta vs. Current `server/src/game/world.ts`
+## 5. Delta vs. `server/src/game/world.ts` *(Historical Pre-Implementation Snapshot — Now Resolved)*
 
-| Mechanism | Retail `haloceded.exe` | Current `server/src/game/world.ts` | Status |
-| --- | --- | --- | --- |
-| Hard-landing recovery (`obj+0x508 == 1`) | Zeroes desired horizontal speed (`param_1[0x12] = 1.0f`) for `obj+0x4d1` ticks | Not implemented | ⏳ Open |
-| Fall damage (`FUN_00510510`) | Linear scale between `0.1462569` and `0.2068385` wu/tick (`matg+0x18c`) | Not implemented | ⏳ Open |
-| Camera height (`bipd+0x400/0x404`) | `0.62` standing, `0.35` crouched, interpolated by `crouchScale` | Not yet exposed/used | ⏳ Open |
-| `local_614` airborne crouch-shift | `ABS(deltaCrouch) > 0.01 && airborne`, unclamped, folded before sweep & subtracted after | Matches | ✅ Matches |
+> **Status:** All items below are now implemented in `server/src/game/world.ts`; see [HALO_CE_PHYSICS_SPEC.md](HALO_CE_PHYSICS_SPEC.md) §6.
+
+| Mechanism | Retail `haloceded.exe` | Status |
+| --- | --- | --- |
+| Hard-landing recovery (`obj+0x508 == 1`) | Zeroes desired horizontal speed (`param_1[0x12] = 1.0f`) for `obj+0x4d1` ticks | ✅ Resolved |
+| Fall damage (`FUN_00510510`) | Linear scale between `0.1462569` and `0.2068385` wu/tick (`matg+0x188`, `ptr +0x18c`) | ✅ Resolved |
+| Camera height (`bipd+0x400/0x404`) | `0.62` standing, `0.35` crouched, interpolated by `crouchScale` | ✅ Resolved |
+| `local_614` airborne crouch-shift | `ABS(deltaCrouch) > 0.01 && airborne`, unclamped, folded before sweep & subtracted after | ✅ Matches |

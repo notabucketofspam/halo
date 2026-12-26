@@ -29,9 +29,9 @@ Previously verified types referenced below (from `docs/35` and `docs/38`):
 - `0x005983e0`: `integer_medium` (**16 bits**)
 - `0x00598478`: `player_index` (**5 bits**)
 - `0x005a3e70`: `definition_index` (**32 bits**)
-- `0x005a6408`: `fixed_width_normal_8bit` (**16 bits**)
+- `0x005a6408`: `fixed_width_normal_8bit` (**40 bits PC mode / 16 bits legacy**)
 - `0x005a6478`: `point3d` (**96 bits** abs)
-- `0x005a6800`: `translational_velocity` (**48 bits**)
+- `0x005a6800`: `translational_velocity` (**1b zero preset / 49b non-zero full-sync**)
 - `0x005a6b88`: `angular_velocity` (**48 bits**)
 - `0x005a6e50`: `locality_reference_position` (**75 bits** abs / **1 + 30 bits** delta)
 - `0x005a70e0`: `fixed_width_6bits` (**6 bits**)
@@ -68,7 +68,7 @@ Previously verified types referenced below (from `docs/35` and `docs/38`):
 | `0` | `+0x05` | `0x00598370` | `integer_small` | 8 bits |
 | `1` | `+0x04` | `0x00598370` | `integer_small` | 8 bits |
 | `2` | `+0x00` | `0x00598050` | `object_index` | 9 bits |
-| `3` | `+0x08` | `0x005ab930` | `time` | *(unverified; write fn `0x004d6ef0`)* |
+| `3` | `+0x08` | `0x005ab930` | `time` | `32` bits (delta-suppressed; verified in `40_`) |
 | `4` | `+0x06` | `0x00598308` | `boolean` | 1 bit |
 
 ---
@@ -88,7 +88,7 @@ Previously verified types referenced below (from `docs/35` and `docs/38`):
 | Index | Offset | Type Desc VA | Type Name | Wire Width |
 | --- | --- | --- | --- | --- |
 | `0` | `+0x00` | `0x005a6e50` | `locality_reference_position` | 75b abs / 1+30b delta |
-| `1` | `+0x0c` | `0x005a6800` | `translational_velocity` | 48 bits |
+| `1` | `+0x0c` | `0x005a6800` | `translational_velocity` | 1b zero / 49b full-sync |
 
 ### 3.3 Message `0x02` (`0x005a6d40`) — Headered Object Update (Position + Linear/Angular Velocity)
 - Header table: `0x005a6bf0` (26 bits), `max_count = 1`, `num_fields = 3`
@@ -96,7 +96,7 @@ Previously verified types referenced below (from `docs/35` and `docs/38`):
 | Index | Offset | Type Desc VA | Type Name | Wire Width |
 | --- | --- | --- | --- | --- |
 | `0` | `+0x00` | `0x005a6478` | `point3d` | 96 bits (abs) |
-| `1` | `+0x0c` | `0x005a6800` | `translational_velocity` | 48 bits |
+| `1` | `+0x0c` | `0x005a6800` | `translational_velocity` | 1b zero / 49b full-sync |
 | `2` | `+0x18` | `0x005a6b88` | `angular_velocity` | 48 bits |
 
 ### 3.4 Message `0x03` (`0x005a7458`) — Headered Weapon / Item Update
@@ -105,7 +105,7 @@ Previously verified types referenced below (from `docs/35` and `docs/38`):
 | Index | Offset | Type Desc VA | Type Name | Wire Width |
 | --- | --- | --- | --- | --- |
 | `0` | `+0x00` | `0x005a6478` | `point3d` | 96 bits (abs) |
-| `1` | `+0x0c` | `0x005a6800` | `translational_velocity` | 48 bits |
+| `1` | `+0x0c` | `0x005a6800` | `translational_velocity` | 1b zero / 49b full-sync |
 | `2` | `+0x24` | `0x005983e0` | `integer_medium` | 16 bits |
 | `3` | `+0x26` | `0x005983e0` | `integer_medium` | 16 bits |
 | `4` | `+0x28` | `0x005a70e0` | `fixed_width_6bits` | 6 bits |
@@ -127,10 +127,10 @@ Previously verified types referenced below (from `docs/35` and `docs/38`):
 | --- | --- | --- | --- | --- |
 | `0` | `+0x00` | `0x00598308` | `boolean` | 1 bit |
 | `1` | `+0x04` | `0x005a6e50` | `locality_reference_position` | 75b abs / 1+30b delta |
-| `2` | `+0x10` | `0x005a6800` | `translational_velocity` | 48 bits |
+| `2` | `+0x10` | `0x005a6800` | `translational_velocity` | 1b zero / 49b full-sync |
 | `3` | `+0x1c` | `0x005a6b88` | `angular_velocity` | 48 bits |
-| `4` | `+0x28` | `0x005a6408` | `fixed_width_normal_8bit` | 16 bits |
-| `5` | `+0x34` | `0x005a6408` | `fixed_width_normal_8bit` | 16 bits |
+| `4` | `+0x28` | `0x005a6408` | `fixed_width_normal_8bit` | 40b PC / 16b legacy |
+| `5` | `+0x34` | `0x005a6408` | `fixed_width_normal_8bit` | 40b PC / 16b legacy |
 
 ### 3.7 Message `0x16` (`0x00598c10`) — Game-Engine `integer_large` Broadcast
 - Header table: `0x00597f98` (empty), `max_count = 1`, `num_fields = 1` (**32 bits** total)
@@ -178,9 +178,9 @@ Previously verified types referenced below (from `docs/35` and `docs/38`):
 | `8` | `+0x20` | `0x00598050` | `object_index` | 9 bits |
 | `9` | `+0x60` | `0x00598370` | `integer_small` | 8 bits |
 | `10` | `+0x24` | `0x005a6478` | `point3d` | 96 bits (abs) |
-| `11` | `+0x30` | `0x005a6408` | `fixed_width_normal_8bit` | 16 bits |
-| `12` | `+0x3c` | `0x005a6408` | `fixed_width_normal_8bit` | 16 bits |
-| `13` | `+0x48` | `0x005a6800` | `translational_velocity` | 48 bits |
+| `11` | `+0x30` | `0x005a6408` | `fixed_width_normal_8bit` | 40b PC / 16b legacy |
+| `12` | `+0x3c` | `0x005a6408` | `fixed_width_normal_8bit` | 40b PC / 16b legacy |
+| `13` | `+0x48` | `0x005a6800` | `translational_velocity` | 1b zero / 49b full-sync |
 | `14` | `+0x54` | `0x005a6b88` | `angular_velocity` | 48 bits |
 
 ---

@@ -1,6 +1,6 @@
 # Halo CE Physics Documentation Index
 
-This directory contains the consolidated physics specification and numbered diagnostic/RE trace documents for Halo: Combat Evolved biped movement, reconciliation, and world collision.
+This directory contains the consolidated physics specification and numbered diagnostic/RE trace documents for Halo: Combat Evolved biped movement, reconciliation, world collision, health/damage/respawn, vehicles, weapons/projectiles/melee/grenades, equipment pickups, and gametypes.
 
 ## Specification
 
@@ -24,7 +24,7 @@ This directory contains the consolidated physics specification and numbered diag
 
 ## Completed Status
 
-All 13 diagnostic/RE passes (`01_`–`13_`) are documented.
+All 13 diagnostic/RE passes (`01_`–`13_`) are documented, and Phases 1–10B are implemented across biped movement/collision, health/damage/respawn, vehicles, weapons/projectiles/melee/grenades, pickups, and gametypes (see [HALO_CE_PHYSICS_SPEC.md](HALO_CE_PHYSICS_SPEC.md) §6).
 
 ## Related Docs
 
