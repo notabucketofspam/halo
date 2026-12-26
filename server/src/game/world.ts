@@ -3685,6 +3685,23 @@ export class WorldState {
 
       const driverId = v.occupants[0] ?? null;
       const driver = driverId !== null ? this.players.get(driverId) : undefined;
+      const flipping = (v.flags & VEHICLE_FLAG_FLIPPING) !== 0;
+
+      // Resting unoccupied ground vehicles stay asleep until disturbed, flipped, or driven.
+      if (
+        !driver &&
+        !flipping &&
+        def.type !== VEHICLE_TYPE_GHOST &&
+        Math.abs(v.throttle) < 1e-6 &&
+        Math.abs(v.velocity.x) < 1e-6 &&
+        Math.abs(v.velocity.y) < 1e-6 &&
+        Math.abs(v.velocity.z) < 1e-6 &&
+        Math.abs(v.angularVelocity.x) < 1e-6 &&
+        Math.abs(v.angularVelocity.y) < 1e-6 &&
+        Math.abs(v.angularVelocity.z) < 1e-6
+      ) {
+        continue;
+      }
 
       const prevVx = v.velocity.x;
       const prevVy = v.velocity.y;

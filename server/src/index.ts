@@ -1458,7 +1458,7 @@ const simTimer = setInterval(() => {
       }
       const speed = Math.hypot(veh.velocity.x, veh.velocity.y, veh.velocity.z);
       const flipping = (veh.flags & VEHICLE_FLAG_FLIPPING) !== 0;
-      if (speed <= 1e-2 && !flipping) {
+      if (speed <= 0.15 && !flipping) {
         continue;
       }
       const pkt05 = encodeVehicleUpdate05({
