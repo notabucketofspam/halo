@@ -3692,7 +3692,8 @@ describe("Phase 7A: Health, Shields, Fall Damage & Respawn", () => {
     assert.ok(p.bodyVitality < 0, `expected bodyVitality < 0, got ${p.bodyVitality}`);
     assert.equal(p.dead, true);
     assert.ok((p.damageFlags & 0x04) !== 0);
-    assert.equal(p.respawnTimer, world.respawnDelayTicks);
+    // FUN_0045bba0: suicide adds suicidePenalty (150t) to respawnTime (90t)
+    assert.equal(p.respawnTimer, world.respawnDelayTicks + world.gameVariant.suicidePenalty);
   });
 
   it("delays shield recharge for 180 ticks, recharges over 120 ticks, and resets on hit", () => {
@@ -3790,13 +3791,14 @@ describe("Phase 7A: Health, Shields, Fall Damage & Respawn", () => {
       yaw: 0,
       digitalThrottle: { forward: true, back: false, left: false, right: false },
     });
-    for (let i = 0; i < 9; i++) {
+    const waitTicks = deadP.respawnTimer;
+    for (let i = 0; i < waitTicks - 1; i++) {
       world.tick();
       assert.equal(deadP.dead, true);
       assert.equal(deadP.position.x, 0);
     }
 
-    // Tick 10: respawns away from liveP at (20, 0, 0)
+    // Final tick: respawns away from liveP at (20, 0, 0)
     world.tick();
     assert.equal(deadP.dead, false);
     assert.equal(deadP.bodyVitality, 1.0);

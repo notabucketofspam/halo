@@ -28,25 +28,31 @@ import {
   HUD_EVENT_SUICIDE,
   MSG_CLIENT_INPUT,
   MSG_HUD_CHAT,
+  MSG_PLAYER_TEAM_CHANGE,
   NETWORK_OBJECT_INDEX_NONE,
   decodeChat0fFromReader,
   decodeClientInput0dFromReader,
+  decodePlayerTeamChange1a,
   encodeChat0f,
   encodeCtfScoreboard11,
   encodeDamageEvent0b,
+  encodeGameEngineState16,
   encodeHudGameEvent18,
   encodeHudItemPickup06,
   encodeItemCreate1f,
   encodeKothScoreboard13,
   encodeLocalPlayerPos23,
   encodeLocalPlayerVehicleUpdate24,
+  encodeMapReset17,
   encodeMotd36,
   encodeObjectDelete00,
   encodeOddballScoreboard12,
   encodePlayerActionEvent0a,
   encodePlayerAdd07,
   encodePlayerStats15,
+  encodePlayerTeamChange1a,
   encodePlayerUnitBind08,
+  encodeRaceScoreboard14,
   encodeRemotePlayerActionUpdate26,
   encodeRemotePlayerState29,
   encodeRemotePlayerVehiclePos28,
@@ -347,6 +353,70 @@ function flushWorldEvents(): void {
       }
       continue;
     }
+    if (ev.type === "hud_event") {
+      const targetSlot = getReadySlots().find((s) => s.index === ev.playerIndex);
+      if (targetSlot) {
+        const peer = peers.get(targetSlot.peerId);
+        peer?.sendReliablePayload(
+          encodeHudGameEvent18({
+            playerIndex: ev.playerIndex + 1,
+            eventId: ev.eventId,
+            targetHandle: ev.targetHandle,
+          }),
+        );
+      }
+      continue;
+    }
+    if (ev.type === "player_betrayal_banned") {
+      const bannedSlot = getReadySlots().find((s) => s.index === ev.playerIndex);
+      if (bannedSlot) {
+        const peer = peers.get(bannedSlot.peerId);
+        if (peer) {
+          rejectClient(peer, ev.reasonCode);
+          setTimeout(() => {
+            peers.delete(peer.id);
+          }, 1000).unref?.();
+        }
+      }
+      continue;
+    }
+    if (ev.type === "team_changed") {
+      broadcastReliable(
+        encodePlayerTeamChange1a({
+          playerIndex: ev.playerIndex,
+          team: ev.newTeam,
+        }),
+      );
+      continue;
+    }
+    if (ev.type === "match_state_changed") {
+      broadcastReliable(encodeGameEngineState16(ev.state));
+      continue;
+    }
+    if (ev.type === "map_reset") {
+      broadcastReliable(encodeMapReset17(true));
+      continue;
+    }
+    if (ev.type === "entity_despawned") {
+      broadcastReliable(encodeObjectDelete00(ev.objectIndex));
+      continue;
+    }
+    if (ev.type === "vehicle_reset") {
+      const v = world.getVehicle(ev.vehicleId);
+      if (v) {
+        broadcastReliable(
+          encodeVehicleUpdate05({
+            objectIndex: v.objectIndex,
+            position: v.position,
+            velocity: v.velocity,
+            angularVelocity: v.angularVelocity,
+            forward: v.forward,
+            up: v.up,
+          }),
+        );
+      }
+      continue;
+    }
     if (ev.type === "scoreboard_updated") {
       if (ev.gametype === "slayer") {
         const { scoresA, scoresB } = world.getSlayerScores();
@@ -371,6 +441,14 @@ function flushWorldEvents(): void {
           encodeKothScoreboard13({
             scores: ev.playerScores,
             hillState: ev.hillState ?? 0,
+          }),
+        );
+      } else if (ev.gametype === "race") {
+        broadcastReliable(
+          encodeRaceScoreboard14({
+            laps: ev.playerScores,
+            bestLapTicks: ev.raceBestLapTicks ?? new Array<number>(16).fill(0),
+            checkpoints: ev.raceCheckpoints ?? new Array<number>(16).fill(0),
           }),
         );
       }
@@ -773,6 +851,9 @@ function handleBitstreamGamePayload(peer: Gt2PeerSession, payload: Buffer): void
   }
 
   if (hdr.messageType === MSG_CLIENT_INPUT) {
+    if (world.matchState !== 0) {
+      return;
+    }
     const input = decodeClientInput0dFromReader(hdr.headerFlag, hdr.reader);
     if (cli.verbose) {
       const thr = input.digitalThrottle
@@ -800,6 +881,18 @@ function handleBitstreamGamePayload(peer: Gt2PeerSession, payload: Buffer): void
           encodeLocalPlayerPos23(pos23.localSeq, pos23.updateId, pos23.position),
         );
       }
+    }
+    return;
+  }
+
+  if (hdr.messageType === MSG_PLAYER_TEAM_CHANGE && hdr.headerFlag === 0) {
+    const req = decodePlayerTeamChange1a(payload);
+    if (req && req.playerIndex === slot.index) {
+      const ok = world.switchPlayerTeam(slot.index, req.team);
+      if (ok && slot.player) {
+        slot.player.team = req.team;
+      }
+      flushWorldEvents();
     }
     return;
   }

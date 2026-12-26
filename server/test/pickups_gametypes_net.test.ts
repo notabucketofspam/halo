@@ -336,7 +336,7 @@ describe("WorldState Pickup, Powerup, Speed Multiplier & Gametype Events", () =>
     kothP.position = { x: 15, y: 15, z: 0 };
     kothP.floorZ = 0;
     let kothSawScore = false;
-    for (let i = 0; i < KOTH_SCORE_TICKS_PER_SECOND; i++) {
+    for (let i = 0; i < 150; i++) {
       kothWorld.tick();
       for (const e of kothWorld.drainEvents()) {
         if (e.type === "scoreboard_updated" && e.gametype === "koth") {

@@ -777,6 +777,7 @@ export interface MapVehicleData {
 export const NETGAME_FLAG_CTF_FLAG = 0;
 export const NETGAME_FLAG_ODDBALL = 1;
 export const NETGAME_FLAG_KING_HILL = 2;
+export const NETGAME_FLAG_RACE_TRACK = 3;
 
 export type EquipmentKind =
   | "health_pack"

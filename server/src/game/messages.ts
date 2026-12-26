@@ -48,8 +48,12 @@ export const MSG_SLAYER_SCOREBOARD = 0x10;
 export const MSG_CTF_SCOREBOARD = 0x11;
 export const MSG_ODDBALL_SCOREBOARD = 0x12;
 export const MSG_KOTH_SCOREBOARD = 0x13;
+export const MSG_RACE_SCOREBOARD = 0x14;
 export const MSG_PLAYER_STATS = 0x15;
+export const MSG_GAME_ENGINE_STATE = 0x16;
+export const MSG_MAP_RESET = 0x17;
 export const MSG_HUD_GAME_EVENT = 0x18;
+export const MSG_PLAYER_TEAM_CHANGE = 0x1a;
 export const MSG_UNIT_ACTIVE_WEAPON = 0x1b;
 export const MSG_UNIT_CREATE = 0x1d;
 export const MSG_VEHICLE_CREATE = 0x1e;
@@ -81,6 +85,20 @@ export const HUD_EVENT_VEHICLE = 0x03;
 export const HUD_EVENT_KILLED = 0x04;
 export const HUD_EVENT_BETRAYED = 0x05;
 export const HUD_EVENT_SUICIDE = 0x06;
+export const HUD_EVENT_DOUBLE_KILL = 0x07;
+export const HUD_EVENT_YOU_KILLED = 0x08;
+export const HUD_EVENT_TRIPLE_KILL = 0x09;
+export const HUD_EVENT_KILLTACULAR = 0x0a;
+export const HUD_EVENT_KILLING_SPREE = 0x0b;
+export const HUD_EVENT_RUNNING_RIOT = 0x0c;
+export const HUD_EVENT_YOU_BETRAYED = 0x0d;
+export const HUD_EVENT_KILLTACULAR_TEAM = 0x0e;
+export const HUD_EVENT_TRIPLE_KILL_TEAM = 0x0f;
+export const HUD_EVENT_DOUBLE_KILL_TEAM = 0x10;
+export const HUD_EVENT_RUNNING_RIOT_TEAM = 0x11;
+export const HUD_EVENT_KILLING_SPREE_TEAM = 0x12;
+export const HUD_EVENT_YOU_KILLED_TEAM = 0x13;
+export const HUD_EVENT_RACE_LAP = 0x16;
 export const HUD_EVENT_KOTH_ODDBALL = 0x26;
 export const HUD_EVENT_CTF = 0x2d;
 export const HUD_EVENT_NONE_HANDLE = 0xffffffff;
@@ -420,6 +438,118 @@ export function decodeKothScoreboard13(buf: Uint8Array): KothScoreboard13 | null
   for (let i = 0; i < 16; i++) scores.push(r.readUint32());
   const hillState = r.readUint32();
   return { scores, hillState };
+}
+
+export interface RaceScoreboard14 {
+  laps: number[]; // 16 × u32
+  bestLapTicks: number[]; // 16 × u32
+  checkpoints: number[]; // 16 × u32
+  field3?: number; // integer_large (32b)
+  field4?: number; // integer_large (32b)
+}
+
+/**
+ * `0x14` (Race Scoreboard):
+ * `[race_score_array (16 × u32) × 3, integer_large (32b), integer_large (32b)]`.
+ */
+export function encodeRaceScoreboard14(s: RaceScoreboard14): Buffer {
+  return frameBitstreamPacket(MSG_RACE_SCOREBOARD, 0, (w) => {
+    for (let i = 0; i < 16; i++) {
+      w.writeUint32((s.laps && i < s.laps.length ? s.laps[i] : 0) >>> 0);
+    }
+    for (let i = 0; i < 16; i++) {
+      w.writeUint32((s.bestLapTicks && i < s.bestLapTicks.length ? s.bestLapTicks[i] : 0) >>> 0);
+    }
+    for (let i = 0; i < 16; i++) {
+      w.writeUint32((s.checkpoints && i < s.checkpoints.length ? s.checkpoints[i] : 0) >>> 0);
+    }
+    w.writeUint32((s.field3 ?? 0) >>> 0);
+    w.writeUint32((s.field4 ?? 0) >>> 0);
+  });
+}
+
+/** Decodes `0x14` (Race Scoreboard). */
+export function decodeRaceScoreboard14(buf: Uint8Array): RaceScoreboard14 | null {
+  const hdr = parseBitstreamHeader(buf);
+  if (!hdr || hdr.messageType !== MSG_RACE_SCOREBOARD || hdr.headerFlag !== 0) {
+    return null;
+  }
+  const r = hdr.reader;
+  const laps: number[] = [];
+  const bestLapTicks: number[] = [];
+  const checkpoints: number[] = [];
+  for (let i = 0; i < 16; i++) laps.push(r.readUint32());
+  for (let i = 0; i < 16; i++) bestLapTicks.push(r.readUint32());
+  for (let i = 0; i < 16; i++) checkpoints.push(r.readUint32());
+  const field3 = r.readUint32();
+  const field4 = r.readUint32();
+  return { laps, bestLapTicks, checkpoints, field3, field4 };
+}
+
+/**
+ * `0x16` (Game-Engine State Transition, `integer_large` 32b, Channel 1, priority 3):
+ * `0` = active, `1` = Game Over / Pre-PGCR (210t), `2` = PGCR Active (150t), `3` = Post-PGCR.
+ */
+export function encodeGameEngineState16(state: number): Buffer {
+  return frameBitstreamPacket(MSG_GAME_ENGINE_STATE, 0, (w) => {
+    w.writeUint32(state >>> 0);
+  });
+}
+
+/** Decodes `0x16` (Game-Engine State Transition). */
+export function decodeGameEngineState16(buf: Uint8Array): number | null {
+  const hdr = parseBitstreamHeader(buf);
+  if (!hdr || hdr.messageType !== MSG_GAME_ENGINE_STATE || hdr.headerFlag !== 0) {
+    return null;
+  }
+  return hdr.reader.readUint32();
+}
+
+/**
+ * `0x17` (`sv_map_reset` trigger, `boolean` 1b hardcoded `1`, Channel 1, priority 3).
+ */
+export function encodeMapReset17(reset = true): Buffer {
+  return frameBitstreamPacket(MSG_MAP_RESET, 0, (w) => {
+    w.writeBoolean(reset);
+  });
+}
+
+/** Decodes `0x17` (`sv_map_reset`). */
+export function decodeMapReset17(buf: Uint8Array): boolean | null {
+  const hdr = parseBitstreamHeader(buf);
+  if (!hdr || hdr.messageType !== MSG_MAP_RESET || hdr.headerFlag !== 0) {
+    return null;
+  }
+  return hdr.reader.readBoolean();
+}
+
+export interface PlayerTeamChange1a {
+  playerIndex: number; // integer_small (8b)
+  team: number; // integer_small (8b)
+}
+
+/**
+ * `0x1a` (Player Team Change, broadcast):
+ * `[integer_small (8b), integer_small (8b)]`.
+ */
+export function encodePlayerTeamChange1a(msg: PlayerTeamChange1a): Buffer {
+  return frameBitstreamPacket(MSG_PLAYER_TEAM_CHANGE, 0, (w) => {
+    w.writeUint8(msg.playerIndex & 0xff);
+    w.writeUint8(msg.team & 0xff);
+  });
+}
+
+/** Decodes `0x1a` (Player Team Change). */
+export function decodePlayerTeamChange1a(buf: Uint8Array): PlayerTeamChange1a | null {
+  const hdr = parseBitstreamHeader(buf);
+  if (!hdr || hdr.messageType !== MSG_PLAYER_TEAM_CHANGE || hdr.headerFlag !== 0) {
+    return null;
+  }
+  const r = hdr.reader;
+  return {
+    playerIndex: r.readUint8(),
+    team: r.readUint8(),
+  };
 }
 
 /** Decodes `0x15` (Player Stats, `H_PSTAT` 5b `player_index`). */

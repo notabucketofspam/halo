@@ -264,11 +264,11 @@ describe("Phase 10A: Equipment parsing, pickups, powerups, speed multipliers & g
     assert.equal(carrier.speedMultiplier, Math.fround(0.75));
     assert.equal(carrier.score, 1);
 
-    // KOTH: hill control ticks (30 ticks = 1 score)
+    // KOTH: hill control ticks (150 ticks = 1 score, FUN_00465100)
     const kothWorld = new WorldState(null, { gametype: "koth" });
     const king = kothWorld.spawnPlayer(0, "king", 0);
     king.position = { ...kothWorld.koth.hills[0] };
-    for (let i = 0; i < 30; i++) {
+    for (let i = 0; i < 150; i++) {
       kothWorld.tick();
     }
     assert.equal(king.score, 1);

@@ -21,6 +21,7 @@ import {
   NETGAME_FLAG_CTF_FLAG,
   NETGAME_FLAG_KING_HILL,
   NETGAME_FLAG_ODDBALL,
+  NETGAME_FLAG_RACE_TRACK,
   NETGAME_FLAG_TELEPORT_FROM,
   NETGAME_FLAG_TELEPORT_TO,
   SURFACE_FLAG_CLIMBABLE,
@@ -138,13 +139,167 @@ export const ACTIVE_CAMO_DURATION_TICKS = 1350; // 45s at 30 Hz (bloodgulch.map 
 export const ACTIVE_CAMO_RECOVERY_PER_TICK = Math.fround(1.0 / 120.0); // 0.008333334f (120 ticks = 4.0s)
 export const ACTIVE_CAMO_BROKEN_TICKS = 30; // legacy reference constant
 export const ODDBALL_SCORE_INTERVAL_TICKS = 150; // 5.0s at 30 Hz (`FUN_0046f010`)
+export const ODDBALL_DROP_RESET_TICKS = 1200; // 40.0s at 30 Hz (`FUN_00466b70`)
 export const CTF_FLAG_PICKUP_RADIUS = Math.fround(0.8);
-export const CTF_FLAG_AUTO_RESET_TICKS = 900; // 30s at 30 Hz
+export const CTF_FLAG_CAPTURE_RADIUS = Math.fround(1.0); // 1.0 wu 3D sphere (`FUN_004630b0`)
+export const CTF_FLAG_AUTO_RESET_TICKS = 511; // 0x1fe < (game_time - drop_tick) (`FUN_00463310`)
 export const KOTH_HILL_RADIUS = Math.fround(3.5);
+export const KOTH_SCORE_INTERVAL_TICKS = 150; // 5.0s at 30 Hz (`FUN_00465100`)
 export const KOTH_SCORE_TICKS_PER_SECOND = 30;
+export const KOTH_MOVING_HILL_INTERVAL_TICKS = 1800; // 0x708 = 60.0s (`0x004654e0`)
+export const KOTH_CONTESTED_STATE = 4;
+export const RACE_MAX_CHECKPOINTS = 32; // `DAT_005bdfa0`
+export const RACE_VEHICLE_TRIGGER_RADIUS = Math.fround(2.5); // `0x40200000`
+export const RACE_FOOT_TRIGGER_RADIUS_H = Math.fround(1.5); // `0x3fc00000`
+export const RACE_FOOT_TRIGGER_RADIUS_Z = Math.fround(0.6); // `0x3f19999a`
 
-export type GametypeMode = "slayer" | "ctf" | "oddball" | "koth";
+// Phase 11B: universal_variant.flags (9 wire bits, HALO_CE_GAMEPLAY_SPEC.md §5.3)
+export const UNIVERSAL_FLAG_OTHER_PLAYERS_ON_RADAR = 0x001;
+export const UNIVERSAL_FLAG_FRIENDS_INDICATE = 0x002;
+export const UNIVERSAL_FLAG_INFINITE_GRENADES = 0x004;
+export const UNIVERSAL_FLAG_NO_SHIELDS = 0x008;
+export const UNIVERSAL_FLAG_INVISIBLE_PLAYERS = 0x010;
+export const UNIVERSAL_FLAG_STARTING_EQUIPMENT_GENERIC = 0x020;
+export const UNIVERSAL_FLAG_ONLY_FRIENDS_ON_RADAR = 0x040;
+export const UNIVERSAL_FLAG_GAME_CLASSIC = 0x080;
+export const UNIVERSAL_FLAG_DEFAULT_BIT8 = 0x100;
+
+// Phase 11B: Respawn, GC, Vehicle Reset, Multikill, Assist, TK Ban, Match Lifecycle
+export const RESPAWN_MIN_TICKS = 90; // 3.0s (`FUN_0045bba0`)
+export const RESPAWN_MAX_TICKS = 9000; // 300.0s (`FUN_0045bba0`)
+export const DESPAWN_GC_TICKS = 900; // 30.0s (`FUN_0045ada0`)
+export const VEHICLE_RESET_DISTANCE = Math.fround(1.5); // 1.5 wu (`FUN_00522e40`)
+export const DEFAULT_VEHICLE_RESPAWN_TICKS = 1800; // 60.0s (`DAT_005f54e0`)
+export const MULTIKILL_WINDOW_TICKS = 120; // 4.0s (`FUN_0046a4b0`)
+export const ASSIST_WINDOW_TICKS = 180; // 6.0s (`FUN_0046a4b0`)
+export const ASSIST_DAMAGE_RATIO = Math.fround(0.4); // > 40% of top attacker
+export const DEFAULT_SV_TK_BAN = 4; // `DAT_0059a428`
+export const DEFAULT_SV_TK_GRACE_TICKS = 90; // 3.0s (`DAT_005aa504`)
+export const MATCH_STATE_ACTIVE = 0;
+export const MATCH_STATE_GAME_OVER = 1; // 210 ticks (7.0s)
+export const MATCH_STATE_PGCR = 2; // 150 ticks (5.0s)
+export const MATCH_STATE_POST_PGCR = 3;
+export const MATCH_GAME_OVER_TICKS = 210;
+export const MATCH_PGCR_TICKS = 150;
+
+export type GametypeMode = "slayer" | "ctf" | "oddball" | "koth" | "race";
 export type OddballSpeedMode = "slow" | "normal" | "fast";
+
+/** Complete `game_variant` config (`0x005f5478`, HALO_CE_GAMEPLAY_SPEC.md §5.3). */
+export interface GameVariantConfig {
+  name?: string;
+  gameEngineType: 1 | 2 | 3 | 4 | 5; // 1=CTF, 2=Slayer, 3=Oddball, 4=King, 5=Race
+  teams: boolean;
+  flags: number; // 9-bit universal_variant.flags bitmask (0x103 default)
+  goalRadar?: number;
+  oddManOut?: boolean;
+  respawnTimeGrowth: number;
+  respawnTime: number;
+  suicidePenalty: number;
+  lives: number;
+  maximumHealth: number;
+  scoreToWin: number;
+  weaponSet?: number;
+  redVehicleSet?: number;
+  blueVehicleSet?: number;
+  vehicleRespawnTime: number;
+  friendlyFire: 0 | 1 | 2 | 3; // 0=off, 1=on, 2=shields_only, 3=explosives_only
+  friendlyFirePenalty: number;
+  forceEvenTeams: boolean;
+  timeLimit: number;
+  // Gametype union fields (+0x9c..+0xd3)
+  ctf?: {
+    challenge?: boolean;
+    flagMustReset?: boolean;
+    flagAtHomeToScore?: boolean;
+    singleFlag?: boolean;
+    flagResetTime?: number;
+  };
+  slayer?: {
+    deathBonus?: boolean;
+    killPenalty?: boolean;
+    killInOrder?: boolean;
+  };
+  oddball?: {
+    randomStart?: boolean;
+    speedWithBall?: number;
+    traitWithBall?: number;
+    traitWithoutBall?: number;
+    ballType?: number;
+    ballCount?: number;
+  };
+  koth?: {
+    movingHill?: boolean;
+  };
+  race?: {
+    order?: 0 | 1 | 2; // 0=normal, 1=any, 2=rally
+    teamScoring?: 0 | 1 | 2;
+  };
+}
+
+export function createDefaultGameVariant(gametype: GametypeMode, teamPlay = false): GameVariantConfig {
+  const engineMap: Record<GametypeMode, 1 | 2 | 3 | 4 | 5> = {
+    ctf: 1,
+    slayer: 2,
+    oddball: 3,
+    koth: 4,
+    race: 5,
+  };
+  const engine = engineMap[gametype];
+  const isTeam = gametype === "ctf" ? true : teamPlay;
+  return {
+    name: gametype,
+    gameEngineType: engine,
+    teams: isTeam,
+    flags: 0x103,
+    respawnTimeGrowth: 0,
+    respawnTime: gametype === "ctf" ? 300 : gametype === "slayer" ? 0 : 150,
+    suicidePenalty: gametype === "race" ? 300 : 150,
+    lives: 0,
+    maximumHealth: 1.0,
+    scoreToWin: gametype === "slayer" ? 25 : gametype === "ctf" ? 5 : gametype === "race" ? 3 : 2,
+    vehicleRespawnTime: gametype === "ctf" || gametype === "race" ? 900 : DEFAULT_VEHICLE_RESPAWN_TICKS,
+    friendlyFire: 1,
+    friendlyFirePenalty: gametype === "ctf" || gametype === "race" ? 300 : 0,
+    forceEvenTeams: isTeam,
+    timeLimit: 36000,
+    ctf: { flagAtHomeToScore: false, flagMustReset: false, flagResetTime: 3600 },
+    oddball: { speedWithBall: 1, ballCount: 1 },
+    koth: { movingHill: false },
+    race: { order: 0, teamScoring: 0 },
+  };
+}
+
+export interface DroppedWeaponEntity {
+  objectIndex: number;
+  definitionIndex: number;
+  position: Vec3;
+  held: boolean;
+  isNetgameManaged: boolean;
+  isObjective: boolean;
+  droppedTick: number;
+}
+
+export interface DeadCorpseEntity {
+  objectIndex: number;
+  playerIndex: number;
+  position: Vec3;
+  deathTick: number;
+}
+
+export interface RecentAttackerRecord {
+  attackerIndex: number;
+  damage: number;
+  lastTick: number;
+}
+
+export interface RaceState {
+  checkpoints: Vec3[];
+  order: 0 | 1 | 2;
+  bestLapTicks: number[]; // per player (0..15)
+  laps: number[]; // per player (0..15)
+  checkpointIndices: number[]; // per player (0..15)
+}
 
 export interface EquipmentSpawnerState {
   index: number;
@@ -171,6 +326,7 @@ export interface OddballState {
   homePosition: Vec3;
   position: Vec3;
   carrierPlayerIndex: number | null;
+  dropResetTicks: number;
 }
 
 export interface KothState {
@@ -179,6 +335,8 @@ export interface KothState {
   hillRadius: number;
   hillMoveTimer: number;
   hillMoveIntervalTicks: number;
+  contested: boolean;
+  hillState: number; // 0=empty, 1..2=controlled, 4=contested
   controlTicks: Map<number, number>; // playerIndex -> ticks
   teamControlTicks: number[]; // team -> ticks
 }
@@ -187,6 +345,10 @@ export interface VehicleWorldState {
   id: number;
   objectIndex: number;
   def: VehicleDef;
+  spawnPosition: Vec3;
+  spawnForward: Vec3;
+  spawnUp: Vec3;
+  lastOccupiedTick: number;
   position: Vec3;
   velocity: Vec3;
   forward: Vec3;
@@ -388,6 +550,51 @@ export interface ScoreboardUpdatedEvent {
   playerScores: number[];
   teamScores: number[];
   hillState?: number;
+  raceBestLapTicks?: number[];
+  raceCheckpoints?: number[];
+}
+
+export interface HudAnnouncementEvent {
+  type: "hud_event";
+  playerIndex: number;
+  eventId: number;
+  targetHandle: number;
+}
+
+export interface PlayerBetrayalBannedEvent {
+  type: "player_betrayal_banned";
+  playerIndex: number;
+  betrayals: number;
+  reasonCode: number; // 0x06 BANNED
+}
+
+export interface PlayerTeamChangedEvent {
+  type: "team_changed";
+  playerIndex: number;
+  oldTeam: number;
+  newTeam: number;
+}
+
+export interface MatchStateChangedEvent {
+  type: "match_state_changed";
+  state: 0 | 1 | 2 | 3;
+}
+
+export interface MapResetEvent {
+  type: "map_reset";
+}
+
+export interface EntityDespawnedEvent {
+  type: "entity_despawned";
+  objectIndex: number;
+  kind: "weapon" | "corpse";
+}
+
+export interface VehicleResetEvent {
+  type: "vehicle_reset";
+  vehicleId: number;
+  objectIndex: number;
+  position: Vec3;
 }
 
 export type WorldLifecycleEvent =
@@ -406,7 +613,14 @@ export type WorldLifecycleEvent =
   | ItemPickedUpEvent
   | SpeedMultiplierChangedEvent
   | GametypeEvent
-  | ScoreboardUpdatedEvent;
+  | ScoreboardUpdatedEvent
+  | HudAnnouncementEvent
+  | PlayerBetrayalBannedEvent
+  | PlayerTeamChangedEvent
+  | MatchStateChangedEvent
+  | MapResetEvent
+  | EntityDespawnedEvent
+  | VehicleResetEvent;
 
 /**
  * Exact uphill/downhill speed multiplier from `haloce.exe` `FUN_00562490`
@@ -499,10 +713,21 @@ export interface PlayerWorldState {
   damageFlags: number; // obj+0x106: 0x04 = dead, 0x08 = shield depleted
   dead: boolean; // synced with (damageFlags & 0x04) !== 0
   respawnTimer: number; // ticks remaining until respawn
+  respawnPenaltyGrowth: number; // FUN_0045bba0 accumulating penalty (max 5 * growth)
   kills: number;
   deaths: number;
   suicides: number;
   betrayals: number;
+  multikillCount: number; // player+0x98
+  lastKillTick: number; // player+0x9a
+  killingSpree: number; // player+0x96
+  recentAttackers: RecentAttackerRecord[]; // up to 4 entries, 180-tick window
+  lastBetrayalTick: number; // player+0xe4 for sv_tk_grace
+  raceLap: number;
+  raceNextCheckpoint: number;
+  raceLapStartTick: number;
+  raceBestLapTicks: number;
+  raceCheckpointsPassed: number;
   vitalityDirty: boolean;
   lastSyncedShieldVitality: number;
   lastSyncedBodyVitality: number;
@@ -555,6 +780,10 @@ export interface WorldStateOptions {
   oddballSpeedMode?: OddballSpeedMode;
   respawnDelayTicks?: number;
   teamPlay?: boolean;
+  gameVariant?: Partial<GameVariantConfig>;
+  svTkBan?: number;
+  svTkGraceTicks?: number;
+  raceCheckpoints?: readonly Vec3[];
   onPlayerDamaged?: (
     player: PlayerWorldState,
     rawDamage: number,
@@ -599,6 +828,16 @@ export class WorldState {
   readonly ctfFlags = new Map<number, CtfFlagState>();
   oddball: OddballState;
   koth: KothState;
+  race: RaceState;
+  gameVariant: GameVariantConfig;
+  readonly svTkBan: number;
+  readonly svTkGraceTicks: number;
+  gameTick = 0;
+  matchState: 0 | 1 | 2 | 3 = MATCH_STATE_ACTIVE;
+  matchStateTimer = 0;
+  readonly droppedWeapons: DroppedWeaponEntity[] = [];
+  readonly corpses: DeadCorpseEntity[] = [];
+  private spawnRngSeed = 0x13579bdf;
   private rngState = 0x12345678;
   private readonly groundAccelPerTick: number;
   private readonly sneakAccelPerTick: number;
@@ -677,6 +916,20 @@ export class WorldState {
     this.maxFragGrenades = equipData?.maxFragGrenades ?? GRENADE_MAX_COUNT;
     this.maxPlasmaGrenades = equipData?.maxPlasmaGrenades ?? GRENADE_MAX_COUNT;
     this.gametype = options.gametype ?? "slayer";
+    const defaultVariant = createDefaultGameVariant(this.gametype, this.teamPlay);
+    this.gameVariant = options.gameVariant
+      ? {
+          ...defaultVariant,
+          ...options.gameVariant,
+          ctf: { ...defaultVariant.ctf, ...options.gameVariant.ctf },
+          slayer: { ...defaultVariant.slayer, ...options.gameVariant.slayer },
+          oddball: { ...defaultVariant.oddball, ...options.gameVariant.oddball },
+          koth: { ...defaultVariant.koth, ...options.gameVariant.koth },
+          race: { ...defaultVariant.race, ...options.gameVariant.race },
+        }
+      : defaultVariant;
+    this.svTkBan = options.svTkBan ?? DEFAULT_SV_TK_BAN;
+    this.svTkGraceTicks = options.svTkGraceTicks ?? DEFAULT_SV_TK_GRACE_TICKS;
     this.slayerHandicapEnabled = options.slayerHandicapEnabled ?? false;
     this.catchupSpeedEnabled = options.catchupSpeedEnabled ?? false;
     this.oddballSpeedMode = options.oddballSpeedMode ?? "normal";
@@ -722,6 +975,7 @@ export class WorldState {
       homePosition: { ...obPos },
       position: { ...obPos },
       carrierPlayerIndex: null,
+      dropResetTicks: 0,
     };
     const hillFlags = gtFlags.filter((f) => f.type === NETGAME_FLAG_KING_HILL);
     const hills =
@@ -733,9 +987,25 @@ export class WorldState {
       activeHillIndex: 0,
       hillRadius: KOTH_HILL_RADIUS,
       hillMoveTimer: 0,
-      hillMoveIntervalTicks: 0,
+      hillMoveIntervalTicks: this.gameVariant.koth?.movingHill ? KOTH_MOVING_HILL_INTERVAL_TICKS : 0,
+      contested: false,
+      hillState: 0,
       controlTicks: new Map<number, number>(),
       teamControlTicks: [0, 0],
+    };
+    const raceFlags = gtFlags
+      .filter((f) => f.type === NETGAME_FLAG_RACE_TRACK)
+      .slice(0, RACE_MAX_CHECKPOINTS)
+      .map((f) => ({ x: f.x, y: f.y, z: f.z }));
+    const raceCheckpoints = options.raceCheckpoints
+      ? options.raceCheckpoints.slice(0, RACE_MAX_CHECKPOINTS).map((c) => ({ ...c }))
+      : raceFlags;
+    this.race = {
+      checkpoints: raceCheckpoints,
+      order: this.gameVariant.race?.order ?? 0,
+      bestLapTicks: new Array<number>(16).fill(0),
+      laps: new Array<number>(16).fill(0),
+      checkpointIndices: new Array<number>(16).fill(0),
     };
   }
 
@@ -780,6 +1050,10 @@ export class WorldState {
       id,
       objectIndex,
       def,
+      spawnPosition: { x: spawn.position.x, y: spawn.position.y, z: spawn.position.z },
+      spawnForward: { x: Math.fround(cosP * cosY), y: Math.fround(cosP * sinY), z: Math.fround(sinP) },
+      spawnUp: { x: 0, y: 0, z: 1 },
+      lastOccupiedTick: this.gameTick,
       position: { x: spawn.position.x, y: spawn.position.y, z: spawn.position.z },
       velocity: { x: 0, y: 0, z: 0 },
       forward: { x: Math.fround(cosP * cosY), y: Math.fround(cosP * sinY), z: Math.fround(sinP) },
@@ -874,7 +1148,7 @@ export class WorldState {
       wasJumpPressed: false,
       lastTeleportFlag: -1,
       bodyVitality: 1.0,
-      shieldVitality: 1.0,
+      shieldVitality: (this.gameVariant.flags & UNIVERSAL_FLAG_NO_SHIELDS) !== 0 ? 0.0 : 1.0,
       shieldRechargeDelay: 0,
       teleporterBlockedCooldown: 0,
       ticksSinceShieldDamage: 0,
@@ -882,12 +1156,23 @@ export class WorldState {
       damageFlags: 0,
       dead: false,
       respawnTimer: 0,
+      respawnPenaltyGrowth: 0,
       kills: 0,
       deaths: 0,
       suicides: 0,
       betrayals: 0,
+      multikillCount: 0,
+      lastKillTick: -9999,
+      killingSpree: 0,
+      recentAttackers: [],
+      lastBetrayalTick: -9999,
+      raceLap: 0,
+      raceNextCheckpoint: 0,
+      raceLapStartTick: this.gameTick,
+      raceBestLapTicks: 0,
+      raceCheckpointsPassed: 0,
       vitalityDirty: false,
-      lastSyncedShieldVitality: 1.0,
+      lastSyncedShieldVitality: (this.gameVariant.flags & UNIVERSAL_FLAG_NO_SHIELDS) !== 0 ? 0.0 : 1.0,
       lastSyncedBodyVitality: 1.0,
       yaw: this.hasMapSpawns ? spawnPt.facing : 0,
       pitch: 0,
@@ -896,7 +1181,10 @@ export class WorldState {
       weaponIndex: 0,
       grenadeIndex: 0,
       weapons: this.createDefaultLoadout(),
-      grenadeCounts: { frag: 2, plasma: 2 },
+      grenadeCounts:
+        (this.gameVariant.flags & UNIVERSAL_FLAG_INFINITE_GRENADES) !== 0
+          ? { frag: this.maxFragGrenades, plasma: this.maxPlasmaGrenades }
+          : { frag: 2, plasma: 2 },
       meleeCooldown: 0,
       prevControlFlags: 0,
       vehicleId: null,
@@ -906,9 +1194,9 @@ export class WorldState {
       splatterCooldownVehicleId: null,
       splatterCooldownTicks: 0,
       speedMultiplier: 1.0,
-      camoTimer: 0,
-      camoLevel: 0.0,
-      camoVisibility: 1.0,
+      camoTimer: (this.gameVariant.flags & UNIVERSAL_FLAG_INVISIBLE_PLAYERS) !== 0 ? 9999999 : 0,
+      camoLevel: (this.gameVariant.flags & UNIVERSAL_FLAG_INVISIBLE_PLAYERS) !== 0 ? 1.0 : 0.0,
+      camoVisibility: (this.gameVariant.flags & UNIVERSAL_FLAG_INVISIBLE_PLAYERS) !== 0 ? 0.05 : 1.0,
       camoBrokenTimer: 0,
       overshieldChargeTicks: 0,
       holdingSkull: false,
@@ -1479,7 +1767,7 @@ export class WorldState {
     // Per-tick shield recharge (coll+0x10c delay, coll+0x110 duration)
     p.ticksSinceShieldDamage += 1;
     p.ticksSinceBodyDamage += 1;
-    if (p.shieldVitality < 1.0) {
+    if ((this.gameVariant.flags & UNIVERSAL_FLAG_NO_SHIELDS) === 0 && p.shieldVitality < 1.0) {
       if (p.shieldRechargeDelay > 0) {
         p.shieldRechargeDelay -= 1;
       } else if (cfg.shieldRechargeTimeTicks > 0) {
@@ -2008,13 +2296,14 @@ export class WorldState {
   }
 
   throwGrenade(p: PlayerWorldState): ActiveProjectile | null {
+    const infiniteGrenades = (this.gameVariant.flags & UNIVERSAL_FLAG_INFINITE_GRENADES) !== 0;
     const isPlasma = p.grenadeIndex === 1;
     if (isPlasma) {
-      if (p.grenadeCounts.plasma <= 0) return null;
-      p.grenadeCounts.plasma -= 1;
+      if (!infiniteGrenades && p.grenadeCounts.plasma <= 0) return null;
+      if (!infiniteGrenades) p.grenadeCounts.plasma -= 1;
     } else {
-      if (p.grenadeCounts.frag <= 0) return null;
-      p.grenadeCounts.frag -= 1;
+      if (!infiniteGrenades && p.grenadeCounts.frag <= 0) return null;
+      if (!infiniteGrenades) p.grenadeCounts.frag -= 1;
     }
 
     const projName = isPlasma
@@ -2798,6 +3087,33 @@ export class WorldState {
     const cause: DamageCause = options?.cause ?? "generic";
     const cfg = this.physics;
     const dmgDef = options?.damageEffect;
+    const attackerId = options?.attackerIndex !== undefined ? options.attackerIndex : null;
+    const attackerObj = attackerId !== null ? this.players.get(attackerId) : undefined;
+    const isTeamGame = this.teamPlay || this.gameVariant.teams;
+    const isSameTeamBetrayal =
+      isTeamGame && attackerObj !== undefined && attackerObj.playerIndex !== p.playerIndex && attackerObj.team === p.team;
+
+    // Friendly fire enforcement (`DAT_005f54e4` in `FUN_004db080`)
+    let ffShieldsOnly = false;
+    if (isSameTeamBetrayal) {
+      const ffMode = this.gameVariant.friendlyFire;
+      if (ffMode === 0) {
+        return; // off
+      }
+      if (ffMode === 2) {
+        ffShieldsOnly = true; // shields only
+      } else if (ffMode === 3) {
+        const isExplosive =
+          ((dmgDef?.flags ?? 0) & 0x20) !== 0 ||
+          cause === "grenade" ||
+          cause === "rocket" ||
+          cause === "splash";
+        if (!isExplosive) {
+          return; // explosives only
+        }
+      }
+    }
+
     // Active Camo damage break (jpt!+0x1e0)
     if (p.camoTimer > 0 && effectiveDamage > 0) {
       const camoDmg = dmgDef !== undefined ? dmgDef.activeCamoDamage : 1.0;
@@ -2815,7 +3131,7 @@ export class WorldState {
       // Full body/shield immunity while Overshield is charging (FUN_004dc2c0 / obj+0x106 & 0x10)
       return;
     }
-    if (options?.instantKill) {
+    if (options?.instantKill && !ffShieldsOnly) {
       p.shieldVitality = 0;
       p.bodyVitality = p.cannotDie ? 0 : -1;
       p.damageFlags |= 0x08;
@@ -2837,6 +3153,9 @@ export class WorldState {
         p.shieldRechargeDelay = cfg.shieldRechargeDelayTicks;
       }
     }
+    if (ffShieldsOnly) {
+      overflow = 0;
+    }
     if (overflow > 0) {
       p.bodyVitality -= overflow / cfg.maxBodyVitality;
       p.ticksSinceBodyDamage = 0;
@@ -2846,7 +3165,26 @@ export class WorldState {
       p.bodyVitality = 0;
     }
 
-    const attackerId = options?.attackerIndex !== undefined ? options.attackerIndex : null;
+    // Record recent attacker for assist tracking (`biped+0x430..0x46f`, max 4, 180-tick window)
+    if (attackerObj && attackerObj.playerIndex !== p.playerIndex && !isSameTeamBetrayal) {
+      p.recentAttackers = p.recentAttackers.filter((r) => this.gameTick - r.lastTick <= ASSIST_WINDOW_TICKS);
+      const existingRec = p.recentAttackers.find((r) => r.attackerIndex === attackerObj.playerIndex);
+      if (existingRec) {
+        existingRec.damage += effectiveDamage;
+        existingRec.lastTick = this.gameTick;
+      } else {
+        if (p.recentAttackers.length >= 4) {
+          p.recentAttackers.sort((a, b) => a.lastTick - b.lastTick);
+          p.recentAttackers.shift();
+        }
+        p.recentAttackers.push({
+          attackerIndex: attackerObj.playerIndex,
+          damage: effectiveDamage,
+          lastTick: this.gameTick,
+        });
+      }
+    }
+
     const clampedBody = Math.max(0, p.bodyVitality);
     p.lastSyncedBodyVitality = clampedBody;
     p.lastSyncedShieldVitality = p.shieldVitality;
@@ -2868,7 +3206,19 @@ export class WorldState {
     if (p.bodyVitality < 0) {
       p.damageFlags |= 0x04 | 0x08;
       p.dead = true;
-      p.respawnTimer = this.respawnDelayTicks;
+      const isSuicide = attackerId === null || attackerId === p.playerIndex;
+      const baseRespawn = this.gameVariant.respawnTime > 0 ? this.gameVariant.respawnTime : this.respawnDelayTicks;
+      const growth = this.gameVariant.respawnTimeGrowth;
+      const rawRespawn =
+        p.respawnPenaltyGrowth +
+        baseRespawn +
+        (isSuicide ? this.gameVariant.suicidePenalty : 0) +
+        p.betrayals * this.gameVariant.friendlyFirePenalty;
+      p.respawnTimer = Math.max(RESPAWN_MIN_TICKS, Math.min(RESPAWN_MAX_TICKS, Math.round(rawRespawn)));
+      if (growth > 0) {
+        p.respawnPenaltyGrowth = Math.min(5 * growth, p.respawnPenaltyGrowth + growth);
+      }
+      p.killingSpree = 0;
       p.vx = 0;
       p.vy = 0;
       p.vz = 0;
@@ -2877,10 +3227,18 @@ export class WorldState {
       p.camoVisibility = 1.0;
       p.camoBrokenTimer = 0;
       p.overshieldChargeTicks = 0;
+      // Track dead corpse for 900-tick GC (`FUN_0045ada0`)
+      this.corpses.push({
+        objectIndex: p.objectIndex,
+        playerIndex: p.playerIndex,
+        position: { ...p.position },
+        deathTick: this.gameTick,
+      });
       if (p.holdingSkull) {
         p.holdingSkull = false;
         this.oddball.carrierPlayerIndex = null;
         this.oddball.position = { ...p.position };
+        this.oddball.dropResetTicks = ODDBALL_DROP_RESET_TICKS;
       }
       for (const flag of this.ctfFlags.values()) {
         if (flag.carrierPlayerIndex === p.playerIndex) {
@@ -2891,25 +3249,105 @@ export class WorldState {
       }
 
       let isBetrayal = false;
-      if (attackerId !== null && attackerId !== p.playerIndex) {
-        const attacker = this.players.get(attackerId);
-        if (attacker) {
-          if (this.teamPlay && attacker.team === p.team) {
-            attacker.betrayals += 1;
-            attacker.score -= 1;
-            isBetrayal = true;
-          } else {
-            attacker.kills += 1;
-            attacker.score += 1;
-            if (this.gametype === "slayer" && this.slayerHandicapEnabled) {
-              this.applySlayerHandicap(attacker, p);
+      if (!isSuicide && attackerObj) {
+        if (isSameTeamBetrayal) {
+          isBetrayal = true;
+          const withinGrace =
+            this.svTkGraceTicks > 0 && this.gameTick - p.lastBetrayalTick < this.svTkGraceTicks && attackerObj.lastBetrayalTick >= 0 && this.gameTick - attackerObj.lastBetrayalTick < this.svTkGraceTicks;
+          attackerObj.score -= 1;
+          if (!withinGrace) {
+            attackerObj.betrayals += 1;
+            attackerObj.lastBetrayalTick = this.gameTick;
+            p.lastBetrayalTick = this.gameTick;
+            if (attackerObj.betrayals >= this.svTkBan) {
+              this.pendingEvents.push({
+                type: "player_betrayal_banned",
+                playerIndex: attackerObj.playerIndex,
+                betrayals: attackerObj.betrayals,
+                reasonCode: 0x06,
+              });
             }
+          }
+        } else {
+          attackerObj.kills += 1;
+          attackerObj.score += 1;
+          if (growth > 0) {
+            attackerObj.respawnPenaltyGrowth = Math.max(0, attackerObj.respawnPenaltyGrowth - growth);
+          }
+          // Multikills (`120`-tick window, `FUN_0046a4b0`)
+          if (this.gameTick - attackerObj.lastKillTick <= MULTIKILL_WINDOW_TICKS) {
+            attackerObj.multikillCount += 1;
+          } else {
+            attackerObj.multikillCount = 1;
+          }
+          attackerObj.lastKillTick = this.gameTick;
+          if (attackerObj.multikillCount === 2) {
+            this.pendingEvents.push({
+              type: "hud_event",
+              playerIndex: attackerObj.playerIndex,
+              eventId: isTeamGame ? 0x10 : 0x07,
+              targetHandle: (attackerObj.playerIndex + 1) >>> 0,
+            });
+          } else if (attackerObj.multikillCount === 3) {
+            this.pendingEvents.push({
+              type: "hud_event",
+              playerIndex: attackerObj.playerIndex,
+              eventId: isTeamGame ? 0x0f : 0x09,
+              targetHandle: (attackerObj.playerIndex + 1) >>> 0,
+            });
+          } else if (attackerObj.multikillCount >= 4) {
+            this.pendingEvents.push({
+              type: "hud_event",
+              playerIndex: attackerObj.playerIndex,
+              eventId: isTeamGame ? 0x0e : 0x0a,
+              targetHandle: (attackerObj.playerIndex + 1) >>> 0,
+            });
+          }
+          // Killing sprees (`5`, `10`, multiples of `5`, `FUN_0045bba0`)
+          attackerObj.killingSpree += 1;
+          if (attackerObj.killingSpree === 5) {
+            this.pendingEvents.push({
+              type: "hud_event",
+              playerIndex: attackerObj.playerIndex,
+              eventId: isTeamGame ? 0x12 : 0x0b,
+              targetHandle: (attackerObj.playerIndex + 1) >>> 0,
+            });
+          } else if (attackerObj.killingSpree >= 10 && attackerObj.killingSpree % 5 === 0) {
+            this.pendingEvents.push({
+              type: "hud_event",
+              playerIndex: attackerObj.playerIndex,
+              eventId: isTeamGame ? 0x11 : 0x0c,
+              targetHandle: (attackerObj.playerIndex + 1) >>> 0,
+            });
+          }
+          // Assists (`180`-tick window, `> 40%` of top attacker's damage, `FUN_0046a4b0`)
+          const recent = p.recentAttackers.filter((r) => this.gameTick - r.lastTick <= ASSIST_WINDOW_TICKS);
+          if (recent.length > 1) {
+            let topDamage = 0;
+            for (const r of recent) {
+              if (r.damage > topDamage) topDamage = r.damage;
+            }
+            const threshold = topDamage * ASSIST_DAMAGE_RATIO;
+            for (const r of recent) {
+              if (r.attackerIndex !== attackerObj.playerIndex && r.damage > threshold) {
+                this.pendingEvents.push({
+                  type: "hud_event",
+                  playerIndex: r.attackerIndex,
+                  eventId: 0x08,
+                  targetHandle: (p.playerIndex + 1) >>> 0,
+                });
+              }
+            }
+          }
+          if (this.gametype === "slayer" && this.slayerHandicapEnabled) {
+            this.applySlayerHandicap(attackerObj, p);
           }
         }
       } else {
         p.suicides += 1;
         p.score -= 1;
       }
+      p.recentAttackers = [];
 
       this.pendingEvents.push({
         type: "died",
@@ -2928,47 +3366,85 @@ export class WorldState {
   }
 
   /**
-   * Respawns a dead player at an unoccupied spawn point from `scnr+0x354`,
-   * avoiding any spawn within `1.0` wu of another live player and preferring
-   * the spawn farthest from other live players when multiple are free.
+   * Computes `FUN_00471c70` spawn-point weighting for a player using:
+   * - `0.1` wu vehicle block (`FUN_0045d740`)
+   * - Proximity weighting (`FUN_0045d3b0`): `< 0.25` zero, FFA `0.25..1.0` `* 0.1`,
+   *   enemy `< 2.0` zero / `2.0..5.0` linear `(d - 2.0) / 3.0`
+   * - Teammate bonus (`FUN_0045d540`): `1.0..6.0` wu adds `rand[0,1)` clamped `<= 3.0`,
+   *   then `weight *= bonus * 3.0 + 1.0` (`[1.0, 10.0]`)
+   * - LCG selection: `seed = seed * 0x19660d + 0x3c6ef35f`
+   */
+  private nextSpawnRand(): number {
+    this.spawnRngSeed = (Math.imul(this.spawnRngSeed, 0x19660d) + 0x3c6ef35f) >>> 0;
+    return this.spawnRngSeed / 0x100000000;
+  }
+
+  scoreSpawnPoint(sp: MapSpawnPoint, playerIndex: number, team: number): number {
+    // Vehicle block (radius 0.1 wu)
+    for (const v of this.vehicles.values()) {
+      const dx = sp.x - v.position.x;
+      const dy = sp.y - v.position.y;
+      const dz = sp.z - v.position.z;
+      if (dx * dx + dy * dy + dz * dz < 0.01) {
+        return 0.0;
+      }
+    }
+
+    const isTeamGame = this.teamPlay || this.gameVariant.teams;
+    let weight = 1.0;
+    let teammateBonus = 0.0;
+
+    for (const other of this.players.values()) {
+      if (other.playerIndex === playerIndex || other.dead) continue;
+      const d = Math.hypot(sp.x - other.position.x, sp.y - other.position.y, sp.z - other.position.z);
+      if (d < 0.25) {
+        return 0.0;
+      }
+      if (!isTeamGame) {
+        if (d < 1.0) {
+          weight *= 0.1;
+        }
+      } else if (other.team !== team) {
+        if (d < 2.0) {
+          return 0.0;
+        }
+        if (d <= 5.0) {
+          weight *= (d - 2.0) / 3.0;
+        }
+      } else {
+        if (d >= 1.0 && d < 6.0) {
+          teammateBonus += this.nextSpawnRand();
+        }
+      }
+    }
+
+    if (isTeamGame && weight > 0) {
+      const clampedBonus = Math.min(3.0, teammateBonus);
+      weight *= clampedBonus * 3.0 + 1.0;
+    }
+
+    return weight;
+  }
+
+  selectWeightedSpawnPoint(playerIndex: number, team: number): MapSpawnPoint {
+    let best: MapSpawnPoint = this.getSpawnPoint(playerIndex);
+    let bestScore = -1;
+    for (const sp of this.spawnPoints) {
+      const w = this.scoreSpawnPoint(sp, playerIndex, team);
+      const s = w * this.nextSpawnRand();
+      if (s > bestScore) {
+        bestScore = s;
+        best = sp;
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Respawns a dead player using retail `FUN_00471c70` weighted spawn selection.
    */
   respawnPlayer(p: PlayerWorldState): void {
-    const liveOthers: PlayerWorldState[] = [];
-    for (const other of this.players.values()) {
-      if (other.playerIndex !== p.playerIndex && !other.dead) {
-        liveOthers.push(other);
-      }
-    }
-
-    let chosen = this.getSpawnPoint(p.playerIndex);
-    if (liveOthers.length > 0 && this.spawnPoints.length > 1) {
-      let bestFree: MapSpawnPoint | null = null;
-      let bestFreeMinDistSq = -1;
-      let bestFallback: MapSpawnPoint = chosen;
-      let bestFallbackMinDistSq = -1;
-
-      for (const sp of this.spawnPoints) {
-        let minDistSq = Infinity;
-        for (const other of liveOthers) {
-          const dx = sp.x - other.position.x;
-          const dy = sp.y - other.position.y;
-          const dz = sp.z - other.position.z;
-          const d2 = dx * dx + dy * dy + dz * dz;
-          if (d2 < minDistSq) {
-            minDistSq = d2;
-          }
-        }
-        if (minDistSq > bestFallbackMinDistSq) {
-          bestFallbackMinDistSq = minDistSq;
-          bestFallback = sp;
-        }
-        if (minDistSq > 1.0 && minDistSq > bestFreeMinDistSq) {
-          bestFreeMinDistSq = minDistSq;
-          bestFree = sp;
-        }
-      }
-      chosen = bestFree ?? bestFallback;
-    }
+    const chosen = this.selectWeightedSpawnPoint(p.playerIndex, p.team);
 
     const oldObjectIndex = p.objectIndex;
     this.freeObjectIndex(oldObjectIndex);
@@ -2997,7 +3473,8 @@ export class WorldState {
     p.landingDuration = 0;
     p.lastTeleportFlag = -1;
     p.bodyVitality = 1.0;
-    p.shieldVitality = 1.0;
+    const noShields = (this.gameVariant.flags & UNIVERSAL_FLAG_NO_SHIELDS) !== 0;
+    p.shieldVitality = noShields ? 0.0 : 1.0;
     p.shieldRechargeDelay = 0;
     p.ticksSinceShieldDamage = 0;
     p.ticksSinceBodyDamage = 0;
@@ -3006,11 +3483,23 @@ export class WorldState {
     p.respawnTimer = 0;
     p.vitalityDirty = false;
     p.lastSyncedBodyVitality = 1.0;
-    p.lastSyncedShieldVitality = 1.0;
+    p.lastSyncedShieldVitality = noShields ? 0.0 : 1.0;
     p.weaponIndex = 0;
     p.grenadeIndex = 0;
     p.weapons = this.createDefaultLoadout();
-    p.grenadeCounts = { frag: 2, plasma: 2 };
+    p.grenadeCounts =
+      (this.gameVariant.flags & UNIVERSAL_FLAG_INFINITE_GRENADES) !== 0
+        ? { frag: this.maxFragGrenades, plasma: this.maxPlasmaGrenades }
+        : { frag: 2, plasma: 2 };
+    if ((this.gameVariant.flags & UNIVERSAL_FLAG_INVISIBLE_PLAYERS) !== 0) {
+      p.camoTimer = 9999999;
+      p.camoLevel = 1.0;
+      p.camoVisibility = 0.05;
+    } else {
+      p.camoTimer = 0;
+      p.camoLevel = 0.0;
+      p.camoVisibility = 1.0;
+    }
     p.meleeCooldown = 0;
     p.prevControlFlags = 0;
     if (p.vehicleId !== null) {
@@ -3507,13 +3996,263 @@ export class WorldState {
    * Advances simulation by one 30 Hz tick for all players without altering `updateId`.
    */
   tick(): void {
+    this.gameTick += 1;
+    if (this.matchState !== MATCH_STATE_ACTIVE) {
+      this.stepMatchLifecycle();
+      return;
+    }
     for (const playerIndex of this.players.keys()) {
       this.stepPlayer(playerIndex);
     }
     this.stepVehicles();
+    this.stepAbandonedVehicleReset();
     this.stepProjectiles();
     this.stepEquipmentSpawners();
+    this.stepDespawnAndGc();
     this.stepGametypeWorld();
+    this.stepMatchLifecycle();
+  }
+
+  /**
+   * Records a dropped weapon entity for 900-tick GC (`FUN_0045ada0`).
+   */
+  trackDroppedWeapon(weapon: Omit<DroppedWeaponEntity, "droppedTick">): void {
+    this.droppedWeapons.push({ ...weapon, droppedTick: this.gameTick });
+  }
+
+  /**
+   * Despawns non-held, non-netgame-managed, non-objective dropped weapons and
+   * dead corpses after `900` ticks (`30.0 s`, `FUN_0045ada0`).
+   */
+  stepDespawnAndGc(): void {
+    for (let i = this.droppedWeapons.length - 1; i >= 0; i--) {
+      const w = this.droppedWeapons[i];
+      if (!w.held && !w.isNetgameManaged && !w.isObjective && this.gameTick - w.droppedTick >= DESPAWN_GC_TICKS) {
+        this.droppedWeapons.splice(i, 1);
+        this.freeObjectIndex(w.objectIndex);
+        this.pendingEvents.push({
+          type: "entity_despawned",
+          objectIndex: w.objectIndex,
+          kind: "weapon",
+        });
+      }
+    }
+    for (let i = this.corpses.length - 1; i >= 0; i--) {
+      const c = this.corpses[i];
+      if (this.gameTick - c.deathTick >= DESPAWN_GC_TICKS) {
+        this.corpses.splice(i, 1);
+        this.pendingEvents.push({
+          type: "entity_despawned",
+          objectIndex: c.objectIndex,
+          kind: "corpse",
+        });
+      }
+    }
+  }
+
+  /**
+   * Resets resting unoccupied vehicles `> 1.5` wu from their `scnr+0x240` spawn
+   * origin after `vehicleRespawnTime` ticks (default `1800` / `60.0 s`, `FUN_00522e40`).
+   */
+  stepAbandonedVehicleReset(): void {
+    const respawnTime =
+      this.gameVariant.vehicleRespawnTime > 0
+        ? this.gameVariant.vehicleRespawnTime
+        : DEFAULT_VEHICLE_RESPAWN_TICKS;
+    for (const v of this.vehicles.values()) {
+      const occupied = v.occupants.some((o) => o !== null);
+      if (occupied) {
+        v.lastOccupiedTick = this.gameTick;
+        continue;
+      }
+      const speedSq = v.velocity.x * v.velocity.x + v.velocity.y * v.velocity.y + v.velocity.z * v.velocity.z;
+      if (speedSq > 0.0004) {
+        continue;
+      }
+      const dist = Math.hypot(
+        v.position.x - v.spawnPosition.x,
+        v.position.y - v.spawnPosition.y,
+        v.position.z - v.spawnPosition.z,
+      );
+      if (dist <= VEHICLE_RESET_DISTANCE) {
+        continue;
+      }
+      if (this.gameTick - v.lastOccupiedTick >= respawnTime) {
+        v.position = { ...v.spawnPosition };
+        v.forward = { ...v.spawnForward };
+        v.up = { ...v.spawnUp };
+        v.velocity = { x: 0, y: 0, z: 0 };
+        v.angularVelocity = { x: 0, y: 0, z: 0 };
+        v.lastOccupiedTick = this.gameTick;
+        this.pendingEvents.push({
+          type: "vehicle_reset",
+          vehicleId: v.id,
+          objectIndex: v.objectIndex,
+          position: { ...v.position },
+        });
+      }
+    }
+  }
+
+  /**
+   * Validates and executes team switch (`FUN_0046ae90` / `FUN_0046ae10`).
+   * Enforces `forceEvenTeams` with `> 20%` trailing-score exception, suicides
+   * the player's current biped, updates team, and emits `team_changed`.
+   */
+  switchPlayerTeam(playerIndex: number, targetTeam: number): boolean {
+    const isTeamGame = this.teamPlay || this.gameVariant.teams;
+    if (!isTeamGame || this.matchState !== MATCH_STATE_ACTIVE) {
+      return false;
+    }
+    const p = this.players.get(playerIndex);
+    if (!p || p.team === targetTeam || (targetTeam !== 0 && targetTeam !== 1)) {
+      return false;
+    }
+
+    if (this.gameVariant.forceEvenTeams) {
+      let currentCount = 0;
+      let targetCount = 0;
+      for (const other of this.players.values()) {
+        if (other.playerIndex === p.playerIndex) continue;
+        if (other.team === p.team) currentCount += 1;
+        else if (other.team === targetTeam) targetCount += 1;
+      }
+      const wouldUnbalance = targetCount > currentCount;
+      if (wouldUnbalance) {
+        const targetScore = this.teamScores[targetTeam] ?? 0;
+        const otherScore = this.teamScores[p.team] ?? 0;
+        const deficit = otherScore - targetScore;
+        const trailingException = otherScore > 0 && deficit > otherScore * 0.2;
+        if (!trailingException) {
+          return false;
+        }
+      }
+    }
+
+    const oldTeam = p.team;
+    if (!p.dead) {
+      this.applyDamage(p, 99999, { cause: "generic", instantKill: true });
+    }
+    p.team = targetTeam;
+    this.pendingEvents.push({
+      type: "team_changed",
+      playerIndex: p.playerIndex,
+      oldTeam,
+      newTeam: targetTeam,
+    });
+    return true;
+  }
+
+  /**
+   * Transitions match lifecycle (`0x16`):
+   * State `0` (active) -> `1` (`210`t / 7.0s) -> `2` (`150`t / 5.0s) -> `3` (ready to cycle).
+   */
+  stepMatchLifecycle(): void {
+    if (this.matchState === MATCH_STATE_ACTIVE) {
+      const scoreToWin = this.gameVariant.scoreToWin;
+      let reachedWin = false;
+      if (scoreToWin > 0) {
+        if (this.gametype === "ctf" || this.teamPlay || this.gameVariant.teams) {
+          if ((this.teamScores[0] ?? 0) >= scoreToWin || (this.teamScores[1] ?? 0) >= scoreToWin) {
+            reachedWin = true;
+          }
+        } else if (this.gametype === "race") {
+          for (const p of this.players.values()) {
+            if (p.raceLap >= scoreToWin) {
+              reachedWin = true;
+              break;
+            }
+          }
+        } else {
+          for (const p of this.players.values()) {
+            if (p.score >= scoreToWin) {
+              reachedWin = true;
+              break;
+            }
+          }
+        }
+      }
+      const timeExpired = this.gameVariant.timeLimit > 0 && this.gameTick >= this.gameVariant.timeLimit;
+      if (reachedWin || timeExpired) {
+        this.matchState = MATCH_STATE_GAME_OVER;
+        this.matchStateTimer = MATCH_GAME_OVER_TICKS;
+        this.pendingEvents.push({ type: "match_state_changed", state: MATCH_STATE_GAME_OVER });
+      }
+      return;
+    }
+
+    if (this.matchState === MATCH_STATE_GAME_OVER) {
+      this.matchStateTimer -= 1;
+      if (this.matchStateTimer <= 0) {
+        this.matchState = MATCH_STATE_PGCR;
+        this.matchStateTimer = MATCH_PGCR_TICKS;
+        this.pendingEvents.push({ type: "match_state_changed", state: MATCH_STATE_PGCR });
+      }
+      return;
+    }
+
+    if (this.matchState === MATCH_STATE_PGCR) {
+      this.matchStateTimer -= 1;
+      if (this.matchStateTimer <= 0) {
+        this.matchState = MATCH_STATE_POST_PGCR;
+        this.matchStateTimer = 0;
+        this.pendingEvents.push({ type: "match_state_changed", state: MATCH_STATE_POST_PGCR });
+      }
+    }
+  }
+
+  /**
+   * Executes `sv_map_reset` (`0x17`): valid only in State `0`.
+   */
+  resetMatch(): boolean {
+    if (this.matchState !== MATCH_STATE_ACTIVE) {
+      return false;
+    }
+    this.gameTick = 0;
+    this.teamScores[0] = 0;
+    this.teamScores[1] = 0;
+    this.slayerScoresA.fill(0);
+    this.slayerScoresB.fill(0);
+    this.droppedWeapons.length = 0;
+    this.corpses.length = 0;
+    this.race.bestLapTicks.fill(0);
+    this.race.laps.fill(0);
+    this.race.checkpointIndices.fill(0);
+    this.koth.controlTicks.clear();
+    this.koth.teamControlTicks = [0, 0];
+    this.koth.activeHillIndex = 0;
+    this.koth.hillMoveTimer = 0;
+    this.koth.contested = false;
+    this.koth.hillState = 0;
+    for (const flag of this.ctfFlags.values()) {
+      flag.position = { ...flag.homePosition };
+      flag.carrierPlayerIndex = null;
+      flag.atHome = true;
+      flag.dropResetTicks = 0;
+    }
+    this.oddball.position = { ...this.oddball.homePosition };
+    this.oddball.carrierPlayerIndex = null;
+    this.oddball.dropResetTicks = 0;
+    for (const p of this.players.values()) {
+      p.score = 0;
+      p.kills = 0;
+      p.deaths = 0;
+      p.suicides = 0;
+      p.betrayals = 0;
+      p.killingSpree = 0;
+      p.multikillCount = 0;
+      p.respawnPenaltyGrowth = 0;
+      p.oddballHoldTicks = 0;
+      p.holdingSkull = false;
+      p.raceLap = 0;
+      p.raceNextCheckpoint = 0;
+      p.raceLapStartTick = 0;
+      p.raceBestLapTicks = 0;
+      p.raceCheckpointsPassed = 0;
+      this.respawnPlayer(p);
+    }
+    this.pendingEvents.push({ type: "map_reset" });
+    return true;
   }
 
   private updatePlayerPowerupsAndPickups(p: PlayerWorldState): void {
@@ -3579,6 +4318,9 @@ export class WorldState {
           }
           break;
         case "overshield":
+          if ((this.gameVariant.flags & UNIVERSAL_FLAG_NO_SHIELDS) !== 0) {
+            break;
+          }
           p.shieldVitality = Math.max(1.0, p.shieldVitality);
           p.overshieldChargeTicks = OVERSHIELD_CHARGE_TICKS;
           p.damageFlags = (p.damageFlags & ~0x08) | 0x10 | 0x1000;
@@ -3587,6 +4329,9 @@ export class WorldState {
           picked = true;
           break;
         case "active_camo":
+          if ((this.gameVariant.flags & UNIVERSAL_FLAG_INVISIBLE_PLAYERS) !== 0) {
+            break;
+          }
           p.camoTimer = ACTIVE_CAMO_DURATION_TICKS;
           p.camoLevel = 1.0;
           p.camoBrokenTimer = 0;
@@ -3594,12 +4339,18 @@ export class WorldState {
           picked = true;
           break;
         case "frag_grenade":
+          if ((this.gameVariant.flags & UNIVERSAL_FLAG_INFINITE_GRENADES) !== 0) {
+            break;
+          }
           if (p.grenadeCounts.frag < this.maxFragGrenades) {
             p.grenadeCounts.frag += 1;
             picked = true;
           }
           break;
         case "plasma_grenade":
+          if ((this.gameVariant.flags & UNIVERSAL_FLAG_INFINITE_GRENADES) !== 0) {
+            break;
+          }
           if (p.grenadeCounts.plasma < this.maxPlasmaGrenades) {
             p.grenadeCounts.plasma += 1;
             picked = true;
@@ -3841,16 +4592,18 @@ export class WorldState {
         });
       }
     } else if (this.gametype === "ctf") {
-      const r2 = CTF_FLAG_PICKUP_RADIUS * CTF_FLAG_PICKUP_RADIUS;
+      const pickupR2 = CTF_FLAG_PICKUP_RADIUS * CTF_FLAG_PICKUP_RADIUS;
+      const captureR2 = CTF_FLAG_CAPTURE_RADIUS * CTF_FLAG_CAPTURE_RADIUS;
+      const mustBeAtHome = this.gameVariant.ctf?.flagAtHomeToScore ?? true;
       for (const flag of this.ctfFlags.values()) {
         if (flag.carrierPlayerIndex === p.playerIndex) {
           flag.position = { ...p.position };
           const ownFlag = this.ctfFlags.get(p.team);
-          if (ownFlag && ownFlag.atHome) {
+          if (ownFlag && (!mustBeAtHome || ownFlag.atHome)) {
             const dx = p.position.x - ownFlag.homePosition.x;
             const dy = p.position.y - ownFlag.homePosition.y;
             const dz = p.position.z - ownFlag.homePosition.z;
-            if (dx * dx + dy * dy + dz * dz <= r2) {
+            if (dx * dx + dy * dy + dz * dz <= captureR2) {
               this.teamScores[p.team] = (this.teamScores[p.team] ?? 0) + 1;
               flag.carrierPlayerIndex = null;
               flag.position = { ...flag.homePosition };
@@ -3878,7 +4631,7 @@ export class WorldState {
         const dx = p.position.x - flag.position.x;
         const dy = p.position.y - flag.position.y;
         const dz = p.position.z - flag.position.z;
-        if (dx * dx + dy * dy + dz * dz > r2) continue;
+        if (dx * dx + dy * dy + dz * dz > pickupR2) continue;
 
         if (flag.team === p.team) {
           if (!flag.atHome) {
@@ -3930,17 +4683,51 @@ export class WorldState {
           }
         }
       }
+    } else if (this.gametype === "oddball") {
+      if (this.oddball.carrierPlayerIndex === null && this.oddball.dropResetTicks > 0) {
+        this.oddball.dropResetTicks -= 1;
+        if (this.oddball.dropResetTicks <= 0) {
+          this.oddball.position = { ...this.oddball.homePosition };
+          this.pendingEvents.push({
+            type: "gametype_event",
+            gametype: "oddball",
+            eventCode: 0x26,
+            playerId: -1,
+            teamIndex: 0,
+            score: 0,
+          });
+        }
+      }
     } else if (this.gametype === "koth" && this.koth.hills.length > 0) {
       const hill = this.koth.hills[this.koth.activeHillIndex % this.koth.hills.length];
       const r2 = this.koth.hillRadius * this.koth.hillRadius;
+      const occupants: PlayerWorldState[] = [];
       for (const p of this.players.values()) {
         if (p.dead) continue;
         const dx = p.position.x - hill.x;
         const dy = p.position.y - hill.y;
         if (dx * dx + dy * dy <= r2) {
+          occupants.push(p);
+        }
+      }
+      const isTeamGame = this.teamPlay || this.gameVariant.teams;
+      let contested = false;
+      if (isTeamGame) {
+        const teamsPresent = new Set<number>();
+        for (const p of occupants) teamsPresent.add(p.team);
+        contested = teamsPresent.size > 1;
+      } else {
+        contested = occupants.length > 1;
+      }
+      this.koth.contested = contested;
+      if (contested) {
+        this.koth.hillState = KOTH_CONTESTED_STATE;
+      } else if (occupants.length > 0) {
+        this.koth.hillState = isTeamGame ? occupants[0].team + 1 : 1;
+        for (const p of occupants) {
           const ticks = (this.koth.controlTicks.get(p.playerIndex) ?? 0) + 1;
           this.koth.controlTicks.set(p.playerIndex, ticks);
-          if (ticks % KOTH_SCORE_TICKS_PER_SECOND === 0) {
+          if (ticks % KOTH_SCORE_INTERVAL_TICKS === 0) {
             p.score += 1;
             this.pendingEvents.push({
               type: "gametype_event",
@@ -3955,17 +4742,79 @@ export class WorldState {
               gametype: "koth",
               playerScores: this.getPlayerScoresSnapshot(),
               teamScores: [...this.teamScores],
-              hillState: this.koth.activeHillIndex,
+              hillState: this.koth.hillState,
             });
           }
           this.koth.teamControlTicks[p.team] = (this.koth.teamControlTicks[p.team] ?? 0) + 1;
         }
+      } else {
+        this.koth.hillState = 0;
       }
       if (this.koth.hillMoveIntervalTicks > 0) {
         this.koth.hillMoveTimer += 1;
         if (this.koth.hillMoveTimer >= this.koth.hillMoveIntervalTicks) {
           this.koth.hillMoveTimer = 0;
           this.koth.activeHillIndex = (this.koth.activeHillIndex + 1) % this.koth.hills.length;
+        }
+      }
+    } else if (this.gametype === "race" && this.race.checkpoints.length > 0) {
+      const cpCount = this.race.checkpoints.length;
+      for (const p of this.players.values()) {
+        if (p.dead) continue;
+        const cp = this.race.checkpoints[p.raceNextCheckpoint % cpCount];
+        const dx = p.position.x - cp.x;
+        const dy = p.position.y - cp.y;
+        const dz = Math.abs(p.position.z - cp.z);
+        const inVehicle = p.vehicleId !== null;
+        const hit = inVehicle
+          ? dx * dx + dy * dy + dz * dz <= RACE_VEHICLE_TRIGGER_RADIUS * RACE_VEHICLE_TRIGGER_RADIUS
+          : dx * dx + dy * dy <= RACE_FOOT_TRIGGER_RADIUS_H * RACE_FOOT_TRIGGER_RADIUS_H &&
+            dz <= RACE_FOOT_TRIGGER_RADIUS_Z;
+        if (hit) {
+          p.raceCheckpointsPassed += 1;
+          p.raceNextCheckpoint = (p.raceNextCheckpoint + 1) % cpCount;
+          if (p.playerIndex >= 0 && p.playerIndex < 16) {
+            this.race.checkpointIndices[p.playerIndex] = p.raceNextCheckpoint;
+          }
+          if (p.raceNextCheckpoint === 0) {
+            const lapTicks = this.gameTick - p.raceLapStartTick;
+            p.raceLapStartTick = this.gameTick;
+            p.raceLap += 1;
+            p.score = p.raceLap;
+            if (p.playerIndex >= 0 && p.playerIndex < 16) {
+              this.race.laps[p.playerIndex] = p.raceLap;
+            }
+            if (p.raceBestLapTicks === 0 || lapTicks < p.raceBestLapTicks) {
+              p.raceBestLapTicks = lapTicks;
+              if (p.playerIndex >= 0 && p.playerIndex < 16) {
+                this.race.bestLapTicks[p.playerIndex] = lapTicks;
+              }
+              this.pendingEvents.push({
+                type: "gametype_event",
+                gametype: "race",
+                eventCode: 0x26,
+                playerId: p.playerIndex,
+                teamIndex: p.team,
+                score: lapTicks,
+              });
+            }
+            this.pendingEvents.push({
+              type: "gametype_event",
+              gametype: "race",
+              eventCode: 0x16,
+              playerId: p.playerIndex,
+              teamIndex: p.team,
+              score: p.raceLap,
+            });
+            this.pendingEvents.push({
+              type: "scoreboard_updated",
+              gametype: "race",
+              playerScores: [...this.race.laps],
+              teamScores: [...this.teamScores],
+              raceBestLapTicks: [...this.race.bestLapTicks],
+              raceCheckpoints: [...this.race.checkpointIndices],
+            });
+          }
         }
       }
     } else if (this.gametype === "slayer" && this.catchupSpeedEnabled) {

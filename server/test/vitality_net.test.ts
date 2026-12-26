@@ -194,9 +194,10 @@ describe("WorldState Damage, Shield Recharge, Death & Respawn Events", () => {
     assert.equal(deathEvents[1].suicides, 1);
     assert.equal(p.dead, true);
 
-    // 4. Advance through respawnDelayTicks
+    // 4. Advance through FUN_0045bba0 clamped respawn timer (including suicide penalty)
     const respawnEvents = [];
-    for (let i = 0; i < 10; i++) {
+    const waitTicks = p.respawnTimer;
+    for (let i = 0; i < waitTicks; i++) {
       world.stepPlayer(0);
       for (const ev of world.drainEvents()) {
         respawnEvents.push(ev);
