@@ -738,7 +738,7 @@ Numeric rejection codes are **not** placed inside GT2 close packets. Instead, th
 | --- | --- | --- |
 | `H_OBJ` (`26`b) | `0x01`, `0x02`, `0x03` | `object_index` (`9`b), `integer_small` (`8`b), `integer_small` (`8`b), `boolean` (`1`b) |
 | `H_UNIT` (`27`b) | `0x04` | `object_index` (`9`b), `integer_small` (`8`b), `integer_small` (`8`b), `boolean` (`1`b), `boolean` (`1`b) |
-| `H_VEH` (`26`b+`time`) | `0x05` | `integer_small` (`8`b), `integer_small` (`8`b), `object_index` (`9`b), `time` (`32`b), `boolean` (`1`b) |
+| `H_VEH` (`58`b) | `0x05` | `integer_small` (`8`b, struct `+0x05`), `integer_small` (`8`b, struct `+0x04`), `object_index` (`9`b, struct `+0x00`), `time` (`32`b, struct `+0x08`), `boolean` (`1`b, struct `+0x06`) — `haloce.exe` `0x00636050` |
 | `H_0D` (`6`b) | `0x0d` | `update_id` (`6`b) |
 | `H_CTF` (`32`b) | `0x11` | `integer_large` (`32`b) |
 | `H_PSTAT` (`5`b) | `0x15` | `player_index` (`5`b) |
@@ -753,7 +753,7 @@ Numeric rejection codes are **not** placed inside GT2 close packets. Instead, th
 - **`0x02` (`H_OBJ`):** `[point3d, translational_velocity, angular_velocity]`
 - **`0x03` (`H_OBJ`):** `[point3d, translational_velocity, integer_medium, integer_medium, fixed_width_6bits]`
 - **`0x04` (`H_UNIT`):** `[grenade_counts, fixed_width_3bits, fixed_width_6bits, boolean]`
-- **`0x05` (`H_VEH`):** `[boolean, locality_reference_position, translational_velocity, angular_velocity, fixed_width_normal_8bit (40b PC / 16b legacy), fixed_width_normal_8bit (40b PC / 16b legacy)]`
+- **`0x05` (`H_VEH`, `haloce.exe` descriptor `0x006360b8` at table `0x005fba40+0x14`, `header_flag_count=1` -> no `headerFlag` bit on wire, `baseline=NULL`):** `[boolean, locality_reference_position (75b abs, no prefix), translational_velocity (1b/49b), angular_velocity (48b), fixed_width_normal_8bit (40b PC / 16b legacy), fixed_width_normal_8bit (40b PC / 16b legacy)]`. Dispatched via `FUN_004dd760` `case 5` -> `FUN_004f7f90` (object index remap) -> `FUN_004f7f30` (object vtable `+0x70`).
 - **`0x1b` (Active Weapon):** `[object_index (unit), object_index (weapon), boolean]`
 - **`0x1c` (Large Entity):** `[definition_index, object_index, integer_medium, player_index, object_index × 5, integer_small, point3d, fixed_width_normal_8bit × 2 (40b PC / 16b legacy each), translational_velocity, angular_velocity]`
 - **`0x1d` (Unit/Biped Create, `FUN_0055e5d0` / `0x00636588`):** `[definition_index, object_index, integer_medium, player_index, object_index (parent), fixed_width_normal_8bit (forward, 40b PC / 16b legacy), fixed_width_normal_8bit (up, 40b PC / 16b legacy, orthogonal — 80b PC total placing point3d at +550b from definition_index), object_change_colors, boolean, fixed_width_6bits, integer_small, point3d (96b raw IEEE-754 float32), translational_velocity (1b zero / 49b), grenade_counts, fixed_width_3bits (health: 0x7 = 100%), fixed_width_6bits (shield: val/63 * 3.0, 0x15 = 100%, 0x3f = 300% overshield), boolean]`

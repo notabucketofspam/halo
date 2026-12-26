@@ -1458,7 +1458,7 @@ const simTimer = setInterval(() => {
       }
       const speed = Math.hypot(veh.velocity.x, veh.velocity.y, veh.velocity.z);
       const flipping = (veh.flags & VEHICLE_FLAG_FLIPPING) !== 0;
-      if (speed <= 1e-4 && !flipping) {
+      if (speed <= 1e-2 && !flipping) {
         continue;
       }
       const pkt05 = encodeVehicleUpdate05({
@@ -1471,6 +1471,11 @@ const simTimer = setInterval(() => {
         forward: veh.forward,
         up: veh.up,
       });
+      if (cli.verbose) {
+        console.log(
+          `[tx] 0x05 vehicleUpdate obj=${veh.objectIndex} len=${pkt05.length} hex=${pkt05.toString("hex")}`,
+        );
+      }
       for (const observer of ready) {
         const observerPeer = peers.get(observer.peerId);
         observerPeer?.sendUnreliablePayload(pkt05);
