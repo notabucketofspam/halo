@@ -14,6 +14,7 @@ import {
   readAngularVelocity,
   readControlFlags,
   readDigitalThrottle,
+  readLocalityPosition,
   readNormal8,
   readPoint3d,
   readTranslationalVelocity,
@@ -33,8 +34,10 @@ import {
 
 export const MSG_OBJECT_DELETE = 0x00;
 export const MSG_OBJECT_WEAPON_UPDATE = 0x03;
+export const MSG_VEHICLE_UPDATE = 0x05;
 export const MSG_PLAYER_ADD = 0x07;
 export const MSG_PLAYER_UNIT_BIND = 0x08;
+export const MSG_UNIT_VEHICLE_ENTER_EXIT = 0x09;
 export const MSG_PLAYER_ACTION_EVENT = 0x0a;
 export const MSG_DAMAGE_EVENT = 0x0b;
 export const MSG_UNIT_STATE_UPDATE = 0x0c;
@@ -45,11 +48,15 @@ export const MSG_PLAYER_STATS = 0x15;
 export const MSG_HUD_GAME_EVENT = 0x18;
 export const MSG_UNIT_ACTIVE_WEAPON = 0x1b;
 export const MSG_UNIT_CREATE = 0x1d;
+export const MSG_VEHICLE_CREATE = 0x1e;
 export const MSG_ITEM_CREATE = 0x1f;
 export const MSG_WEAPON_CREATE = 0x20;
 export const MSG_LOCAL_PLAYER_POS = 0x23;
+export const MSG_LOCAL_PLAYER_VEHICLE_UPDATE = 0x24;
 export const MSG_REMOTE_PLAYER_ACTION_UPDATE = 0x26;
+export const MSG_REMOTE_PLAYER_VEHICLE_POS = 0x28;
 export const MSG_REMOTE_PLAYER_STATE = 0x29;
+export const MSG_REMOTE_PLAYER_VEHICLE_STATE = 0x2a;
 export const MSG_MOTD = 0x36;
 
 /** `0x0a` `action_type` values (spec §5.4). */
@@ -878,5 +885,340 @@ export function decodeWeaponCreate20(buf: Uint8Array): WeaponCreate20 | null {
     field13: r.readBits(6),
     field14: r.readUint16(),
     field15: r.readUint16(),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Vehicle Network Codecs: 0x05, 0x09, 0x1e, 0x24, 0x28, 0x2a
+// ---------------------------------------------------------------------------
+
+export interface VehicleUpdate05 {
+  // H_VEH header (26b + time 32b)
+  objectIndex: number; // 9b
+  headerField1?: number; // 8b
+  headerField2?: number; // 8b
+  headerFlag?: boolean; // 1b
+  time?: number; // 32b
+  // Body (6 fields)
+  flag?: boolean; // 1b
+  position: Vec3; // locality_reference_position (75b abs)
+  velocity?: Vec3; // translational_velocity (1b/49b)
+  angularVelocity?: Vec3; // angular_velocity (48b)
+  forward?: Vec3; // fixed_width_normal_8bit (40b PC)
+  up?: Vec3; // fixed_width_normal_8bit (40b PC)
+}
+
+/**
+ * `0x05` (Headered Vehicle / Physics Update): `H_VEH` (26b + `time` 32b) + 6 body fields.
+ * `[boolean, locality_reference_position, translational_velocity, angular_velocity, normal8 × 2]`.
+ */
+export function encodeVehicleUpdate05(v: VehicleUpdate05): Buffer {
+  const forward: Vec3 = v.forward ?? { x: 1, y: 0, z: 0 };
+  const up: Vec3 = v.up ?? { x: 0, y: 0, z: 1 };
+  return frameBitstreamPacket(MSG_VEHICLE_UPDATE, 0, (w) => {
+    w.writeBits(v.objectIndex & 0x1ff, 9);
+    w.writeUint8((v.headerField1 ?? 0) & 0xff);
+    w.writeUint8((v.headerField2 ?? 0) & 0xff);
+    w.writeBoolean(v.headerFlag ?? false);
+    w.writeUint32((v.time ?? 0) >>> 0);
+    w.writeBoolean(v.flag ?? false);
+    writeLocalityPosition(w, v.position, null);
+    writeTranslationalVelocity(w, v.velocity ?? { x: 0, y: 0, z: 0 });
+    writeAngularVelocity(w, v.angularVelocity ?? { x: 0, y: 0, z: 0 });
+    writeNormal8(w, forward);
+    writeNormal8(w, up);
+  });
+}
+
+export function decodeVehicleUpdate05(buf: Uint8Array): VehicleUpdate05 | null {
+  const hdr = parseBitstreamHeader(buf);
+  if (!hdr || hdr.messageType !== MSG_VEHICLE_UPDATE || hdr.headerFlag !== 0) {
+    return null;
+  }
+  const r = hdr.reader;
+  return {
+    objectIndex: r.readBits(9),
+    headerField1: r.readUint8(),
+    headerField2: r.readUint8(),
+    headerFlag: r.readBoolean(),
+    time: r.readUint32(),
+    flag: r.readBoolean(),
+    position: readLocalityPosition(r, null),
+    velocity: readTranslationalVelocity(r),
+    angularVelocity: readAngularVelocity(r),
+    forward: readNormal8(r),
+    up: readNormal8(r),
+  };
+}
+
+export interface UnitVehicleEnterExit09 {
+  objectIndex: number; // 9b (biped object index)
+  isExiting: boolean; // 1b
+}
+
+/**
+ * `0x09` (Unit Vehicle Enter / Exit Boolean Sync, 10 bits):
+ * `[object_index (9b), boolean is_exiting (1b)]`.
+ */
+export function encodeUnitVehicleEnterExit09(u: UnitVehicleEnterExit09): Buffer {
+  return frameBitstreamPacket(MSG_UNIT_VEHICLE_ENTER_EXIT, 0, (w) => {
+    w.writeBits(u.objectIndex & 0x1ff, 9);
+    w.writeBoolean(u.isExiting);
+  });
+}
+
+export function decodeUnitVehicleEnterExit09(buf: Uint8Array): UnitVehicleEnterExit09 | null {
+  const hdr = parseBitstreamHeader(buf);
+  if (!hdr || hdr.messageType !== MSG_UNIT_VEHICLE_ENTER_EXIT || hdr.headerFlag !== 0) {
+    return null;
+  }
+  const r = hdr.reader;
+  return {
+    objectIndex: r.readBits(9),
+    isExiting: r.readBoolean(),
+  };
+}
+
+export interface VehicleCreate1e {
+  definitionIndex: number; // 32b
+  objectIndex: number; // 9b
+  field2?: number; // 16b (integer_medium)
+  playerIndex?: number; // 5b
+  parentObjectIndex?: number; // 9b
+  forward?: Vec3; // fixed_width_normal_8bit (40b PC)
+  up?: Vec3; // fixed_width_normal_8bit (40b PC)
+  angularVelocity?: Vec3; // angular_velocity (48b)
+  field8?: number; // 8b (integer_small)
+  position: Vec3; // locality_reference_position (75b abs)
+  velocity?: Vec3; // translational_velocity (1b/49b)
+}
+
+/**
+ * `0x1e` (Vehicle / Object Creation, 11 fields):
+ * `[definition_index, object_index, integer_medium, player_index, object_index, normal8 × 2, angular_velocity, integer_small, locality_reference_position, translational_velocity]`.
+ */
+export function encodeVehicleCreate1e(v: VehicleCreate1e): Buffer {
+  const forward: Vec3 = v.forward ?? { x: 1, y: 0, z: 0 };
+  const up: Vec3 = v.up ?? { x: 0, y: 0, z: 1 };
+  return frameBitstreamPacket(MSG_VEHICLE_CREATE, 0, (w) => {
+    w.writeUint32(v.definitionIndex >>> 0);
+    w.writeBits(v.objectIndex & 0x1ff, 9);
+    w.writeUint16((v.field2 ?? 0) & 0xffff);
+    w.writeBits((v.playerIndex ?? 0) & 0x1f, 5);
+    w.writeBits((v.parentObjectIndex ?? NETWORK_OBJECT_INDEX_NONE) & 0x1ff, 9);
+    writeNormal8(w, forward);
+    writeNormal8(w, up);
+    writeAngularVelocity(w, v.angularVelocity ?? { x: 0, y: 0, z: 0 });
+    w.writeUint8((v.field8 ?? 0) & 0xff);
+    writeLocalityPosition(w, v.position, null);
+    writeTranslationalVelocity(w, v.velocity ?? { x: 0, y: 0, z: 0 });
+  });
+}
+
+export function decodeVehicleCreate1e(buf: Uint8Array): VehicleCreate1e | null {
+  const hdr = parseBitstreamHeader(buf);
+  if (!hdr || hdr.messageType !== MSG_VEHICLE_CREATE || hdr.headerFlag !== 0) {
+    return null;
+  }
+  const r = hdr.reader;
+  return {
+    definitionIndex: r.readUint32(),
+    objectIndex: r.readBits(9),
+    field2: r.readUint16(),
+    playerIndex: r.readBits(5),
+    parentObjectIndex: r.readBits(9),
+    forward: readNormal8(r),
+    up: readNormal8(r),
+    angularVelocity: readAngularVelocity(r),
+    field8: r.readUint8(),
+    position: readLocalityPosition(r, null),
+    velocity: readTranslationalVelocity(r),
+  };
+}
+
+export interface LocalPlayerVehicleUpdate24 {
+  localSeq: number; // local_player_update_sequence_number (5b)
+  updateId: number; // update_id (6b)
+  objectIndex: number; // vehicle object_index (9b)
+  position: Vec3; // locality_reference_position (75b abs)
+  velocity?: Vec3; // translational_velocity (1b/49b)
+  angularVelocity?: Vec3; // angular_velocity (48b)
+  forward?: Vec3; // fixed_width_normal_8bit (40b PC)
+  up?: Vec3; // fixed_width_normal_8bit (40b PC)
+}
+
+/**
+ * `0x24` (Local Player Vehicle Physics Update, 8 fields):
+ * `[local_player_update_sequence_number, update_id, object_index, locality_reference_position, translational_velocity, angular_velocity, normal8 × 2]`.
+ */
+export function encodeLocalPlayerVehicleUpdate24(v: LocalPlayerVehicleUpdate24): Buffer {
+  const forward: Vec3 = v.forward ?? { x: 1, y: 0, z: 0 };
+  const up: Vec3 = v.up ?? { x: 0, y: 0, z: 1 };
+  return frameBitstreamPacket(MSG_LOCAL_PLAYER_VEHICLE_UPDATE, 0, (w) => {
+    w.writeBits(v.localSeq & 0x1f, 5);
+    w.writeBits(v.updateId & 0x3f, 6);
+    w.writeBits(v.objectIndex & 0x1ff, 9);
+    writeLocalityPosition(w, v.position, null);
+    writeTranslationalVelocity(w, v.velocity ?? { x: 0, y: 0, z: 0 });
+    writeAngularVelocity(w, v.angularVelocity ?? { x: 0, y: 0, z: 0 });
+    writeNormal8(w, forward);
+    writeNormal8(w, up);
+  });
+}
+
+export function decodeLocalPlayerVehicleUpdate24(
+  buf: Uint8Array,
+): LocalPlayerVehicleUpdate24 | null {
+  const hdr = parseBitstreamHeader(buf);
+  if (!hdr || hdr.messageType !== MSG_LOCAL_PLAYER_VEHICLE_UPDATE || hdr.headerFlag !== 0) {
+    return null;
+  }
+  const r = hdr.reader;
+  return {
+    localSeq: r.readBits(5),
+    updateId: r.readBits(6),
+    objectIndex: r.readBits(9),
+    position: readLocalityPosition(r, null),
+    velocity: readTranslationalVelocity(r),
+    angularVelocity: readAngularVelocity(r),
+    forward: readNormal8(r),
+    up: readNormal8(r),
+  };
+}
+
+export interface RemotePlayerVehiclePos28 {
+  // H_RPOS header (15b)
+  playerIndex: number; // 5b
+  updateId: number; // 6b
+  remoteSeq: number; // 4b
+  // Body (6 fields)
+  objectIndex: number; // vehicle object_index (9b)
+  position: Vec3; // locality_reference_position (75b abs)
+  velocity?: Vec3; // translational_velocity (1b/49b)
+  angularVelocity?: Vec3; // angular_velocity (48b)
+  forward?: Vec3; // fixed_width_normal_8bit (40b PC)
+  up?: Vec3; // fixed_width_normal_8bit (40b PC)
+}
+
+/**
+ * `0x28` (Remote Player Vehicle Position & Physics Update): `H_RPOS` (15b) + 6 body fields.
+ * `[object_index, locality_reference_position, translational_velocity, angular_velocity, normal8 × 2]`.
+ */
+export function encodeRemotePlayerVehiclePos28(v: RemotePlayerVehiclePos28): Buffer {
+  const forward: Vec3 = v.forward ?? { x: 1, y: 0, z: 0 };
+  const up: Vec3 = v.up ?? { x: 0, y: 0, z: 1 };
+  return frameBitstreamPacket(MSG_REMOTE_PLAYER_VEHICLE_POS, 0, (w) => {
+    // H_RPOS header table (15 bits)
+    w.writeBits(v.playerIndex & 0x1f, 5);
+    w.writeBits(v.updateId & 0x3f, 6);
+    w.writeBits(v.remoteSeq & 0x0f, 4);
+    // Body fields
+    w.writeBits(v.objectIndex & 0x1ff, 9);
+    writeLocalityPosition(w, v.position, null);
+    writeTranslationalVelocity(w, v.velocity ?? { x: 0, y: 0, z: 0 });
+    writeAngularVelocity(w, v.angularVelocity ?? { x: 0, y: 0, z: 0 });
+    writeNormal8(w, forward);
+    writeNormal8(w, up);
+  });
+}
+
+export function decodeRemotePlayerVehiclePos28(buf: Uint8Array): RemotePlayerVehiclePos28 | null {
+  const hdr = parseBitstreamHeader(buf);
+  if (!hdr || hdr.messageType !== MSG_REMOTE_PLAYER_VEHICLE_POS || hdr.headerFlag !== 0) {
+    return null;
+  }
+  const r = hdr.reader;
+  return {
+    playerIndex: r.readBits(5),
+    updateId: r.readBits(6),
+    remoteSeq: r.readBits(4),
+    objectIndex: r.readBits(9),
+    position: readLocalityPosition(r, null),
+    velocity: readTranslationalVelocity(r),
+    angularVelocity: readAngularVelocity(r),
+    forward: readNormal8(r),
+    up: readNormal8(r),
+  };
+}
+
+export interface RemotePlayerVehicleState2a {
+  // H_RP header (18b)
+  playerIndex: number; // 5b
+  updateId: number; // 6b
+  baselineId: number; // 3b
+  remoteSeq: number; // 4b
+  // 7 action fields (same as 0x25 / 0x29)
+  updateTickCount: number; // 5b
+  controlFlags: number; // 10b
+  aimNormal: Vec3; // fixed_width_normal_8bit (40b PC)
+  digitalThrottle: DigitalThrottle; // 4b
+  fixed1Bit?: number; // 1b
+  weaponIndex: number; // 3b
+  grenadeIndex: number; // 2b
+  // 6 vehicle physics fields
+  objectIndex: number; // vehicle object_index (9b)
+  position: Vec3; // locality_reference_position (75b abs)
+  velocity?: Vec3; // translational_velocity (1b/49b)
+  angularVelocity?: Vec3; // angular_velocity (48b)
+  forward?: Vec3; // fixed_width_normal_8bit (40b PC)
+  up?: Vec3; // fixed_width_normal_8bit (40b PC)
+}
+
+/**
+ * `0x2a` (Vehicle-Seated Remote Player Update): `H_RP` (18b) + 7 action fields + 6 vehicle fields.
+ */
+export function encodeRemotePlayerVehicleState2a(v: RemotePlayerVehicleState2a): Buffer {
+  const forward: Vec3 = v.forward ?? { x: 1, y: 0, z: 0 };
+  const up: Vec3 = v.up ?? { x: 0, y: 0, z: 1 };
+  return frameBitstreamPacket(MSG_REMOTE_PLAYER_VEHICLE_STATE, 0, (w) => {
+    // H_RP header table (18 bits)
+    w.writeBits(v.playerIndex & 0x1f, 5);
+    w.writeBits(v.updateId & 0x3f, 6);
+    w.writeBits(v.baselineId & 0x07, 3);
+    w.writeBits(v.remoteSeq & 0x0f, 4);
+    // 7 action fields
+    w.writeBits(v.updateTickCount & 0x1f, 5);
+    writeControlFlags(w, v.controlFlags);
+    writeNormal8(w, v.aimNormal);
+    writeDigitalThrottle(w, v.digitalThrottle);
+    w.writeBit((v.fixed1Bit ?? 0) & 1);
+    w.writeBits(v.weaponIndex & 0x07, 3);
+    w.writeBits(v.grenadeIndex & 0x03, 2);
+    // 6 vehicle physics fields
+    w.writeBits(v.objectIndex & 0x1ff, 9);
+    writeLocalityPosition(w, v.position, null);
+    writeTranslationalVelocity(w, v.velocity ?? { x: 0, y: 0, z: 0 });
+    writeAngularVelocity(w, v.angularVelocity ?? { x: 0, y: 0, z: 0 });
+    writeNormal8(w, forward);
+    writeNormal8(w, up);
+  });
+}
+
+export function decodeRemotePlayerVehicleState2a(
+  buf: Uint8Array,
+): RemotePlayerVehicleState2a | null {
+  const hdr = parseBitstreamHeader(buf);
+  if (!hdr || hdr.messageType !== MSG_REMOTE_PLAYER_VEHICLE_STATE || hdr.headerFlag !== 0) {
+    return null;
+  }
+  const r = hdr.reader;
+  return {
+    playerIndex: r.readBits(5),
+    updateId: r.readBits(6),
+    baselineId: r.readBits(3),
+    remoteSeq: r.readBits(4),
+    updateTickCount: r.readBits(5),
+    controlFlags: readControlFlags(r),
+    aimNormal: readNormal8(r),
+    digitalThrottle: readDigitalThrottle(r),
+    fixed1Bit: r.readBit(),
+    weaponIndex: r.readBits(3),
+    grenadeIndex: r.readBits(2),
+    objectIndex: r.readBits(9),
+    position: readLocalityPosition(r, null),
+    velocity: readTranslationalVelocity(r),
+    angularVelocity: readAngularVelocity(r),
+    forward: readNormal8(r),
+    up: readNormal8(r),
   };
 }

@@ -107,6 +107,11 @@ export const VEHICLE_COLLISION_DAMAGE = Math.fround(1000.0);
 export const VEHICLE_FALL_TERM_VEL = Math.fround(0.3430028);
 export const VEHICLE_DISTANCE_DAMAGE = Math.fround(105.0);
 
+/** Verified `haloceded.exe` vehicle sync cadence defaults (ticks at 30 Hz, spec §4). */
+export const LOCAL_PLAYER_VEHICLE_UPDATE_RATE = 15; // 2.0 Hz / 0.5 s
+export const REMOTE_PLAYER_VEHICLE_UPDATE_RATE = 15; // 2.0 Hz / 0.5 s
+export const VEHICLE_INCREMENTAL_RATE = 4; // 7.5 Hz / 0.133 s
+
 export interface VehicleWorldState {
   id: number;
   objectIndex: number;
@@ -240,6 +245,34 @@ export interface PlayerVitalitySyncEvent {
   damageFlags: number;
 }
 
+export interface VehicleEnteredEvent {
+  type: "vehicle_entered";
+  playerIndex: number;
+  playerObjectIndex: number;
+  vehicleId: number;
+  vehicleObjectIndex: number;
+  seatIndex: number;
+}
+
+export interface VehicleExitedEvent {
+  type: "vehicle_exited";
+  playerIndex: number;
+  playerObjectIndex: number;
+  vehicleId: number;
+  vehicleObjectIndex: number;
+  seatIndex: number;
+  exitPosition: Vec3;
+}
+
+export interface VehicleFlippedEvent {
+  type: "vehicle_flipped";
+  playerIndex: number;
+  playerObjectIndex: number;
+  vehicleId: number;
+  vehicleObjectIndex: number;
+  flipDir: number;
+}
+
 export type WorldLifecycleEvent =
   | PlayerDamagedEvent
   | PlayerDiedEvent
@@ -248,7 +281,10 @@ export type WorldLifecycleEvent =
   | WeaponSwappedEvent
   | MeleeAttackEvent
   | GrenadeThrownEvent
-  | ProjectileDetonatedEvent;
+  | ProjectileDetonatedEvent
+  | VehicleEnteredEvent
+  | VehicleExitedEvent
+  | VehicleFlippedEvent;
 
 /**
  * Exact uphill/downhill speed multiplier from `haloce.exe` `FUN_00562490`
@@ -2231,10 +2267,12 @@ export class WorldState {
    */
   handleVehicleAction(p: PlayerWorldState): boolean {
     if (p.vehicleId !== null) {
-      const veh = this.vehicles.get(p.vehicleId);
+      const prevVehicleId = p.vehicleId;
+      const prevSeatIndex = p.seatIndex;
+      const veh = this.vehicles.get(prevVehicleId);
       if (veh) {
-        if (p.seatIndex >= 0 && p.seatIndex < veh.occupants.length) {
-          veh.occupants[p.seatIndex] = null;
+        if (prevSeatIndex >= 0 && prevSeatIndex < veh.occupants.length) {
+          veh.occupants[prevSeatIndex] = null;
         }
         // Place player at cleared exit offset beside the vehicle (left vector).
         const lx = -veh.forward.y;
@@ -2246,9 +2284,21 @@ export class WorldState {
           z: Math.fround(veh.position.z + 0.1),
         };
       }
+      const exitPosition: Vec3 = { x: p.position.x, y: p.position.y, z: p.position.z };
+      p.prevPosition = { x: exitPosition.x, y: exitPosition.y, z: exitPosition.z };
+      p.prevUpdateId = p.updateId;
       p.vehicleId = null;
       p.seatIndex = -1;
       p.airborne = true;
+      this.pendingEvents.push({
+        type: "vehicle_exited",
+        playerIndex: p.playerIndex,
+        playerObjectIndex: p.objectIndex,
+        vehicleId: prevVehicleId,
+        vehicleObjectIndex: veh?.objectIndex ?? prevVehicleId,
+        seatIndex: prevSeatIndex,
+        exitPosition,
+      });
       return true;
     }
 
@@ -2271,6 +2321,14 @@ export class WorldState {
       nearest.flags |= VEHICLE_FLAG_FLIPPING;
       nearest.flipTimer = 0;
       nearest.flipDir = 1;
+      this.pendingEvents.push({
+        type: "vehicle_flipped",
+        playerIndex: p.playerIndex,
+        playerObjectIndex: p.objectIndex,
+        vehicleId: nearest.id,
+        vehicleObjectIndex: nearest.objectIndex,
+        flipDir: nearest.flipDir,
+      });
       return true;
     }
 
@@ -2285,6 +2343,14 @@ export class WorldState {
     p.vy = nearest.velocity.y;
     p.vz = nearest.velocity.z;
     p.airborne = false;
+    this.pendingEvents.push({
+      type: "vehicle_entered",
+      playerIndex: p.playerIndex,
+      playerObjectIndex: p.objectIndex,
+      vehicleId: nearest.id,
+      vehicleObjectIndex: nearest.objectIndex,
+      seatIndex: freeSeat,
+    });
     return true;
   }
 

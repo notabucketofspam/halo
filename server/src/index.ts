@@ -14,6 +14,8 @@ import {
 } from "./game/pregame.js";
 import { parseBitstreamHeader } from "./net/bitstream.js";
 import {
+  ACTION_EVENT_ENTER_VEHICLE_A,
+  ACTION_EVENT_FLIP_VEHICLE,
   ACTION_EVENT_GRENADE,
   ACTION_EVENT_MELEE,
   ACTION_EVENT_WEAPON_SWAP,
@@ -25,6 +27,7 @@ import {
   HUD_EVENT_SUICIDE,
   MSG_CLIENT_INPUT,
   MSG_HUD_CHAT,
+  NETWORK_OBJECT_INDEX_NONE,
   decodeChat0fFromReader,
   decodeClientInput0dFromReader,
   encodeChat0f,
@@ -32,6 +35,7 @@ import {
   encodeHudGameEvent18,
   encodeItemCreate1f,
   encodeLocalPlayerPos23,
+  encodeLocalPlayerVehicleUpdate24,
   encodeMotd36,
   encodeObjectDelete00,
   encodePlayerActionEvent0a,
@@ -40,13 +44,26 @@ import {
   encodePlayerUnitBind08,
   encodeRemotePlayerActionUpdate26,
   encodeRemotePlayerState29,
+  encodeRemotePlayerVehiclePos28,
+  encodeRemotePlayerVehicleState2a,
   encodeSlayerScoreboard10,
   encodeUnitActiveWeapon1b,
   encodeUnitCreate1d,
   encodeUnitStateUpdate0c,
+  encodeUnitVehicleEnterExit09,
+  encodeVehicleCreate1e,
+  encodeVehicleUpdate05,
   encodeWeaponCreate20,
 } from "./game/messages.js";
-import { TICK_INTERVAL_MS, WorldState, type PlayerWorldState } from "./game/world.js";
+import {
+  LOCAL_PLAYER_VEHICLE_UPDATE_RATE,
+  REMOTE_PLAYER_VEHICLE_UPDATE_RATE,
+  TICK_INTERVAL_MS,
+  VEHICLE_FLAG_FLIPPING,
+  VEHICLE_INCREMENTAL_RATE,
+  WorldState,
+  type PlayerWorldState,
+} from "./game/world.js";
 import {
   CH0_PKT_CLIENT_LOADED,
   CH0_PKT_CLIENT_PING,
@@ -187,6 +204,7 @@ let serverState = 0; // 0 = loading, 1 = active
 let protocolParamsCounter = 0;
 let actionUpdate26Seq = 0;
 let actionTickCount = 1;
+let simTickCount = 0;
 const slots: (ClientSlot | null)[] = Array.from({ length: MAX_SLOTS }, () => null);
 const peers = new Map<string, Gt2PeerSession>();
 const pendingChallenges = new Map<string, Buffer>();
@@ -415,6 +433,62 @@ function flushWorldEvents(): void {
           );
         }
       }
+    } else if (ev.type === "vehicle_entered") {
+      broadcastReliable(
+        encodePlayerActionEvent0a({
+          playerIndex: netPlayerIndex,
+          actionType: ACTION_EVENT_ENTER_VEHICLE_A,
+          targetObjectIndex: ev.vehicleObjectIndex,
+          seatOrParam: ev.seatIndex,
+        }),
+      );
+      broadcastReliable(
+        encodeUnitVehicleEnterExit09({
+          objectIndex: ev.playerObjectIndex,
+          isExiting: false,
+        }),
+      );
+      broadcastReliable(
+        encodePlayerUnitBind08({
+          playerIndex: netPlayerIndex,
+          bipedObjectIndex: ev.playerObjectIndex,
+          parentObjectIndex: ev.vehicleObjectIndex,
+          field4: ev.seatIndex,
+        }),
+      );
+    } else if (ev.type === "vehicle_exited") {
+      broadcastReliable(
+        encodeUnitVehicleEnterExit09({
+          objectIndex: ev.playerObjectIndex,
+          isExiting: true,
+        }),
+      );
+      broadcastReliable(
+        encodePlayerUnitBind08({
+          playerIndex: netPlayerIndex,
+          bipedObjectIndex: ev.playerObjectIndex,
+          parentObjectIndex: NETWORK_OBJECT_INDEX_NONE,
+          field4: 0xffff,
+        }),
+      );
+      const exited = world.getPlayer(ev.playerIndex);
+      if (exited) {
+        exited.prevPosition = {
+          x: ev.exitPosition.x,
+          y: ev.exitPosition.y,
+          z: ev.exitPosition.z,
+        };
+        exited.prevUpdateId = exited.updateId;
+      }
+    } else if (ev.type === "vehicle_flipped") {
+      broadcastReliable(
+        encodePlayerActionEvent0a({
+          playerIndex: netPlayerIndex,
+          actionType: ACTION_EVENT_FLIP_VEHICLE,
+          targetObjectIndex: ev.vehicleObjectIndex,
+          seatOrParam: ev.flipDir,
+        }),
+      );
     } else if (ev.type === "respawned") {
       broadcastReliable(encodeObjectDelete00(ev.oldObjectIndex));
       broadcastReliable(
@@ -736,7 +810,26 @@ function handleChannel0GamePayload(peer: Gt2PeerSession, payload: Buffer): void 
       );
     }
 
-    // 2. Send existing active players (0x07, 0x15, 0x1d, 0x08) to the joining client
+    // 2. Send existing spawned vehicles (0x1e) to the joining client
+    for (const veh of world.getAllVehicles()) {
+      sendSnapshotPacket(
+        (pkt) => peer.sendReliablePayload(pkt),
+        0x1e,
+        encodeVehicleCreate1e({
+          definitionIndex: veh.def.datum,
+          objectIndex: veh.objectIndex,
+          playerIndex: 0,
+          parentObjectIndex: NETWORK_OBJECT_INDEX_NONE,
+          forward: veh.forward,
+          up: veh.up,
+          angularVelocity: veh.angularVelocity,
+          position: veh.position,
+          velocity: veh.velocity,
+        }),
+      );
+    }
+
+    // 3. Send existing active players (0x07, 0x15, 0x1d, 0x08) to the joining client
     for (const existing of world.getAllPlayers()) {
       sendPlayerSpawnBundle(
         (pkt) => peer.sendReliablePayload(pkt),
@@ -992,8 +1085,114 @@ const simTimer = setInterval(() => {
       );
     }
   }
+  simTickCount += 1;
   actionUpdate26Seq = (actionUpdate26Seq + 1) & 0x3f;
   actionTickCount = (actionTickCount + 1) & 0x1f;
+
+  const allVehicles = world.getAllVehicles();
+  const sendLocalVehicle = simTickCount % LOCAL_PLAYER_VEHICLE_UPDATE_RATE === 0;
+  const sendRemoteVehicle = simTickCount % REMOTE_PLAYER_VEHICLE_UPDATE_RATE === 0;
+  const sendIncrementalVehicle = simTickCount % VEHICLE_INCREMENTAL_RATE === 0;
+
+  if (sendLocalVehicle || sendRemoteVehicle) {
+    for (const veh of allVehicles) {
+      const driverId = veh.occupants[0] ?? null;
+      if (driverId === null) {
+        continue;
+      }
+      const driver = world.getPlayer(driverId);
+      if (!driver || driver.dead) {
+        continue;
+      }
+
+      if (sendLocalVehicle) {
+        const driverSlot = ready.find((s) => s.index === driver.playerIndex);
+        if (driverSlot) {
+          const driverPeer = peers.get(driverSlot.peerId);
+          driverPeer?.sendUnreliablePayload(
+            encodeLocalPlayerVehicleUpdate24({
+              localSeq: driver.localSeq,
+              updateId: driver.prevUpdateId,
+              objectIndex: veh.objectIndex,
+              position: veh.position,
+              velocity: veh.velocity,
+              angularVelocity: veh.angularVelocity,
+              forward: veh.forward,
+              up: veh.up,
+            }),
+          );
+        }
+      }
+
+      if (sendRemoteVehicle) {
+        const pkt28 = encodeRemotePlayerVehiclePos28({
+          playerIndex: driver.playerIndex,
+          updateId: driver.updateId,
+          remoteSeq: driver.remoteSeq,
+          objectIndex: veh.objectIndex,
+          position: veh.position,
+          velocity: veh.velocity,
+          angularVelocity: veh.angularVelocity,
+          forward: veh.forward,
+          up: veh.up,
+        });
+        const pkt2a = encodeRemotePlayerVehicleState2a({
+          playerIndex: driver.playerIndex,
+          updateId: driver.updateId,
+          baselineId: driver.baselineId,
+          remoteSeq: driver.remoteSeq,
+          updateTickCount: driver.updateTickCount,
+          controlFlags: driver.controlFlags,
+          aimNormal: world.aimNormal(driver),
+          digitalThrottle: driver.digitalThrottle,
+          weaponIndex: driver.weaponIndex,
+          grenadeIndex: driver.grenadeIndex,
+          objectIndex: veh.objectIndex,
+          position: veh.position,
+          velocity: veh.velocity,
+          angularVelocity: veh.angularVelocity,
+          forward: veh.forward,
+          up: veh.up,
+        });
+        for (const observer of ready) {
+          if (observer.index === driver.playerIndex) {
+            continue;
+          }
+          const observerPeer = peers.get(observer.peerId);
+          observerPeer?.sendUnreliablePayload(pkt28);
+          observerPeer?.sendUnreliablePayload(pkt2a);
+        }
+      }
+    }
+  }
+
+  if (sendIncrementalVehicle) {
+    for (const veh of allVehicles) {
+      const unoccupied = veh.occupants.every((occ) => occ === null);
+      if (!unoccupied) {
+        continue;
+      }
+      const speed = Math.hypot(veh.velocity.x, veh.velocity.y, veh.velocity.z);
+      const flipping = (veh.flags & VEHICLE_FLAG_FLIPPING) !== 0;
+      if (speed <= 1e-4 && !flipping) {
+        continue;
+      }
+      const pkt05 = encodeVehicleUpdate05({
+        objectIndex: veh.objectIndex,
+        time: simTickCount,
+        flag: flipping,
+        position: veh.position,
+        velocity: veh.velocity,
+        angularVelocity: veh.angularVelocity,
+        forward: veh.forward,
+        up: veh.up,
+      });
+      for (const observer of ready) {
+        const observerPeer = peers.get(observer.peerId);
+        observerPeer?.sendUnreliablePayload(pkt05);
+      }
+    }
+  }
 }, TICK_INTERVAL_MS);
 simTimer.unref?.();
 
