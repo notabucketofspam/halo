@@ -165,7 +165,44 @@ if (0.0001f < *(float *)(iVar3 + 0x20)) {  // default_acceleration_scale
 
 ## 5. Match Lifecycle & Wire Descriptors (`0x00`–`0x38`)
 
-### 5.1 Match-State Machine (`0x16`, `0x17`, Channel 0 `0x21`)
+### 5.1 Respawn Delay & Suicide/Betrayal Penalties (`FUN_0045bba0` in `haloceded.exe`)
+
+Executed in multiplayer (`DAT_005f5554 != 0`) on player death. `player_t` lives at `*(int *)(DAT_006e1460 + 0x34) + (player_idx & 0xffff) * 0x200`:
+
+| Global Address | Field Meaning | Notes |
+| --- | --- | --- |
+| `DAT_005f54bc` | `respawn_time_growth` (ticks) | Added to victim `player+0x30` up to `5 * growth`; subtracted from killer `player+0x30` (clamped `>= 0`) on enemy kill. |
+| `DAT_005f54c0` | `respawn_time` (ticks) | Base respawn delay added to `player+0x30`. |
+| `DAT_005f54c4` | `suicide_penalty` (ticks) | Added to `player+0x2c` when `killer == victim`. |
+| `DAT_005f54e4` | `friendly_fire` mode | `0` = off, `2` = shields only, `3` = `jpt!+0x1c8 & 0x20` only (read in `FUN_004db080`). |
+| `DAT_005f54e8` | `friendly_fire_penalty` (ticks) | Multiplied by `player+0xc0` (accumulated betrayal count), added to `player+0x2c`, then `player+0xc0` is reset to `0`. |
+| `DAT_005f54ec` | `force_even_teams` (bool) | Checked during team-switch validation (`FUN_0046ae90`). |
+
+```c
+// player+0x2c = respawn_timer (ticks)
+// player+0x30 = respawn_penalty_growth (ticks)
+// player+0xc0 = betrayal_count (short, reset to 0 on death)
+player->respawn_timer = player->respawn_penalty_growth + DAT_005f54c0;
+if (0 < DAT_005f54bc) {
+    player->respawn_penalty_growth = min(player->respawn_penalty_growth + DAT_005f54bc,
+                                         DAT_005f54bc * 5);
+    if (is_enemy_kill && killer != -1) {
+        killer->respawn_penalty_growth = max(0, killer->respawn_penalty_growth - DAT_005f54bc);
+    }
+}
+if (killer == victim) {
+    player->respawn_timer += DAT_005f54c4;
+}
+if (player->betrayal_count != 0) {
+    player->respawn_timer += player->betrayal_count * DAT_005f54e8;
+    player->betrayal_count = 0;
+}
+// Hard clamp: [90, 9000] ticks ([3.0 s, 300.0 s] at 30 Hz)
+if (player->respawn_timer < 0x5b) player->respawn_timer = 0x5a;
+if (player->respawn_timer > 9000) player->respawn_timer = 9000;
+```
+
+### 5.2 Match-State Machine (`0x16`, `0x17`, Channel 0 `0x21`)
 
 Documented in [HALO_CE_NETWORK_SPEC.md](../network/HALO_CE_NETWORK_SPEC.md) §3.4:
 
