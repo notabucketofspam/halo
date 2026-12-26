@@ -1302,7 +1302,7 @@ export interface VehicleCreate1e {
 }
 
 /**
- * `0x1e` (Vehicle / Object Creation, 11 fields):
+ * `0x1e` (Projectile / Object Creation, 11 fields; `haloce.exe` `FUN_004c3ed0` -> `FUN_004c4060`, descriptor `0x006315f0`):
  * `[definition_index, object_index, integer_medium, player_index, object_index, normal8 × 2, angular_velocity, integer_small, locality_reference_position, translational_velocity]`.
  */
 export function encodeVehicleCreate1e(v: VehicleCreate1e): Buffer {

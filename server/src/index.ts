@@ -313,16 +313,20 @@ function flushWorldEvents(): void {
     if (ev.type === "item_spawned") {
       const facing = { x: Math.cos(ev.facing), y: Math.sin(ev.facing), z: 0 };
       if (ev.itemClass === "eqip") {
-        broadcastReliable(
-          encodeItemCreate1f({
-            definitionIndex: ev.definitionIndex,
-            objectIndex: ev.itemObjectId,
-            playerIndex: 0,
-            parentObjectIndex: NETWORK_OBJECT_INDEX_NONE,
-            facing,
-            position: ev.position,
-          }),
-        );
+        const pkt1f = encodeItemCreate1f({
+          definitionIndex: ev.definitionIndex,
+          objectIndex: ev.itemObjectId,
+          playerIndex: 0,
+          parentObjectIndex: NETWORK_OBJECT_INDEX_NONE,
+          facing,
+          position: ev.position,
+        });
+        if (cli.verbose) {
+          console.log(
+            `[tx] 0x1f itemCreate obj=${ev.itemObjectId} def=0x${(ev.definitionIndex >>> 0).toString(16)} len=${pkt1f.length}`,
+          );
+        }
+        broadcastReliable(pkt1f);
       } else {
         broadcastReliable(
           encodeWeaponCreate20({
@@ -554,15 +558,19 @@ function flushWorldEvents(): void {
           }),
         );
       }
-      broadcastReliable(
-        encodePlayerActionEvent0a({
-          playerIndex: netPlayerIndex,
-          subParam: 1,
-          actionType: ACTION_EVENT_WEAPON_SWAP,
-          targetObjectIndex: ev.weaponObjectId,
-          secondaryObjectIndex: ev.replacedWeaponObjectId,
-        }),
-      );
+      const pkt0a = encodePlayerActionEvent0a({
+        playerIndex: netPlayerIndex,
+        subParam: 1,
+        actionType: ACTION_EVENT_WEAPON_SWAP,
+        targetObjectIndex: ev.weaponObjectId,
+        secondaryObjectIndex: ev.replacedWeaponObjectId,
+      });
+      if (cli.verbose) {
+        console.log(
+          `[tx] 0x0a actionEvent type=swap p=${netPlayerIndex} target=${ev.weaponObjectId} secondary=${ev.replacedWeaponObjectId} len=${pkt0a.length}`,
+        );
+      }
+      broadcastReliable(pkt0a);
       broadcastReliable(
         encodeUnitActiveWeapon1b({
           unitObjectIndex: ev.objectIndex,
@@ -571,33 +579,37 @@ function flushWorldEvents(): void {
         }),
       );
     } else if (ev.type === "melee_attack") {
-      broadcastReliable(
-        encodePlayerActionEvent0a({
-          playerIndex: netPlayerIndex,
-          actionType: ACTION_EVENT_MELEE,
-          targetObjectIndex: ev.objectIndex,
-          seatOrParam: ev.isBackSmack ? 1 : 0,
-        }),
-      );
+      const pkt0a = encodePlayerActionEvent0a({
+        playerIndex: netPlayerIndex,
+        actionType: ACTION_EVENT_MELEE,
+        targetObjectIndex: ev.objectIndex,
+        seatOrParam: ev.isBackSmack ? 1 : 0,
+      });
+      if (cli.verbose) {
+        console.log(
+          `[tx] 0x0a actionEvent type=melee p=${netPlayerIndex} target=${ev.objectIndex} len=${pkt0a.length}`,
+        );
+      }
+      broadcastReliable(pkt0a);
     } else if (ev.type === "grenade_thrown") {
-      broadcastReliable(
-        encodePlayerActionEvent0a({
-          playerIndex: netPlayerIndex,
-          actionType: ACTION_EVENT_GRENADE,
-          targetObjectIndex: ev.objectIndex,
-          seatOrParam: ev.grenadeType === "plasma" ? 1 : 0,
-        }),
-      );
-      broadcastReliable(
-        encodeItemCreate1f({
-          definitionIndex: ev.definitionIndex,
-          objectIndex: ev.projectileId & 0x1ff,
-          playerIndex: netPlayerIndex,
-          parentObjectIndex: NETWORK_OBJECT_INDEX_NONE,
-          position: ev.position,
-          velocity: ev.velocity,
-        }),
-      );
+      // Thrown grenades are `proj` datums: haloce.exe / haloceded.exe sync them
+      // via message 0x1e (`FUN_004c3ed0` -> `FUN_004c4060`), NOT 0x1f (`eqip`
+      // item create, `FUN_004bf210`, which writes item fields at obj+0x244..0x268).
+      // Do NOT send 0x0a with actionType=13 (no-op default in `FUN_0047bee0`).
+      const pkt1e = encodeVehicleCreate1e({
+        definitionIndex: ev.definitionIndex,
+        objectIndex: ev.projectileId & 0x1ff,
+        playerIndex: netPlayerIndex,
+        parentObjectIndex: NETWORK_OBJECT_INDEX_NONE,
+        position: ev.position,
+        velocity: ev.velocity,
+      });
+      if (cli.verbose) {
+        console.log(
+          `[tx] 0x1e projectileCreate type=${ev.grenadeType} obj=${ev.projectileId & 0x1ff} def=0x${(ev.definitionIndex >>> 0).toString(16)} p=${netPlayerIndex} len=${pkt1e.length}`,
+        );
+      }
+      broadcastReliable(pkt1e);
     } else if (ev.type === "died") {
       broadcastReliable(
         encodeUnitStateUpdate0c({
