@@ -119,7 +119,26 @@ Confirmed string anchors in `haloceded.exe`:
 - Server validates nearby vehicle seat / flipped state and broadcasts `0x0a` (action types `8`/`9` = enter vehicle, `11` = flip) and `0x09` (`[object_index, boolean is_exiting]`, `10`b) / `0x08` (player→biped/vehicle bind).
 - While seated, the biped's parent handle (`obj+0x11c`) references the vehicle datum and `obj+0x2f0` holds the seat index. Driver controls route throttle/steering from `0x0d` into the vehicle's `powered_mass_points`; gunner/passenger seats route aim/fire without driving the hull.
 
-*(Exact Ghidra function addresses for `unit_enter_vehicle`, `unit_exit_vehicle`, and flip impulse await xref resolution in a follow-up RE pass.)*
+**Verified `haloceded.exe` Function Addresses:**
+
+| Symbol / Role | Address | Notes |
+| --- | --- | --- |
+| `hs_unit_enter_vehicle` (script wrapper) | `0x00476530` | Table entry `0x005523c8` (string `0x0055e26c`); calls `0x0051bcd0(unit, vehicle, seat_label)` |
+| `unit_enter_vehicle` | `0x0051bcd0` | Exits current seat if already seated, matches `seat_label` via `_stricmp(label, seat+0x04)` over `vehi+0x2e4`/`0x2e8` (stride `0x11c`), checks availability (`0x0051eba0`, `0x00517170`), then calls `0x00518900` |
+| `unit_attach_to_seat` | `0x00518900` | Inner seat-attachment routine called by `0x0051bcd0` |
+| `hs_unit_exit_vehicle` (script wrapper) | `0x00476690` | Table entry `0x00552454` (string `0x0055e210`); calls `0x0051d580` with `unit_datum` in `EAX` |
+| `unit_exit_vehicle` | `0x0051d580` | Handles both animated exit (`obj+0xb4 != 1`) and immediate exit (`obj+0xb4 == 1`) |
+
+**Verified Runtime Object Offsets & Seat Exit Placement:**
+- `obj+0x11c` (`puVar[0x47]`): parent vehicle handle (`0xffffffff` when unseated).
+- `obj+0x2f0` (`(int16)puVar[0xbc]`): seat index (`-1` / `0xffff` when unseated).
+- `obj+0x324` / `obj+0x328` (`puVar[0xc9]` / `puVar[0xca]`): occupant/driver reference handles (cleared to `0xffffffff` on exit).
+- `obj+0x32c` / `obj+0x330` (`puVar[0xcb]` / `puVar[0xcc]`): last vehicle handle and `game_time_globals->elapsed_ticks` timestamp written on exit.
+- `obj+0x2a7`: animation state byte (set to `2` on immediate exit); `veh+0x2a3` set to `0x1b` on animated exit.
+- On immediate exit, `unit_exit_vehicle` resolves the seat marker transform via `FUN_004e0810(parent, seat+0x24, out_matrix, 1)`, computes the delta from the unit's current bounding center (`+0x28..+0x30`), subtracts biped center height (`local_cc`), detaches via `FUN_004e0da0`, clears `obj+0x2f0 = -1`, updates position/orientation via `FUN_004df9f0`, and wakes physics via `FUN_004e2a40`.
+- For animated exit, it checks `FUN_00517bf0`, triggers the seat exit animation (`FUN_004c1ac0` + `FUN_00520b10`), clears collision bit `0` on `obj+0x10`, and notifies `FUN_0042c380`.
+
+*(Flip angle threshold, flip impulse constants, and `message_server_player_exit_vehicle_packet` handler body remain for a subsequent pass; `0x00565f00` has no direct code xrefs in `haloceded.exe`.)*
 
 ---
 
@@ -145,12 +164,12 @@ Confirmed string anchors in `haloceded.exe`:
   - **Ghost (`alien_scout`):** Low mass (`2000.0`), 2 antigravity PMPs (`ag_height = 0.75`, `ag_strength = 1.5`), strafe/hover movement.
   - **Banshee (`alien_fighter`):** Antigravity body (`0.75`) + wing (`0.25`) PMPs, pitch-driven flight thrust (`max_forward_speed = 0.22`).
 - **Debug / Update Anchors in `haloceded.exe`:**
-  - `0x00561cd4`: `debug_objects_vehicle_powered_mass_points`
+  - `0x00561cd4`: `debug_objects_vehicle_powered_mass_points` (cvar table entry `0x0059b288`, type `5` / bool, default `0`)
   - `0x00561724`: `collision_debug_flag_use_vehicle_physics`
   - `0x005618fc`: `collision_debug_flag_objects_vehicles`
-  - `0x0056a1f0`: `vehicle_collision`
+  - `0x0056a1f0`: `vehicle_collision` (damage/tag entry `0x005ae378`)
 
-*(Exact vehicle-vs-biped splatter speed threshold, `jpt!` tag reference, and knockback formula await xref resolution in a follow-up RE pass.)*
+*(Main vehicle physics update function address and exact vehicle-vs-biped splatter speed threshold / `jpt!` tag application remain for a subsequent pass.)*
 
 ---
 
@@ -169,12 +188,17 @@ From [HALO_CE_NETWORK_SPEC.md](../network/HALO_CE_NETWORK_SPEC.md) §5.1–§5.4
 | `0x28` | `H_RPOS` (`15`b) | `[object_index, locality_reference_position, translational_velocity, angular_velocity, fixed_width_normal_8bit × 2]` | Remote player vehicle position & physics |
 | `0x2a` | `H_RP` (`18`b) | Same 7 action fields as `0x25` + `[object_index (vehicle), locality_reference_position, translational_velocity, angular_velocity, fixed_width_normal_8bit × 2]` | Vehicle-seated remote player update |
 
-**`haloceded.exe` Vehicle Sync Cadence & Ack Anchors:**
-- `0x00561370`: `vehicle_incremental_rate`
+**Verified `haloceded.exe` Vehicle Sync Cadence Defaults (type `8` = `int32` ticks at `30 Hz`):**
+
+| Cvar Name | String Anchor | Table Entry | Value Addr | Default (Ticks) | Rate (Hz / Period) | Reader Function |
+| --- | --- | --- | --- | --- | --- | --- |
+| `local_player_vehicle_update_rate` | `0x005623f0` | `0x0059aeb8` | `0x0059a40c` | `15` (`0x0000000f`) | `2.0 Hz` (`0.5 s`) | `0x004d4da0` (read @ `0x004d4eb1`) |
+| `remote_player_vehicle_update_rate` | `0x0056232c` | `0x0059af08` | `0x0059a41c` | `15` (`0x0000000f`) | `2.0 Hz` (`0.5 s`) | `0x004d4600` (read @ `0x004d46ec`) |
+| `remote_player_vehicle_baseline_update_rate` | `0x00562300` | `0x0059af18` | `0x0059a420` | `90` (`0x0000005a`) | `0.333 Hz` (`3.0 s`) | *(no direct code xref in `haloceded.exe`)* |
+| `vehicle_incremental_rate` | `0x00561370` | `0x0059b7a8` | `0x0059a348` | `4` (`0x00000004`) | `7.5 Hz` (`0.133 s`) | read @ `0x005249b1` |
+
+**Other Vehicle Sync Anchors:**
 - `0x005622b8`: `use_new_vehicle_update_scheme`
-- `0x00562300`: `remote_player_vehicle_baseline_update_rate`
-- `0x0056232c`: `remote_player_vehicle_update_rate`
-- `0x005623f0`: `local_player_vehicle_update_rate`
 - `0x00565fac`: `message_server_vehicle_update_packet`
 - `0x00568c38`: `Received vehicle_update update [%d], on [%d] (%d). [%d] actions, [%d] vehicle updates`
 - `0x00568f0c`: `Received %s total vehicle update [%d].`
