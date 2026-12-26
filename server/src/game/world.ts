@@ -214,6 +214,7 @@ export interface WeaponRuntimeState {
   age: number; // 0..1
   reloadTimer: number; // ticks remaining
   fireCooldown: number; // ticks remaining
+  chargeTicks?: number; // ticks holding primary_trigger on multi-trigger plasma weapons (e.g. Plasma Pistol trg[1])
 }
 
 export interface ActiveProjectile {
@@ -226,6 +227,7 @@ export interface ActiveProjectile {
   fuseTicks: number; // -1 if fuse not started
   bounced: boolean;
   stuckToPlayerIndex: number | null;
+  stuckToVehicleId?: number | null;
   stuckOffset: Vec3;
 }
 
@@ -1783,15 +1785,35 @@ export class WorldState {
         active.reloadTimer = Math.max(1, Math.round(reloadSec * 30));
       }
 
-      // Primary trigger (fire)
-      if (
-        (cur & CONTROL_FLAG_PRIMARY_TRIGGER) !== 0 &&
+      // Primary trigger (fire / Plasma Pistol charge-shot)
+      const hasChargedTrigger =
+        active.def.isBattery && (active.def.triggers?.length ?? 0) > 1;
+      const holdingPrimary = (cur & CONTROL_FLAG_PRIMARY_TRIGGER) !== 0;
+      const releasedPrimary =
+        (cur & CONTROL_FLAG_PRIMARY_TRIGGER) === 0 &&
+        (prev & CONTROL_FLAG_PRIMARY_TRIGGER) !== 0;
+
+      if (hasChargedTrigger) {
+        if (holdingPrimary && active.fireCooldown <= 0 && active.reloadTimer <= 0) {
+          const canCharge = active.heat < 1.0 && active.age > 0;
+          if (canCharge) {
+            active.chargeTicks = (active.chargeTicks ?? 0) + 1;
+          }
+        } else if (releasedPrimary && (active.chargeTicks ?? 0) > 0) {
+          const charged = (active.chargeTicks ?? 0) >= 30;
+          active.chargeTicks = 0;
+          if (active.fireCooldown <= 0 && active.reloadTimer <= 0 && active.heat < 1.0 && active.age > 0) {
+            this.fireWeapon(p, active, charged ? 1 : 0);
+          }
+        }
+      } else if (
+        holdingPrimary &&
         active.fireCooldown <= 0 &&
         active.reloadTimer <= 0
       ) {
         const canFire = active.def.isBattery ? active.heat < 1.0 && active.age > 0 : active.roundsLoaded > 0;
         if (canFire) {
-          this.fireWeapon(p, active);
+          this.fireWeapon(p, active, 0);
         }
       }
     }
@@ -1807,26 +1829,38 @@ export class WorldState {
     }
   }
 
-  private fireWeapon(p: PlayerWorldState, w: WeaponRuntimeState): void {
+  private fireWeapon(p: PlayerWorldState, w: WeaponRuntimeState, triggerIndex = 0): void {
     const def = w.def;
+    const trg =
+      triggerIndex > 0 && def.triggers && def.triggers[triggerIndex]
+        ? def.triggers[triggerIndex]
+        : null;
+    const projDatum = trg ? trg.projectileDatum : def.projectileDatum;
     const projDef =
-      def.projectile ??
-      this.combatConfig.projectilesByDatum.get(def.projectileDatum) ??
-      DEFAULT_COMBAT_CONFIG.projectilesByDatum.get(def.projectileDatum);
+      (trg ? trg.projectile : def.projectile) ??
+      this.combatConfig.projectilesByDatum.get(projDatum) ??
+      DEFAULT_COMBAT_CONFIG.projectilesByDatum.get(projDatum);
     if (!projDef) return;
 
-    const rps = def.rpsMax > 0 ? def.rpsMax : def.rpsMin > 0 ? def.rpsMin : 1.0;
+    const rpsMin = trg ? trg.rpsMin : def.rpsMin;
+    const rpsMax = trg ? trg.rpsMax : def.rpsMax;
+    const rps = rpsMax > 0 ? rpsMax : rpsMin > 0 ? rpsMin : 1.0;
     w.fireCooldown = Math.max(1, Math.round(30 / rps));
     if (def.isBattery) {
-      w.heat = Math.min(1.0, w.heat + 0.08);
-      w.age = Math.max(0, w.age - 0.005);
+      const heatCost = triggerIndex > 0 ? 0.5 : 0.08;
+      const ageCost = triggerIndex > 0 ? 0.1 : 0.005;
+      w.heat = Math.min(1.0, w.heat + heatCost);
+      w.age = Math.max(0, w.age - ageCost);
     } else {
       w.roundsLoaded = Math.max(0, w.roundsLoaded - 1);
     }
 
     const eye = this.getPlayerEyePosition(p);
-    const count = Math.max(1, def.projectilesPerShot);
-    const err = Math.max(0, def.err > 0 ? def.err : def.minErr);
+    const count = Math.max(1, trg ? trg.projectilesPerShot : def.projectilesPerShot);
+    const err = Math.max(
+      0,
+      trg ? (trg.err > 0 ? trg.err : trg.minErr) : def.err > 0 ? def.err : def.minErr,
+    );
     const speed = projDef.initialVelocity;
 
     for (let i = 0; i < count; i++) {
@@ -1863,6 +1897,10 @@ export class WorldState {
     p.meleeCooldown = MELEE_COOLDOWN_TICKS;
     const eye = this.getPlayerEyePosition(p);
     const fwd = this.aimNormal(p);
+    const meleeRadius =
+      w?.def.meleeDamageEffect && w.def.meleeDamageEffect.radiusMax > 0
+        ? w.def.meleeDamageEffect.radiusMax
+        : 0.5;
     const end = {
       x: eye.x + fwd.x * MELEE_REACH,
       y: eye.y + fwd.y * MELEE_REACH,
@@ -1873,7 +1911,7 @@ export class WorldState {
     let bestT = Infinity;
     for (const victim of this.players.values()) {
       if (victim.playerIndex === p.playerIndex || victim.dead) continue;
-      const hit = this.rayCapsuleHit(eye, end, victim);
+      const hit = this.rayCapsuleHit(eye, end, victim, meleeRadius);
       if (hit && hit.t < bestT) {
         bestT = hit.t;
         bestVictim = victim;
@@ -1890,11 +1928,12 @@ export class WorldState {
       return null;
     }
 
-    const attackerFwdX = Math.cos(p.yaw);
-    const attackerFwdY = Math.sin(p.yaw);
+    // Retail FUN_0051dc10: dot((victim.pos - attacker.pos), victim.aim) > 0.0f (90° rear hemisphere)
+    const toVictimX = bestVictim.position.x - p.position.x;
+    const toVictimY = bestVictim.position.y - p.position.y;
     const victimFwdX = Math.cos(bestVictim.yaw);
     const victimFwdY = Math.sin(bestVictim.yaw);
-    const dot = attackerFwdX * victimFwdX + attackerFwdY * victimFwdY;
+    const dot = toVictimX * victimFwdX + toVictimY * victimFwdY;
     const isBackSmack = dot > BACK_SMACK_COS_THRESHOLD;
 
     this.pendingEvents.push({
@@ -1978,8 +2017,9 @@ export class WorldState {
     origin: Vec3,
     end: Vec3,
     victim: PlayerWorldState,
+    extraRadius = 0,
   ): { t: number; point: Vec3; isHead: boolean } | null {
-    const r = this.physics.bipedRadius;
+    const r = this.physics.bipedRadius + extraRadius;
     const h = this.getPillHeight(victim);
     const minZ = victim.position.z;
     const maxZ = victim.position.z + h;
@@ -2005,12 +2045,16 @@ export class WorldState {
         const sqrtDisc = Math.sqrt(disc);
         const t0 = (-b - sqrtDisc) / (2 * a);
         const t1 = (-b + sqrtDisc) / (2 * a);
-        for (const cand of [t0, t1]) {
-          if (cand < 0 || cand > 1) continue;
+        if (t0 <= 1 && t1 >= 0) {
+          const cand = t0 >= 0 ? t0 : 0;
           const hz = origin.z + dz * cand;
           if (hz >= minZ && hz <= maxZ) {
             t = cand;
-            break;
+          } else if (t1 >= 0 && t1 <= 1) {
+            const hz1 = origin.z + dz * t1;
+            if (hz1 >= minZ && hz1 <= maxZ) {
+              t = t1;
+            }
           }
         }
       }
@@ -2067,7 +2111,31 @@ export class WorldState {
       const isPlasma = (proj.def.flags & 0x06) === 0x06;
       const isGrenade = isFrag || isPlasma;
 
-      // Attached Plasma grenade follows its victim
+      // Attached Plasma grenade follows its victim player or vehicle
+      if (proj.stuckToVehicleId != null) {
+        const veh = this.vehicles.get(proj.stuckToVehicleId);
+        if (veh) {
+          proj.position = {
+            x: veh.position.x + proj.stuckOffset.x,
+            y: veh.position.y + proj.stuckOffset.y,
+            z: veh.position.z + proj.stuckOffset.z,
+          };
+        }
+        proj.ageTicks += 1;
+        proj.fuseTicks -= 1;
+        if (proj.fuseTicks <= 0) {
+          this.applySplashDamage(proj.position, proj);
+          this.pendingEvents.push({
+            type: "projectile_detonated",
+            projectileId: proj.id,
+            position: { x: proj.position.x, y: proj.position.y, z: proj.position.z },
+            grenadeType: "plasma",
+          });
+          this.activeProjectiles.splice(i, 1);
+        }
+        continue;
+      }
+
       if (proj.stuckToPlayerIndex !== null) {
         const victim = this.players.get(proj.stuckToPlayerIndex);
         if (victim && !victim.dead) {
@@ -2142,7 +2210,90 @@ export class WorldState {
         }
       }
 
-      const hitWorldFirst = worldHit !== null && (!bestUnitHit || worldHit.t <= bestUnitHit.t);
+      let bestVehicleHit: {
+        vehicle: VehicleWorldState;
+        t: number;
+        point: Vec3;
+      } | null = null;
+      for (const veh of this.vehicles.values()) {
+        const r = veh.def.type === VEHICLE_TYPE_TANK ? 1.8 : 1.1;
+        const dx = nextPos.x - prevPos.x;
+        const dy = nextPos.y - prevPos.y;
+        const dz = nextPos.z - prevPos.z;
+        const ox = prevPos.x - veh.position.x;
+        const oy = prevPos.y - veh.position.y;
+        const oz = prevPos.z - (veh.position.z + 0.7);
+        const a = dx * dx + dy * dy + dz * dz;
+        if (a < 1e-10) continue;
+        const b = 2 * (ox * dx + oy * dy + oz * dz);
+        const c = ox * ox + oy * oy + oz * oz - r * r;
+        const disc = b * b - 4 * a * c;
+        if (disc < 0) continue;
+        const t = (-b - Math.sqrt(disc)) / (2 * a);
+        if (t < 0 || t > 1) continue;
+        if (!bestVehicleHit || t < bestVehicleHit.t) {
+          bestVehicleHit = {
+            vehicle: veh,
+            t,
+            point: { x: prevPos.x + dx * t, y: prevPos.y + dy * t, z: prevPos.z + dz * t },
+          };
+        }
+      }
+
+      const hitWorldFirst =
+        worldHit !== null &&
+        (!bestUnitHit || worldHit.t <= bestUnitHit.t) &&
+        (!bestVehicleHit || worldHit.t <= bestVehicleHit.t);
+      const hitVehicleFirst =
+        bestVehicleHit !== null &&
+        !hitWorldFirst &&
+        (!bestUnitHit || bestVehicleHit.t < bestUnitHit.t);
+
+      if (hitVehicleFirst && bestVehicleHit) {
+        const { vehicle, point } = bestVehicleHit;
+        if (isPlasma) {
+          proj.stuckToVehicleId = vehicle.id;
+          proj.stuckOffset = {
+            x: point.x - vehicle.position.x,
+            y: point.y - vehicle.position.y,
+            z: point.z - vehicle.position.z,
+          };
+          const fuseSec = proj.def.fuseTimerMin > 0 ? proj.def.fuseTimerMin : 2.0;
+          proj.fuseTicks = Math.max(1, Math.round(fuseSec * 30));
+          proj.position = point;
+          proj.velocity = { x: 0, y: 0, z: 0 };
+          proj.ageTicks += 1;
+          continue;
+        }
+        if (isFrag) {
+          proj.position = point;
+          proj.velocity = {
+            x: Math.fround(-proj.velocity.x * GRENADE_BOUNCE_RESTITUTION),
+            y: Math.fround(-proj.velocity.y * GRENADE_BOUNCE_RESTITUTION),
+            z: Math.fround(proj.velocity.z * GRENADE_BOUNCE_RESTITUTION),
+          };
+          if (!proj.bounced) {
+            proj.bounced = true;
+            const fuseSec = proj.def.fuseTimerMin > 0 ? proj.def.fuseTimerMin : 0.5;
+            proj.fuseTicks = Math.max(1, Math.round(fuseSec * 30));
+          }
+          proj.ageTicks += 1;
+          continue;
+        }
+        // Non-grenade vehicle hit: detonate splash if explosive (e.g. rocket)
+        const dmgDef = proj.def.damageEffect;
+        if (dmgDef && dmgDef.radiusMax > 0) {
+          this.applySplashDamage(point, proj);
+          this.pendingEvents.push({
+            type: "projectile_detonated",
+            projectileId: proj.id,
+            position: { x: point.x, y: point.y, z: point.z },
+            grenadeType: "rocket",
+          });
+        }
+        this.activeProjectiles.splice(i, 1);
+        continue;
+      }
 
       if (hitWorldFirst && worldHit) {
         if (isGrenade) {
@@ -2163,7 +2314,7 @@ export class WorldState {
           if (!proj.bounced) {
             proj.bounced = true;
             if (isFrag) {
-              const fuseSec = proj.def.detonationTimerMin > 0 ? proj.def.detonationTimerMin : 1.5;
+              const fuseSec = proj.def.fuseTimerMin > 0 ? proj.def.fuseTimerMin : 0.5;
               proj.fuseTicks = Math.max(1, Math.round(fuseSec * 30));
             } else if (isPlasma && proj.fuseTicks < 0) {
               const speed = Math.hypot(proj.velocity.x, proj.velocity.y, proj.velocity.z);
@@ -2215,7 +2366,7 @@ export class WorldState {
           };
           if (!proj.bounced) {
             proj.bounced = true;
-            const fuseSec = proj.def.detonationTimerMin > 0 ? proj.def.detonationTimerMin : 1.5;
+            const fuseSec = proj.def.fuseTimerMin > 0 ? proj.def.fuseTimerMin : 0.5;
             proj.fuseTicks = Math.max(1, Math.round(fuseSec * 30));
           }
           proj.ageTicks += 1;

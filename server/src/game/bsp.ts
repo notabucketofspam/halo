@@ -190,6 +190,17 @@ export interface ProjectileDef {
   attachedDamageEffect?: DamageEffectDef;
   allowHeadshot?: boolean;
   instantKillHeadshot?: boolean;
+  materialResponseRestitution?: number; // from proj+0x240 material_responses
+}
+
+export interface WeaponTriggerDef {
+  rpsMin: number; // trg+0x04
+  rpsMax: number; // trg+0x08
+  projectilesPerShot: number; // trg+0x6e int16
+  minErr: number; // trg+0x7c (rad)
+  err: number; // trg+0x80 (rad)
+  projectileDatum: number; // trg+0x94
+  projectile?: ProjectileDef;
 }
 
 export interface WeaponDef {
@@ -206,6 +217,7 @@ export interface WeaponDef {
   minErr: number; // trg+0x7c (rad)
   err: number; // trg+0x80 (rad)
   projectileDatum: number; // trg+0x94
+  triggers?: WeaponTriggerDef[]; // all trg[0..n-1] (e.g. Plasma Pistol trg[1] charged bolt)
   meleeDamageDatum: number; // weap+0x394
   meleeDamageEffect?: DamageEffectDef;
   projectile?: ProjectileDef;
@@ -2263,10 +2275,17 @@ export function parseMapEquipment(buf: Buffer): MapEquipmentData {
           const itemClass = readTagFourCC(buf, po + 0x24);
           const itemDatum = buf.readUInt32LE(po + 0x30);
           let itemName = "";
+          let durationSeconds: number | undefined;
           if (itemDatum !== 0 && itemDatum !== 0xffffffff) {
             const itemEntry = readTagEntry(itemDatum & 0xffff);
             if (itemEntry && itemEntry.datum === itemDatum) {
               itemName = itemEntry.name;
+              if (itemClass === "eqip" && itemEntry.metaOff + 0x310 <= buf.length) {
+                const dur = buf.readFloatLE(itemEntry.metaOff + 0x30c);
+                if (Number.isFinite(dur) && dur > 0) {
+                  durationSeconds = dur;
+                }
+              }
             }
           }
           permutations.push({
@@ -2275,6 +2294,7 @@ export function parseMapEquipment(buf: Buffer): MapEquipmentData {
             itemDatum,
             itemName,
             kind: classifyEquipmentTag(itemClass, itemName),
+            ...(durationSeconds !== undefined ? { durationSeconds } : {}),
           });
         }
       }
@@ -2616,6 +2636,44 @@ export function parseMapCombatConfig(buf: Buffer): MapCombatConfig | null {
     damageEffectsByDatum.set(datum, def);
   }
 
+  // Helper to resolve detonation jpt! from an `effe` tag reference (`proj+0x1ac`).
+  // Walks effe -> events (+0x34) -> parts (+0x24) looking for a `jpt!` tag reference at part+0x18.
+  const resolveEffeDamageEffect = (effeDatum: number): DamageEffectDef | undefined => {
+    if (effeDatum === 0 || effeDatum === 0xffffffff) return undefined;
+    const tagIdx = effeDatum & 0xffff;
+    if (tagIdx >= ctx.tagCount) return undefined;
+    const entry = ctx.indexOffset + 0x28 + tagIdx * 0x20;
+    if (readTagId(buf, entry) !== "effe") return undefined;
+    if (buf.readUInt32LE(entry + 0x0c) !== effeDatum) return undefined;
+    const metaOff = ctx.tagPtrToOff(buf.readUInt32LE(entry + 0x14));
+    if (metaOff < 0 || metaOff + 0x40 > buf.length) return undefined;
+    const eventCount = buf.readUInt32LE(metaOff + 0x34);
+    const eventPtr = buf.readUInt32LE(metaOff + 0x38);
+    if (eventCount === 0 || eventCount > 64 || eventPtr === 0) return undefined;
+    const eventBase = ctx.tagPtrToOff(eventPtr);
+    if (eventBase < 0) return undefined;
+    for (let e = 0; e < eventCount; e++) {
+      const eo = eventBase + e * 0x44;
+      if (eo + 0x44 > buf.length) break;
+      const partCount = buf.readUInt32LE(eo + 0x24);
+      const partPtr = buf.readUInt32LE(eo + 0x28);
+      if (partCount === 0 || partCount > 64 || partPtr === 0) continue;
+      const partBase = ctx.tagPtrToOff(partPtr);
+      if (partBase < 0) continue;
+      for (let k = 0; k < partCount; k++) {
+        const po = partBase + k * 0x68;
+        if (po + 0x28 > buf.length) break;
+        const partClass = readTagId(buf, po + 0x18);
+        if (partClass === "jpt!") {
+          const jptDatum = buf.readUInt32LE(po + 0x24);
+          const jpt = damageEffectsByDatum.get(jptDatum);
+          if (jpt) return jpt;
+        }
+      }
+    }
+    return undefined;
+  };
+
   // Pass 2: proj tags
   for (let i = 0; i < ctx.tagCount; i++) {
     const entry = ctx.indexOffset + 0x28 + i * 0x20;
@@ -2632,6 +2690,9 @@ export function parseMapCombatConfig(buf: Buffer): MapCombatConfig | null {
 
     let damageEffect = damageEffectsByDatum.get(impactDamageDatum);
     const attachedDamageEffect = damageEffectsByDatum.get(attachedDamageDatum);
+    if (!damageEffect) {
+      damageEffect = resolveEffeDamageEffect(detonationEffectDatum);
+    }
     if (!damageEffect && name.includes("rocket")) {
       damageEffect =
         damageEffects["weapons\\rocket launcher\\explosion"] ??
@@ -2705,18 +2766,38 @@ export function parseMapCombatConfig(buf: Buffer): MapCombatConfig | null {
     let minErr = 0;
     let err = 0;
     let projectileDatum = 0xffffffff;
+    const triggers: WeaponTriggerDef[] = [];
     const trgCount = buf.readUInt32LE(metaOff + 0x4fc);
     const trgPtr = buf.readUInt32LE(metaOff + 0x500);
     if (trgCount > 0 && trgPtr !== 0) {
-      const trgOff = ctx.tagPtrToOff(trgPtr);
-      if (trgOff >= 0 && trgOff + 0x114 <= buf.length) {
-        rpsMin = readFinite(trgOff + 0x04, 0);
-        rpsMax = readFinite(trgOff + 0x08, 0);
-        const pps = buf.readInt16LE(trgOff + 0x6e);
-        projectilesPerShot = pps > 0 ? pps : 1;
-        minErr = readFinite(trgOff + 0x7c, 0);
-        err = readFinite(trgOff + 0x80, 0);
-        projectileDatum = readTagRefDatum(trgOff + 0x94);
+      const trgBase = ctx.tagPtrToOff(trgPtr);
+      for (let t = 0; t < trgCount; t++) {
+        const trgOff = trgBase + t * 0x114;
+        if (trgOff < 0 || trgOff + 0x114 > buf.length) break;
+        const tRpsMin = readFinite(trgOff + 0x04, 0);
+        const tRpsMax = readFinite(trgOff + 0x08, 0);
+        const tPps = buf.readInt16LE(trgOff + 0x6e);
+        const tProjectilesPerShot = tPps > 0 ? tPps : 1;
+        const tMinErr = readFinite(trgOff + 0x7c, 0);
+        const tErr = readFinite(trgOff + 0x80, 0);
+        const tProjectileDatum = readTagRefDatum(trgOff + 0x94);
+        triggers.push({
+          rpsMin: tRpsMin,
+          rpsMax: tRpsMax,
+          projectilesPerShot: tProjectilesPerShot,
+          minErr: tMinErr,
+          err: tErr,
+          projectileDatum: tProjectileDatum,
+          projectile: projectilesByDatum.get(tProjectileDatum),
+        });
+        if (t === 0) {
+          rpsMin = tRpsMin;
+          rpsMax = tRpsMax;
+          projectilesPerShot = tProjectilesPerShot;
+          minErr = tMinErr;
+          err = tErr;
+          projectileDatum = tProjectileDatum;
+        }
       }
     }
 
@@ -2735,6 +2816,7 @@ export function parseMapCombatConfig(buf: Buffer): MapCombatConfig | null {
       minErr,
       err,
       projectileDatum,
+      triggers,
       meleeDamageDatum,
       meleeDamageEffect: damageEffectsByDatum.get(meleeDamageDatum),
       projectile: projectilesByDatum.get(projectileDatum),
