@@ -133,9 +133,16 @@ export function readTranslationalVelocity(r: BitReader): Vec3 {
 }
 
 /**
- * Encodes `angular_velocity` (48 bits: 3 × 16-bit quantized floats in `[-8.0, +8.0]`).
+ * Encodes `angular_velocity` (matches `FUN_004ef1a0` with config `0x00630ec8`, `[-8.0, +8.0]`):
+ * - 1-bit preset flag = `1` when `(0, 0, 0)` (1 bit total).
+ * - 1-bit preset flag = `0` followed by 3 × 16-bit quantized `[-8.0, +8.0]` (49 bits total).
  */
 export function writeAngularVelocity(w: BitWriter, v: Vec3): void {
+  if (v.x === 0 && v.y === 0 && v.z === 0) {
+    w.writeBit(1);
+    return;
+  }
+  w.writeBit(0);
   const writeAxis = (val: number) => {
     const c = clamp(val, -8.0, 8.0);
     const q = clamp(Math.round(((c + 8.0) / 16.0) * 65535), 0, 65535);
@@ -147,9 +154,12 @@ export function writeAngularVelocity(w: BitWriter, v: Vec3): void {
 }
 
 /**
- * Decodes `angular_velocity` (48 bits: 3 × 16-bit quantized floats in `[-8.0, +8.0]`).
+ * Decodes `angular_velocity` (1 bit for preset `(0, 0, 0)`, or 1 + 48 = 49 bits).
  */
 export function readAngularVelocity(r: BitReader): Vec3 {
+  if (r.readBit() === 1) {
+    return { x: 0, y: 0, z: 0 };
+  }
   const readAxis = () => (r.readUint16() / 65535.0) * 16.0 - 8.0;
   return { x: readAxis(), y: readAxis(), z: readAxis() };
 }

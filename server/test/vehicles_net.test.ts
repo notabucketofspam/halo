@@ -189,6 +189,42 @@ describe("Vehicle Bitstream Codecs (0x05, 0x09, 0x1e, 0x24, 0x28, 0x2a)", () => 
     assertClose(dec.angularVelocity.z, 0.4);
   });
 
+  it("0x1e uses 1-bit preset flag for zero angularVelocity (haloce.exe FUN_004ef1a0)", () => {
+    const pktZero = encodeVehicleCreate1e({
+      definitionIndex: 0xe3d40260,
+      objectIndex: 51,
+      playerIndex: 0,
+      parentObjectIndex: 0,
+      forward: { x: 1, y: 0, z: 0 },
+      up: { x: 0, y: 0, z: 1 },
+      angularVelocity: { x: 0, y: 0, z: 0 },
+      field8: 0,
+      position: { x: 96.5, y: -155.0, z: 1.5 },
+      velocity: { x: 0, y: 0, z: 0 },
+    });
+    const pktNonZero = encodeVehicleCreate1e({
+      definitionIndex: 0xe3d40260,
+      objectIndex: 51,
+      playerIndex: 0,
+      parentObjectIndex: 0,
+      forward: { x: 1, y: 0, z: 0 },
+      up: { x: 0, y: 0, z: 1 },
+      angularVelocity: { x: 0.1, y: 0, z: 0 },
+      field8: 0,
+      position: { x: 96.5, y: -155.0, z: 1.5 },
+      velocity: { x: 0, y: 0, z: 0 },
+    });
+    // Zero preset saves 48 bits (6 bytes)
+    assert.equal(pktNonZero.length - pktZero.length, 6);
+    const dec = decodeVehicleCreate1e(pktZero);
+    assert.ok(dec);
+    assert.deepEqual(dec.angularVelocity, { x: 0, y: 0, z: 0 });
+    assertClose(dec.position.x, 96.5, 1e-3);
+    assertClose(dec.position.y, -155.0, 1e-3);
+    assertClose(dec.position.z, 1.5, 1e-3);
+    assert.deepEqual(dec.velocity, { x: 0, y: 0, z: 0 });
+  });
+
   it("0x24 (local player vehicle physics update) round-trips all 8 fields", () => {
     const pkt = encodeLocalPlayerVehicleUpdate24({
       localSeq: 19,

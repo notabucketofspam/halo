@@ -637,7 +637,7 @@ Numeric rejection codes are **not** placed inside GT2 close packets. Instead, th
 | `real` | `32` bits | IEEE-754 single-precision float. |
 | `time` | `32` bits | Delta-suppressed raw 32-bit tick/time value (0 bits if unchanged). |
 | `translational_velocity` | `1`b preset / `1+48`b (or `48`b) | **Verified via `FUN_004ef1a0` (`0x00630e60`):** When `param_2 == 0` (no baseline, e.g. `0x1d`, `0x05` full-sync): **1-bit zero-preset prefix** (`1` = `(0,0,0)` in 1 bit total; `0` + 3 × 16-bit quantized floats in `[-100.0, +100.0]` = **49 bits**: `val = (q / 65535.0) * 200.0 - 100.0`). When `param_2 != 0` (baseline present): **no preset bit** — reads 3 × 16-bit quantized floats directly (`48` bits). |
-| `angular_velocity` | `48` bits | 3 × 16-bit quantized floats, range `[-8.0, +8.0]`: `val = (q / 65535.0) * 16.0 - 8.0`. |
+| `angular_velocity` | `1` or `49` bits | Preset-flagged (`FUN_004ef1a0`, config `0x00630ec8`): `1`-bit flag = `1` for zero preset `(0, 0, 0)` (`1` bit total); `0` followed by 3 × 16-bit quantized floats, range `[-8.0, +8.0]`: `val = (q / 65535.0) * 16.0 - 8.0` (`49` bits total). |
 | `vector2d` | `64` bits | 2 × 32-bit IEEE-754 floats. |
 | `locality_reference_position` | `75`b abs / `1+30`b delta | Global bounds `[-5000.0, +5000.0]`. If `baseline == NULL`: no flag, 3 × **25-bit** unsigned (`val = (q / 33554431.0) * 10000.0 - 5000.0`). If `baseline != NULL`: **1-bit** `is_absolute` flag (`1` = 3 × 25b abs, `0` = delta). Delta mode: 3 × (`1`-bit sign `1`=neg + **9-bit** magnitude, radius `8.0f`: `delta = ±(q / 511.0) * 8.0`). Write skips if Euclidean delta `<= 0.01f`. |
 | `point3d` / `vector3d` | `96` bits | 3 × 32-bit IEEE-754 floats. |
@@ -771,9 +771,9 @@ Numeric rejection codes are **not** placed inside GT2 close packets. Instead, th
 ### 5.4 Player, Roster & Vehicle Updates (`0x07`–`0x0a`, `0x0d`, `0x1a`, `0x21`–`0x2a`)
 
 - **`0x07` (Player Add / Sync, `77`b):** `[integer_small (machine slot), integer_large (player datum), player_index, integer_large (player info)]`
-- **`0x08` (Player Unit / Vehicle / Weapon Bind):** `[player_index, object_index (biped), integer_large, object_index (parent/vehicle), integer_medium, object_index × 4 (weapon slots), integer_medium (active weapon idx), integer_medium × 2]`
+- **`0x08` (Player Unit / Vehicle / Weapon Bind):** `[player_index, object_index (biped), integer_large, object_index (parent/vehicle), integer_medium, object_index × 4 (weapon slots), integer_medium (active weapon idx), integer_medium × 2]` — In `haloce.exe` `FUN_0047a7b0`, each weapon `object_index` must already exist on the client (send `0x20` creates **before** `0x08`, then `0x1b` to activate).
 - **`0x09` (Unit Vehicle Enter / Exit, `10`b):** `[object_index, boolean (is_exiting)]`
-- **`0x0a` (Player / Unit Action Event, `87`b):** `[player_index, integer_large (sub-param), object_index (target), integer_medium (action type: 5=use, 6=swap, 7=pickup, 8/9=enter vehicle, 11=flip), integer_medium (seat/sub-param), object_index (secondary/replaced weapon)]`
+- **`0x0a` (Player / Unit Action Event, `87`b):** `[player_index, integer_large (sub-param), object_index (target), integer_medium (action type: 5=use, 6=swap, 7=pickup, 8/9=enter vehicle, 11=flip), integer_medium (seat/sub-param), object_index (secondary/replaced weapon)]` — In `haloce.exe` `FUN_0047ba50`, `sub-param == 0` dispatches to `FUN_0047bee0` (cases `5, 8, 9, 10, 11`), while `sub-param != 0` dispatches to `FUN_0047bd80` (weapon swap/pickup cases `6, 7`).
 - **`0x0d` (Client Input Update, `H_0D`):** `[update_tick_count (5b), control_flags (10b), real (yaw), real (pitch), digital_throttle (4b), fixed_width_1bit (1b), fixed_width_weapon_index (3b), fixed_width_grenade_index (2b), integer_medium (16b)]`
 - **`0x1a` (Player Team Change):** `[integer_small, integer_small]`
 - **`0x21` (Server Info & Initial Roster, 11 fields):**

@@ -456,8 +456,8 @@ function flushWorldEvents(): void {
     }
     const netPlayerIndex = ev.playerIndex + 1;
     if (ev.type === "item_picked_up") {
-      broadcastReliable(encodeObjectDelete00(ev.itemObjectId));
       if (ev.itemClass === "eqip") {
+        broadcastReliable(encodeObjectDelete00(ev.itemObjectId));
         const pickerSlot = getReadySlots().find((s) => s.index === ev.playerIndex);
         if (pickerSlot) {
           const pickerPeer = peers.get(pickerSlot.peerId);
@@ -470,14 +470,18 @@ function flushWorldEvents(): void {
           );
         }
       } else {
-        broadcastReliable(
-          encodePlayerActionEvent0a({
-            playerIndex: netPlayerIndex,
-            actionType: ev.isSwap ? ACTION_EVENT_WEAPON_SWAP : ACTION_EVENT_PICKUP,
-            targetObjectIndex: ev.itemObjectId,
-            secondaryObjectIndex: ev.replacedWeaponObjectId ?? NETWORK_OBJECT_INDEX_NONE,
-          }),
-        );
+        if (!ev.isSwap) {
+          broadcastReliable(
+            encodePlayerActionEvent0a({
+              playerIndex: netPlayerIndex,
+              subParam: 1,
+              actionType: ACTION_EVENT_PICKUP,
+              targetObjectIndex: ev.itemObjectId,
+              secondaryObjectIndex: NETWORK_OBJECT_INDEX_NONE,
+            }),
+          );
+        }
+        broadcastReliable(encodeObjectDelete00(ev.itemObjectId));
       }
     } else if (ev.type === "speed_multiplier_changed") {
       const p = world.getPlayer(ev.playerIndex);
@@ -534,9 +538,26 @@ function flushWorldEvents(): void {
         }),
       );
     } else if (ev.type === "weapon_swapped") {
+      const swapper = world.getPlayer(ev.playerIndex);
+      const newWeapon = swapper?.weapons.find((w) => w.objectIndex === ev.weaponObjectId);
+      if (swapper && newWeapon) {
+        broadcastReliable(
+          encodeWeaponCreate20({
+            definitionIndex: newWeapon.definitionIndex,
+            objectIndex: newWeapon.objectIndex,
+            playerIndex: netPlayerIndex,
+            parentObjectIndex: swapper.objectIndex,
+            position: swapper.position,
+            velocity: { x: 0, y: 0, z: 0 },
+            roundsLoaded: newWeapon.roundsLoaded,
+            roundsReserve: newWeapon.roundsReserve,
+          }),
+        );
+      }
       broadcastReliable(
         encodePlayerActionEvent0a({
           playerIndex: netPlayerIndex,
+          subParam: 1,
           actionType: ACTION_EVENT_WEAPON_SWAP,
           targetObjectIndex: ev.weaponObjectId,
           secondaryObjectIndex: ev.replacedWeaponObjectId,
@@ -572,7 +593,7 @@ function flushWorldEvents(): void {
           definitionIndex: ev.definitionIndex,
           objectIndex: ev.projectileId & 0x1ff,
           playerIndex: netPlayerIndex,
-          parentObjectIndex: ev.objectIndex,
+          parentObjectIndex: NETWORK_OBJECT_INDEX_NONE,
           position: ev.position,
           velocity: ev.velocity,
         }),
@@ -706,6 +727,11 @@ function flushWorldEvents(): void {
           grenades: respawned?.grenadeCounts ?? { frag: 2, plasma: 2 },
         }),
       );
+      // Create starting weapons (0x20) BEFORE binding them via 0x08 (FUN_0047a7b0),
+      // then activate the primary weapon via 0x1b (FUN_005714b0).
+      if (respawned) {
+        sendPlayerWeaponCreates((pkt) => broadcastReliable(pkt), respawned);
+      }
       const weaponBind = respawned ? buildWeaponBindFields(respawned) : undefined;
       broadcastReliable(
         encodePlayerUnitBind08({
@@ -716,7 +742,15 @@ function flushWorldEvents(): void {
         }),
       );
       if (respawned) {
-        sendPlayerWeapons((pkt) => broadcastReliable(pkt), respawned);
+        sendPlayerActiveWeapon1b((pkt) => broadcastReliable(pkt), respawned);
+        const respawnSlot = getReadySlots().find((s) => s.index === ev.playerIndex);
+        if (respawnSlot) {
+          const respawnPeer = peers.get(respawnSlot.peerId);
+          respawnPeer?.sendUnreliablePayload(
+            encodeLocalPlayerPos23(respawned.localSeq, respawned.updateId, respawned.position),
+          );
+          respawned.localSeq = (respawned.localSeq + 1) & 0x1f;
+        }
       }
     }
   }
@@ -749,7 +783,7 @@ function buildWeaponBindFields(p: PlayerWorldState): {
   return { weaponObjectIndices, activeWeaponIndex };
 }
 
-function sendPlayerWeapons(send: (payload: Buffer) => void, p: PlayerWorldState): void {
+function sendPlayerWeaponCreates(send: (payload: Buffer) => void, p: PlayerWorldState): void {
   const netPlayerIndex = p.playerIndex + 1;
   for (const w of p.weapons) {
     sendSnapshotPacket(
@@ -767,6 +801,9 @@ function sendPlayerWeapons(send: (payload: Buffer) => void, p: PlayerWorldState)
       }),
     );
   }
+}
+
+function sendPlayerActiveWeapon1b(send: (payload: Buffer) => void, p: PlayerWorldState): void {
   const active = p.weapons[p.weaponIndex];
   if (active) {
     sendSnapshotPacket(
@@ -817,6 +854,9 @@ function sendPlayerSpawnBundle(
     );
   }
   if (maxSteps >= 6) {
+    // Create starting weapons (0x20) BEFORE binding them via 0x08 (FUN_0047a7b0),
+    // then activate the primary weapon via 0x1b (FUN_005714b0).
+    sendPlayerWeaponCreates(send, p);
     const weaponBind = buildWeaponBindFields(p);
     sendSnapshotPacket(
       send,
@@ -828,7 +868,7 @@ function sendPlayerSpawnBundle(
         activeWeaponIndex: weaponBind.activeWeaponIndex,
       }),
     );
-    sendPlayerWeapons(send, p);
+    sendPlayerActiveWeapon1b(send, p);
   }
 }
 
@@ -864,7 +904,8 @@ function handleBitstreamGamePayload(peer: Gt2PeerSession, payload: Buffer): void
       );
     }
     world.applyInput(slot.index, input);
-    const self = world.stepPlayer(slot.index);
+    const playerState = world.getPlayer(slot.index);
+    const self = playerState && !playerState.dead ? world.stepPlayer(slot.index) : playerState;
     flushWorldEvents();
     if (self && cli.snapshotSteps >= 7) {
       const pos23 = world.consumeLocalPos23Update(slot.index);
@@ -1318,6 +1359,7 @@ const simTimer = setInterval(() => {
   if (ready.length === 0) {
     return;
   }
+  world.stepRespawns();
   world.stepVehicles();
   world.stepProjectiles();
   world.stepEquipmentSpawners();

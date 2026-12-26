@@ -1092,6 +1092,9 @@ export class WorldState {
     for (let attempt = 0; attempt < MAX_OBJECT_INDEX; attempt++) {
       const idx = this.nextObjectIndex;
       this.nextObjectIndex = (this.nextObjectIndex + 1) % MAX_OBJECT_INDEX;
+      if (idx === 0) {
+        continue;
+      }
       if (!this.usedObjectIndices.has(idx)) {
         this.usedObjectIndices.add(idx);
         return idx;
@@ -2317,7 +2320,7 @@ export class WorldState {
     const eye = this.getPlayerEyePosition(p);
     const dir = this.aimNormal(p);
     const proj: ActiveProjectile = {
-      id: this.nextProjectileId++,
+      id: this.allocateObjectIndex(),
       ownerIndex: p.playerIndex,
       def,
       position: { x: eye.x, y: eye.y, z: eye.z },
@@ -2686,6 +2689,7 @@ export class WorldState {
             position: { x: proj.position.x, y: proj.position.y, z: proj.position.z },
             grenadeType: "plasma",
           });
+          this.freeObjectIndex(proj.id);
           this.activeProjectiles.splice(i, 1);
         }
         continue;
@@ -2718,6 +2722,7 @@ export class WorldState {
             position: { x: proj.position.x, y: proj.position.y, z: proj.position.z },
             grenadeType: "plasma",
           });
+          this.freeObjectIndex(proj.id);
           this.activeProjectiles.splice(i, 1);
         }
         continue;
@@ -2733,6 +2738,7 @@ export class WorldState {
             position: { x: proj.position.x, y: proj.position.y, z: proj.position.z },
             grenadeType: isPlasma ? "plasma" : "frag",
           });
+          this.freeObjectIndex(proj.id);
           this.activeProjectiles.splice(i, 1);
           continue;
         }
@@ -4006,6 +4012,24 @@ export class WorldState {
           instantKill: true,
         });
       }
+    }
+  }
+
+  /**
+   * Decrements `respawnTimer` for all dead players and respawns those whose timer expires.
+   * Called from the 30 Hz server loop so clients that stop sending `0x0d` while dead still respawn.
+   */
+  stepRespawns(): void {
+    for (const p of this.players.values()) {
+      if (!p.dead) {
+        continue;
+      }
+      p.respawnTimer -= 1;
+      if (p.respawnTimer <= 0) {
+        this.respawnPlayer(p);
+      }
+      p.inputTickCounter += 1;
+      p.remoteSeq = (p.remoteSeq + 1) & 0x0f;
     }
   }
 

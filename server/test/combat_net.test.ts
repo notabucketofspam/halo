@@ -147,6 +147,26 @@ describe("Combat Bitstream Codecs (0x03, 0x0a, 0x1b, 0x1f, 0x20)", () => {
     assert.ok(Math.abs(decoded.angularVelocity.z - 0.5) < 0.01);
   });
 
+  it("0x1f encodes free-flight grenade with zero angularVelocity preset (1b) and NONE parent", () => {
+    const pkt = encodeItemCreate1f({
+      definitionIndex: 0xe7aa0636,
+      objectIndex: 120,
+      playerIndex: 1,
+      parentObjectIndex: 0,
+      position: { x: 98.5, y: -157.5, z: 2.3 },
+      velocity: { x: 0.33, y: 0.0, z: 0.05 },
+      angularVelocity: { x: 0, y: 0, z: 0 },
+    });
+    const decoded = decodeItemCreate1f(pkt);
+    assert.ok(decoded);
+    assert.equal(decoded.definitionIndex, 0xe7aa0636);
+    assert.equal(decoded.objectIndex, 120);
+    assert.equal(decoded.parentObjectIndex, 0);
+    assert.deepEqual(decoded.angularVelocity, { x: 0, y: 0, z: 0 });
+    assert.ok(Math.abs(decoded.position.x - 98.5) < 1e-4);
+    assert.ok(Math.abs(decoded.velocity!.x - 0.33) < 0.01);
+  });
+
   it("0x20 (weapon create) round-trips all 16 fields", () => {
     const pkt = encodeWeaponCreate20({
       definitionIndex: 0xe34d01d9,
@@ -289,6 +309,8 @@ describe("WorldState Combat Lifecycle Events & Attacker Attribution", () => {
     p.grenadeIndex = 0;
     const frag = world.throwGrenade(p);
     assert.ok(frag);
+    assert.notEqual(frag.id, p.objectIndex);
+    assert.ok(frag.id >= 1 && frag.id < 511);
     let events = world.drainEvents();
     const thrown = events.find((e) => e.type === "grenade_thrown");
     assert.ok(thrown && thrown.type === "grenade_thrown");
@@ -314,5 +336,29 @@ describe("WorldState Combat Lifecycle Events & Attacker Attribution", () => {
     assert.equal(p.deaths, 1);
     assert.equal(p.suicides, 1);
     assert.equal(p.kills, 0);
+  });
+
+  it("stepRespawns decrements respawnTimer and emits respawned without 0x0d input", () => {
+    const world = new WorldState(null, { respawnDelayTicks: 30 });
+    const p = world.spawnPlayer(0, "Respawner", 0);
+    const oldObjIdx = p.objectIndex;
+    world.applyDamage(p, 500, { cause: "grenade", instantKill: true });
+    assert.equal(p.dead, true);
+    world.drainEvents();
+
+    const waitTicks = p.respawnTimer;
+    assert.ok(waitTicks > 0);
+    for (let i = 0; i < waitTicks - 1; i++) {
+      world.stepRespawns();
+      assert.equal(p.dead, true);
+    }
+    world.stepRespawns();
+    assert.equal(p.dead, false);
+    assert.notEqual(p.objectIndex, oldObjIdx);
+    const events = world.drainEvents();
+    const resp = events.find((e) => e.type === "respawned");
+    assert.ok(resp && resp.type === "respawned");
+    assert.equal(resp.oldObjectIndex, oldObjIdx);
+    assert.equal(resp.newObjectIndex, p.objectIndex);
   });
 });
