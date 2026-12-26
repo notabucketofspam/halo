@@ -3453,3 +3453,97 @@ describe("Phase 3: Climbable Surfaces / Ladders (surface.flags & 0x04)", () => {
     }
   });
 });
+
+describe("Phase 3: Teleporters (FUN_0045cf60)", () => {
+  it("enforces 0.5 wu trigger sphere, applies dst.facing - src.facing, and preserves velocity", () => {
+    const src = { index: 0, x: 10, y: 0, z: 0, facing: 0.5, type: 6, channel: 0 };
+    const dst = { index: 1, x: 50, y: 20, z: 5, facing: 2.0, type: 7, channel: 0 };
+    const world = new WorldState(null, { teleporters: [src, dst] });
+    const p = world.spawnPlayer(0, "Chief", 0);
+    p.floorZ = 0;
+    p.position = { x: 10.6, y: 0, z: 0 }; // 0.6 wu away (outside 0.5 wu sphere)
+    p.yaw = 1.0;
+    p.vx = 0.05;
+    p.vy = -0.02;
+    p.vz = 0.03;
+    p.airborne = true;
+
+    world.tick();
+    assert.ok(p.position.x < 20, "should not teleport outside 0.5 wu trigger sphere");
+
+    // Move inside 0.5 wu sphere
+    p.position = { x: 10.4, y: 0, z: 0 };
+    p.vx = 0.05;
+    p.vy = -0.02;
+    p.vz = 0.03;
+    p.yaw = 1.0;
+    p.airborne = true;
+    const preTickVx = p.vx;
+    const preTickVy = p.vy;
+
+    world.tick();
+    assert.equal(p.position.x, Math.fround(dst.x));
+    assert.equal(p.position.y, Math.fround(dst.y));
+    assert.equal(p.position.z, Math.fround(dst.z));
+    assert.ok(Math.abs(p.yaw - (1.0 + (dst.facing - src.facing))) < 1e-5, `yaw=${p.yaw}`);
+    // Velocity is only stepped by normal airborne accel (not zeroed by teleport)
+    assert.ok(p.vx > 0.04 && p.vx <= preTickVx, `teleport must preserve vx, got ${p.vx}`);
+    assert.ok(p.vy < -0.01 && p.vy >= preTickVy, `teleport must preserve vy, got ${p.vy}`);
+    assert.equal(p.airborne, true, "teleport must preserve airborne");
+  });
+
+  it("prevents immediate bounce-back on two-way teleporters until player moves > 1.0 wu away", () => {
+    const flags = [
+      { index: 0, x: 0, y: 0, z: 0, facing: 0, type: 6, channel: 0 },
+      { index: 1, x: 20, y: 0, z: 0, facing: 0, type: 7, channel: 0 },
+      { index: 2, x: 20.1, y: 0, z: 0, facing: Math.PI, type: 6, channel: 1 },
+      { index: 3, x: 0.1, y: 0, z: 0, facing: Math.PI, type: 7, channel: 1 },
+    ];
+    const world = new WorldState(null, { teleporters: flags });
+    const p = world.spawnPlayer(0, "Chief", 0);
+    p.floorZ = 0;
+    p.position = { x: 0, y: 0, z: 0 };
+
+    // Tick 1: teleport 0 -> 1; nearest return entrance is index 2 (0.1 wu <= 1.0 wu)
+    world.tick();
+    assert.equal(p.position.x, 20);
+    assert.equal(p.lastTeleportFlag, 2);
+
+    // Tick 2: still standing on exit / return entrance -> must NOT bounce back
+    world.tick();
+    assert.equal(p.position.x, 20);
+    assert.equal(p.lastTeleportFlag, 2);
+
+    // Move > 1.0 wu away from return entrance (index 2 at x=20.1)
+    p.position = { x: 21.5, y: 0, z: 0 };
+    world.tick();
+    assert.equal(p.lastTeleportFlag, -1);
+
+    // Re-enter return entrance (index 2) -> teleports back to index 3
+    p.position = { x: 20.1, y: 0, z: 0 };
+    world.tick();
+    assert.equal(p.position.x, Math.fround(0.1));
+    assert.equal(p.lastTeleportFlag, 0);
+  });
+
+  it("blocks teleportation when another player occupies the exit pad (no telefrag)", () => {
+    const src = { index: 0, x: 0, y: 0, z: 0, facing: 0, type: 6, channel: 0 };
+    const dst = { index: 1, x: 30, y: 0, z: 0, facing: 0, type: 7, channel: 0 };
+    const world = new WorldState(null, { teleporters: [src, dst] });
+    const p0 = world.spawnPlayer(0, "Traveler", 0);
+    const p1 = world.spawnPlayer(1, "Blocker", 1);
+    p0.floorZ = 0;
+    p1.floorZ = 0;
+    p0.position = { x: 0, y: 0, z: 0 };
+    p1.position = { x: 30, y: 0, z: 0 };
+
+    world.tick();
+    assert.equal(p0.position.x, 0, "blocked exit must prevent teleportation");
+    assert.equal(p1.position.x, 30, "blocker must not be moved or telefragged");
+
+    // Move blocker off the exit pad -> teleport now succeeds
+    p1.position = { x: 31, y: 0, z: 0 };
+    world.tick();
+    assert.equal(p0.position.x, 30);
+  });
+});

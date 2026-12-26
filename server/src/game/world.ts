@@ -6,12 +6,15 @@
 import { CONTROL_FLAG_CROUCH, CONTROL_FLAG_JUMP, type DigitalThrottle, type Vec3 } from "../net/codecs.js";
 import {
   DEFAULT_BIPED_PHYSICS_CONFIG,
+  NETGAME_FLAG_TELEPORT_FROM,
+  NETGAME_FLAG_TELEPORT_TO,
   SURFACE_FLAG_CLIMBABLE,
   type BipedPhysicsConfig,
   type FloorSample,
   type MapSpawnPoint,
   type PillHit,
   type SbspFloorSampler,
+  type TeleporterFlag,
 } from "./bsp.js";
 import type { DecodedClientInput0d } from "./messages.js";
 
@@ -140,6 +143,7 @@ export interface PlayerWorldState {
   landingDuration: number; // obj+0x4d1: recovery duration in ticks
   jumpTimer: number; // ticks since last jump takeoff; must be > 5 to jump
   wasJumpPressed: boolean;
+  lastTeleportFlag: number; // player+0x70: netgame_flags index (-1 = cleared)
   yaw: number;
   pitch: number;
   digitalThrottle: DigitalThrottle;
@@ -159,6 +163,7 @@ export interface PlayerWorldState {
 export interface WorldStateOptions {
   spawnPoints?: readonly MapSpawnPoint[];
   physicsConfig?: Partial<BipedPhysicsConfig>;
+  teleporters?: readonly TeleporterFlag[];
 }
 
 export class WorldState {
@@ -170,6 +175,7 @@ export class WorldState {
   private readonly floorSampler: SbspFloorSampler | null;
   private readonly spawnPoints: readonly MapSpawnPoint[];
   private readonly hasMapSpawns: boolean;
+  private readonly teleporters: readonly TeleporterFlag[];
   readonly physics: BipedPhysicsConfig;
   private readonly groundAccelPerTick: number;
   private readonly sneakAccelPerTick: number;
@@ -182,6 +188,7 @@ export class WorldState {
 
   constructor(floorSampler: SbspFloorSampler | null = null, options: WorldStateOptions = {}) {
     this.floorSampler = floorSampler;
+    this.teleporters = options.teleporters ?? floorSampler?.teleporters ?? [];
     const explicitSpawns = options.spawnPoints;
     const samplerSpawns = floorSampler?.spawnPoints;
     if (explicitSpawns && explicitSpawns.length > 0) {
@@ -289,6 +296,7 @@ export class WorldState {
       landingDuration: 0,
       jumpTimer: JUMP_COOLDOWN_TICKS + 1,
       wasJumpPressed: false,
+      lastTeleportFlag: -1,
       yaw: this.hasMapSpawns ? spawnPt.facing : 0,
       pitch: 0,
       digitalThrottle: { forward: false, back: false, left: false, right: false },
@@ -809,6 +817,9 @@ export class WorldState {
     }
     p.wasJumpPressed = jumpPressed;
 
+    // Teleporter update (`FUN_0045cf60`, docs/physics/08_teleporters.md §4.5)
+    this.updatePlayerTeleporters(p);
+
     p.inputTickCounter += 1;
     p.remoteSeq = (p.remoteSeq + 1) & 0x0f;
 
@@ -836,6 +847,112 @@ export class WorldState {
     }
 
     return p;
+  }
+
+  /**
+   * Per-tick teleporter update matching retail `haloceded.exe` `FUN_0045cf60`
+   * (`docs/physics/08_teleporters.md` §4.5).
+   */
+  private updatePlayerTeleporters(p: PlayerWorldState): void {
+    const flags = this.teleporters;
+    if (flags.length === 0) {
+      return;
+    }
+
+    // 1. Spatial clearance (1.0 wu sphere): clear lastTeleportFlag once player leaves.
+    if (p.lastTeleportFlag !== -1) {
+      const prev = flags.find((f) => f.index === p.lastTeleportFlag);
+      if (!prev) {
+        p.lastTeleportFlag = -1;
+      } else {
+        const dx = p.position.x - prev.x;
+        const dy = p.position.y - prev.y;
+        const dz = p.position.z - prev.z;
+        if (dx * dx + dy * dy + dz * dz > 1.0) {
+          p.lastTeleportFlag = -1;
+        }
+      }
+    }
+
+    // 2. Entrance trigger (0.5 wu 3D sphere, distSq <= 0.25): first type === 6 match.
+    let src: TeleporterFlag | null = null;
+    for (let i = 0; i < flags.length; i++) {
+      const f = flags[i];
+      if (f.type !== NETGAME_FLAG_TELEPORT_FROM) {
+        continue;
+      }
+      const dx = p.position.x - f.x;
+      const dy = p.position.y - f.y;
+      const dz = p.position.z - f.z;
+      if (dx * dx + dy * dy + dz * dz <= 0.25) {
+        src = f;
+        break;
+      }
+    }
+    if (!src || src.index === p.lastTeleportFlag) {
+      return;
+    }
+
+    // 3. Exit lookup: first type === 7 flag with matching channel.
+    let dst: TeleporterFlag | null = null;
+    for (let i = 0; i < flags.length; i++) {
+      const f = flags[i];
+      if (f.type === NETGAME_FLAG_TELEPORT_TO && f.channel === src.channel) {
+        dst = f;
+        break;
+      }
+    }
+    if (!dst) {
+      return;
+    }
+
+    // 4. Exit occupancy check (no telefrag): cylinder/capsule overlap against other players.
+    const r = this.physics.bipedRadius;
+    const minDistHorizSq = (2 * r) * (2 * r);
+    const pHeight = Math.fround(
+      this.physics.standingHeight +
+        Math.fround(this.physics.crouchHeight - this.physics.standingHeight) * p.crouchScale,
+    );
+    for (const other of this.players.values()) {
+      if (other.playerIndex === p.playerIndex) {
+        continue;
+      }
+      const dx = other.position.x - dst.x;
+      const dy = other.position.y - dst.y;
+      if (dx * dx + dy * dy > minDistHorizSq) {
+        continue;
+      }
+      const oHeight = Math.fround(
+        this.physics.standingHeight +
+          Math.fround(this.physics.crouchHeight - this.physics.standingHeight) * other.crouchScale,
+      );
+      if (other.position.z + oHeight >= dst.z && dst.z + pHeight >= other.position.z) {
+        return; // Blocked exit: do not telefrag
+      }
+    }
+
+    // 5. Teleport & facing delta; preserve velocity, airborne, ground normal, landingType.
+    p.position.x = Math.fround(dst.x);
+    p.position.y = Math.fround(dst.y);
+    p.position.z = Math.fround(dst.z);
+    p.yaw = Math.fround(p.yaw + (dst.facing - src.facing));
+
+    // 6. Anti-loop record (1.0 wu sphere): first type === 6 flag within distSq <= 1.0 of dst.
+    let nearestReturn = -1;
+    for (let i = 0; i < flags.length; i++) {
+      const f = flags[i];
+      if (f.type !== NETGAME_FLAG_TELEPORT_FROM) {
+        continue;
+      }
+      const dx = dst.x - f.x;
+      const dy = dst.y - f.y;
+      const dz = dst.z - f.z;
+      if (dx * dx + dy * dy + dz * dz <= 1.0) {
+        nearestReturn = f.index;
+        break;
+      }
+    }
+    p.lastTeleportFlag = nearestReturn;
   }
 
   /**

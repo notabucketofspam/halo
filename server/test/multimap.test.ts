@@ -428,4 +428,56 @@ describe("Multi-map physics, collision, and spawn-point validation", () => {
       }
     }
   });
+
+  it("parses exact scnr+0x378 teleporter counts and simulates teleportation on retail maps", () => {
+    const expected: Array<[string, number]> = [
+      ["bloodgulch.map", 2],
+      ["wizard.map", 4],
+      ["chillout.map", 3],
+      ["putput.map", 30],
+    ];
+    for (const [file, expectedCount] of expected) {
+      const fullPath = path.join(mapsDir, file);
+      if (!fs.existsSync(fullPath)) continue;
+      const data = loadMapPhysicsData(fullPath);
+      assert.equal(
+        data.teleporterPairs.length,
+        expectedCount,
+        `${file}: expected ${expectedCount} teleporter pairs, got ${data.teleporterPairs.length}`,
+      );
+    }
+
+    for (const file of ["bloodgulch.map", "wizard.map"]) {
+      const fullPath = path.join(mapsDir, file);
+      if (!fs.existsSync(fullPath)) continue;
+      const sampler = SbspFloorSampler.fromMapFile(fullPath);
+      assert.ok(sampler.teleporterPairs.length > 0);
+      const pair = sampler.teleporterPairs[0];
+      const world = new WorldState(sampler);
+      const p = world.spawnPlayer(0, "Porter", 0);
+      p.position = { x: pair.src.x, y: pair.src.y, z: pair.src.z };
+      p.floorZ = pair.src.z;
+      p.vx = 0;
+      p.vy = 0;
+      p.vz = 0;
+      p.airborne = false;
+
+      world.tick();
+      assert.equal(p.position.x, Math.fround(pair.dst.x), `${file}: teleport x mismatch`);
+      assert.equal(p.position.y, Math.fround(pair.dst.y), `${file}: teleport y mismatch`);
+      assert.equal(p.position.z, Math.fround(pair.dst.z), `${file}: teleport z mismatch`);
+
+      if (file === "wizard.map") {
+        assert.notEqual(
+          p.lastTeleportFlag,
+          -1,
+          "wizard.map: expected lastTeleportFlag set for two-way anti-loop",
+        );
+        // Stay on exit pad for another tick; must not bounce back
+        world.tick();
+        assert.equal(p.position.x, Math.fround(pair.dst.x), "wizard.map: bounced back immediately");
+        assert.equal(p.position.y, Math.fround(pair.dst.y), "wizard.map: bounced back immediately");
+      }
+    }
+  });
 });

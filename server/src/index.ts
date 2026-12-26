@@ -177,7 +177,7 @@ const pendingChallenges = new Map<string, Buffer>();
 const floorSampler = tryLoadMapFloorSampler(serverInfo.mapname);
 if (floorSampler) {
   console.log(
-    `[BSP] Loaded ${serverInfo.mapname} (${floorSampler.triangleCount} floor tris, ${floorSampler.spawnPoints.length} spawns, physics=${floorSampler.physicsConfig ? "map" : "default"})`,
+    `[BSP] Loaded ${serverInfo.mapname} (${floorSampler.triangleCount} floor tris, ${floorSampler.spawnPoints.length} spawns, ${floorSampler.teleporterPairs.length} teleporters, physics=${floorSampler.physicsConfig ? "map" : "default"})`,
   );
 } else {
   console.log(`[BSP] No floor sampler found for ${serverInfo.mapname}; using flat spawn floorZ`);

@@ -115,10 +115,30 @@ export const DEFAULT_BIPED_PHYSICS_CONFIG: BipedPhysicsConfig = {
   slopeUpMax: Math.fround(0.70710677),
 };
 
+export const NETGAME_FLAG_TELEPORT_FROM = 6;
+export const NETGAME_FLAG_TELEPORT_TO = 7;
+
+export interface TeleporterFlag {
+  index: number; // original netgame_flags index
+  x: number; // +0x00 float32
+  y: number; // +0x04 float32
+  z: number; // +0x08 float32
+  facing: number; // +0x0c float32 yaw (radians)
+  type: number; // +0x10 int16 (6 = teleport_from, 7 = teleport_to)
+  channel: number; // +0x12 int16 team_index / pairing ID
+}
+
+export interface TeleporterPair {
+  src: TeleporterFlag;
+  dst: TeleporterFlag;
+}
+
 export interface MapPhysicsData {
   sampler: SbspFloorSampler;
   spawnPoints: MapSpawnPoint[];
   physicsConfig: BipedPhysicsConfig | null;
+  teleporters: TeleporterFlag[];
+  teleporterPairs: TeleporterPair[];
 }
 
 interface FloorTri {
@@ -1368,6 +1388,88 @@ export function parseMapSpawnPoints(buf: Buffer): MapSpawnPoint[] {
 }
 
 /**
+ * Parses `scnr+0x378` `netgame_flags` reflexive (entry stride `0x94` = 148 bytes)
+ * and keeps all `type === 6` (`teleport_from`) and `type === 7` (`teleport_to`) flags
+ * with their original index.
+ * Returns an empty array if the buffer is not a valid Halo CE scenario map or has no teleporters.
+ */
+export function parseMapTeleporters(buf: Buffer): TeleporterFlag[] {
+  const ctx = getMapTagContext(buf);
+  if (!ctx) {
+    return [];
+  }
+  if (ctx.scnrMetaOff + 0x380 > buf.length) {
+    return [];
+  }
+  const count = buf.readInt32LE(ctx.scnrMetaOff + 0x378);
+  const ptr = buf.readUInt32LE(ctx.scnrMetaOff + 0x37c);
+  if (count <= 0 || ptr === 0) {
+    return [];
+  }
+  const baseOff = ctx.tagPtrToOff(ptr);
+  const STRIDE = 0x94;
+  if (baseOff < 0 || baseOff + STRIDE > buf.length) {
+    return [];
+  }
+  const flags: TeleporterFlag[] = [];
+  for (let i = 0; i < count; i++) {
+    const o = baseOff + i * STRIDE;
+    if (o + STRIDE > buf.length) {
+      break;
+    }
+    const type = buf.readInt16LE(o + 0x10);
+    if (type !== NETGAME_FLAG_TELEPORT_FROM && type !== NETGAME_FLAG_TELEPORT_TO) {
+      continue;
+    }
+    const x = buf.readFloatLE(o + 0x00);
+    const y = buf.readFloatLE(o + 0x04);
+    const z = buf.readFloatLE(o + 0x08);
+    const facing = buf.readFloatLE(o + 0x0c);
+    if (
+      !Number.isFinite(x) ||
+      !Number.isFinite(y) ||
+      !Number.isFinite(z) ||
+      !Number.isFinite(facing)
+    ) {
+      continue;
+    }
+    const channel = buf.readInt16LE(o + 0x12);
+    flags.push({
+      index: i,
+      x,
+      y,
+      z,
+      facing,
+      type,
+      channel,
+    });
+  }
+  return flags;
+}
+
+/**
+ * Resolves each `type === 6` entrance to the **first** `type === 7` exit matching
+ * `channel`, scanning in flag index order just like `haloceded.exe` `FUN_0045c9b0`.
+ */
+export function resolveTeleporterPairs(flags: readonly TeleporterFlag[]): TeleporterPair[] {
+  const pairs: TeleporterPair[] = [];
+  for (let i = 0; i < flags.length; i++) {
+    const src = flags[i];
+    if (src.type !== NETGAME_FLAG_TELEPORT_FROM) {
+      continue;
+    }
+    for (let j = 0; j < flags.length; j++) {
+      const dst = flags[j];
+      if (dst.type === NETGAME_FLAG_TELEPORT_TO && dst.channel === src.channel) {
+        pairs.push({ src, dst });
+        break;
+      }
+    }
+  }
+  return pairs;
+}
+
+/**
  * Dynamically extracts `matg` (`player_information` +0x170, `falling_damage` +0x188)
  * and multiplayer `bipd` physics constants from a Halo CE `.map` buffer.
  * Returns `null` if the buffer lacks a valid `matg` or `bipd` tag.
@@ -1778,6 +1880,8 @@ export class SbspFloorSampler {
   readonly spawnPoints: readonly MapSpawnPoint[];
   readonly physicsConfig: BipedPhysicsConfig | null;
   readonly bounds: MapBounds | null;
+  readonly teleporters: readonly TeleporterFlag[];
+  readonly teleporterPairs: readonly TeleporterPair[];
   private readonly wallGrid = new Map<number, number[]>();
   private readonly ceilingGrid = new Map<number, number[]>();
   private readonly floorGrid = new Map<number, number[]>();
@@ -1798,6 +1902,7 @@ export class SbspFloorSampler {
     spawnPoints: readonly MapSpawnPoint[] = [],
     physicsConfig: BipedPhysicsConfig | null = null,
     bounds: MapBounds | null = null,
+    teleporters: readonly TeleporterFlag[] = [],
   ) {
     this.triangles = triangles;
     this.wallTriangles = wallTriangles;
@@ -1805,6 +1910,8 @@ export class SbspFloorSampler {
     this.spawnPoints = spawnPoints;
     this.physicsConfig = physicsConfig;
     this.bounds = bounds ?? stats?.sbspBounds ?? null;
+    this.teleporters = teleporters;
+    this.teleporterPairs = resolveTeleporterPairs(teleporters);
     this.stats = stats ?? {
       sbspFloorTris: triangles.length,
       sbspWallTris: wallTriangles.length,
@@ -3476,15 +3583,16 @@ export class SbspFloorSampler {
     const { indexOffset, tagCount, scnrMetaOff, tagPtrToOff } = ctx;
     const spawnPoints = parseMapSpawnPoints(buf);
     const physicsConfig = parseMapPhysicsConfig(buf);
+    const teleporters = parseMapTeleporters(buf);
 
     // Scenario `structure_bsps` reflexive at offset 0x5A4 (entry stride 0x20)
     const bspCount = buf.readUInt32LE(scnrMetaOff + 0x5a4);
     if (bspCount < 1) {
-      return new SbspFloorSampler([], [], undefined, [], spawnPoints, physicsConfig, null);
+      return new SbspFloorSampler([], [], undefined, [], spawnPoints, physicsConfig, null, teleporters);
     }
     const bspTableOff = tagPtrToOff(buf.readUInt32LE(scnrMetaOff + 0x5a8));
     if (bspTableOff < 0 || bspTableOff + 0x10 > buf.length) {
-      return new SbspFloorSampler([], [], undefined, [], spawnPoints, physicsConfig, null);
+      return new SbspFloorSampler([], [], undefined, [], spawnPoints, physicsConfig, null, teleporters);
     }
 
     let selectedBsp = bspIndex !== undefined && bspIndex >= 0 && bspIndex < bspCount ? bspIndex : 0;
@@ -3857,13 +3965,14 @@ export class SbspFloorSampler {
       spawnPoints,
       physicsConfig,
       sbspBounds,
+      teleporters,
     );
   }
 }
 
 /**
  * Loads combined map physics data (`SbspFloorSampler`, `scnr+0x354` spawn points,
- * and `matg`/`bipd` physics config) from a `.map` file.
+ * `matg`/`bipd` physics config, and `scnr+0x378` teleporters) from a `.map` file.
  */
 export function loadMapPhysicsData(
   mapPath: string,
@@ -3874,6 +3983,8 @@ export function loadMapPhysicsData(
     sampler,
     spawnPoints: [...sampler.spawnPoints],
     physicsConfig: sampler.physicsConfig,
+    teleporters: [...sampler.teleporters],
+    teleporterPairs: [...sampler.teleporterPairs],
   };
 }
 
