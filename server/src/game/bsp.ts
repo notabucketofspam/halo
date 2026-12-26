@@ -55,6 +55,20 @@ export interface BipedPhysicsConfig {
   fallDamageMinVelPerTick: number;
   fallDamageHarmfulVelPerTick: number;
 
+  // matg+0x188 `falling_damage` jpt! tags (`fd+0x1c` globals\falling, `fd+0x38` globals\distance)
+  fallingDamageLower: number; // jpt!+0x1d0
+  fallingDamageUpperMin: number; // jpt!+0x1d4
+  fallingDamageUpperMax: number; // jpt!+0x1d8
+  distanceDamageLower: number; // jpt!+0x1d0
+  distanceDamageUpperMin: number; // jpt!+0x1d4
+  distanceDamageUpperMax: number; // jpt!+0x1d8
+
+  // bipd+0x70 `coll` tag vitality & shield recharge
+  maxBodyVitality: number; // coll+0x08
+  maxShieldVitality: number; // coll+0x0cc
+  shieldRechargeDelayTicks: number; // Math.round(coll+0x10c * 30)
+  shieldRechargeTimeTicks: number; // Math.round(coll+0x110 * 30)
+
   // bipd (`characters\cyborg_mp\cyborg_mp` or matg+0x164 entry +0x10)
   slopeDownScale: number; // bipd+0x364
   slopeUpScale: number; // bipd+0x370
@@ -94,6 +108,16 @@ export const DEFAULT_BIPED_PHYSICS_CONFIG: BipedPhysicsConfig = {
   fallDamageMaxVelPerTick: Math.fround(0.3430028), // 0x3eaf9e10
   fallDamageMinVelPerTick: Math.fround(0.1462569), // 0x3e15c45d
   fallDamageHarmfulVelPerTick: Math.fround(0.2068385), // 0x3e53cd76
+  fallingDamageLower: Math.fround(10.0), // globals\falling jpt!+0x1d0
+  fallingDamageUpperMin: Math.fround(155.0), // globals\falling jpt!+0x1d4
+  fallingDamageUpperMax: Math.fround(155.0), // globals\falling jpt!+0x1d8
+  distanceDamageLower: Math.fround(105.0), // globals\distance jpt!+0x1d0
+  distanceDamageUpperMin: Math.fround(105.0), // globals\distance jpt!+0x1d4
+  distanceDamageUpperMax: Math.fround(105.0), // globals\distance jpt!+0x1d8
+  maxBodyVitality: Math.fround(75.0), // coll+0x08
+  maxShieldVitality: Math.fround(75.0), // coll+0x0cc
+  shieldRechargeDelayTicks: 180, // Math.round(6.0 * 30)
+  shieldRechargeTimeTicks: 120, // Math.round(4.0 * 30)
   slopeDownScale: Math.fround(1.25),
   slopeUpScale: Math.fround(0.65),
   jumpVelocityPerTick: Math.fround(0.07),
@@ -1531,9 +1555,31 @@ export function parseMapPhysicsConfig(buf: Buffer): BipedPhysicsConfig | null {
   };
 
   // `matg+0x188` falling_damage reflexive (ptr at +0x18c, fields at +0x8c..+0x94 wu/tick)
-  let fallDamageMaxVelPerTick = DEFAULT_BIPED_PHYSICS_CONFIG.fallDamageMaxVelPerTick;
-  let fallDamageMinVelPerTick = DEFAULT_BIPED_PHYSICS_CONFIG.fallDamageMinVelPerTick;
-  let fallDamageHarmfulVelPerTick = DEFAULT_BIPED_PHYSICS_CONFIG.fallDamageHarmfulVelPerTick;
+  const d = DEFAULT_BIPED_PHYSICS_CONFIG;
+  let fallDamageMaxVelPerTick = d.fallDamageMaxVelPerTick;
+  let fallDamageMinVelPerTick = d.fallDamageMinVelPerTick;
+  let fallDamageHarmfulVelPerTick = d.fallDamageHarmfulVelPerTick;
+  let fallingDamageLower = d.fallingDamageLower;
+  let fallingDamageUpperMin = d.fallingDamageUpperMin;
+  let fallingDamageUpperMax = d.fallingDamageUpperMax;
+  let distanceDamageLower = d.distanceDamageLower;
+  let distanceDamageUpperMin = d.distanceDamageUpperMin;
+  let distanceDamageUpperMax = d.distanceDamageUpperMax;
+  const resolveTagMetaOff = (refOff: number, expectedClass: string, minSize: number): number => {
+    if (refOff < 0 || refOff + 0x10 > buf.length) {
+      return -1;
+    }
+    if (readTagId(buf, refOff) !== expectedClass) {
+      return -1;
+    }
+    const datum = buf.readUInt32LE(refOff + 0x0c);
+    const idx = datum & 0xffff;
+    if (datum === 0xffffffff || idx >= ctx.tagCount) {
+      return -1;
+    }
+    const off = ctx.tagPtrToOff(buf.readUInt32LE(ctx.indexOffset + 0x28 + idx * 0x20 + 0x14));
+    return off >= 0 && off + minSize <= buf.length ? off : -1;
+  };
   const fdCount = buf.readUInt32LE(matgMetaOff + 0x188);
   const fdPtr = buf.readUInt32LE(matgMetaOff + 0x18c);
   if (fdCount > 0 && fdPtr !== 0) {
@@ -1542,6 +1588,19 @@ export function parseMapPhysicsConfig(buf: Buffer): BipedPhysicsConfig | null {
       fallDamageMaxVelPerTick = readFinite(fdOff + 0x8c, fallDamageMaxVelPerTick);
       fallDamageMinVelPerTick = readFinite(fdOff + 0x90, fallDamageMinVelPerTick);
       fallDamageHarmfulVelPerTick = readFinite(fdOff + 0x94, fallDamageHarmfulVelPerTick);
+
+      const fallJptOff = resolveTagMetaOff(fdOff + 0x1c, "jpt!", 0x1dc);
+      if (fallJptOff >= 0) {
+        fallingDamageLower = readFinite(fallJptOff + 0x1d0, fallingDamageLower);
+        fallingDamageUpperMin = readFinite(fallJptOff + 0x1d4, fallingDamageUpperMin);
+        fallingDamageUpperMax = readFinite(fallJptOff + 0x1d8, fallingDamageUpperMax);
+      }
+      const distJptOff = resolveTagMetaOff(fdOff + 0x38, "jpt!", 0x1dc);
+      if (distJptOff >= 0) {
+        distanceDamageLower = readFinite(distJptOff + 0x1d0, distanceDamageLower);
+        distanceDamageUpperMin = readFinite(distJptOff + 0x1d4, distanceDamageUpperMin);
+        distanceDamageUpperMax = readFinite(distJptOff + 0x1d8, distanceDamageUpperMax);
+      }
     }
   }
 
@@ -1585,7 +1644,20 @@ export function parseMapPhysicsConfig(buf: Buffer): BipedPhysicsConfig | null {
     return null;
   }
 
-  const d = DEFAULT_BIPED_PHYSICS_CONFIG;
+  let maxBodyVitality = d.maxBodyVitality;
+  let maxShieldVitality = d.maxShieldVitality;
+  let shieldRechargeDelayTicks = d.shieldRechargeDelayTicks;
+  let shieldRechargeTimeTicks = d.shieldRechargeTimeTicks;
+  const collOff = resolveTagMetaOff(bipdMetaOff + 0x70, "coll", 0x114);
+  if (collOff >= 0) {
+    maxBodyVitality = readFinite(collOff + 0x08, maxBodyVitality);
+    maxShieldVitality = readFinite(collOff + 0xcc, maxShieldVitality);
+    const delaySec = readFinite(collOff + 0x10c, shieldRechargeDelayTicks / 30);
+    const timeSec = readFinite(collOff + 0x110, shieldRechargeTimeTicks / 30);
+    shieldRechargeDelayTicks = Math.round(delaySec * 30);
+    shieldRechargeTimeTicks = Math.round(timeSec * 30);
+  }
+
   return {
     runForwardSpeed: readFinite(piOff + 0x34, d.runForwardSpeed),
     runBackwardSpeed: readFinite(piOff + 0x38, d.runBackwardSpeed),
@@ -1599,6 +1671,16 @@ export function parseMapPhysicsConfig(buf: Buffer): BipedPhysicsConfig | null {
     fallDamageMaxVelPerTick,
     fallDamageMinVelPerTick,
     fallDamageHarmfulVelPerTick,
+    fallingDamageLower,
+    fallingDamageUpperMin,
+    fallingDamageUpperMax,
+    distanceDamageLower,
+    distanceDamageUpperMin,
+    distanceDamageUpperMax,
+    maxBodyVitality,
+    maxShieldVitality,
+    shieldRechargeDelayTicks,
+    shieldRechargeTimeTicks,
     slopeDownScale: readFinite(bipdMetaOff + 0x364, d.slopeDownScale),
     slopeUpScale: readFinite(bipdMetaOff + 0x370, d.slopeUpScale),
     jumpVelocityPerTick: readFinite(bipdMetaOff + 0x3b4, d.jumpVelocityPerTick),

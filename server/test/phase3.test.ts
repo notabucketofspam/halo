@@ -3150,7 +3150,9 @@ describe("Phase 3: Landing Recovery & Camera Height", () => {
   });
 
   it("triggers hard landing, locks horizontal movement while allowing crouch, and restores acceleration after recovery", () => {
-    const world = new WorldState();
+    const world = new WorldState(null, {
+      physicsConfig: { fallingDamageLower: 0, fallingDamageUpperMin: 0, fallingDamageUpperMax: 0 },
+    });
     const p = world.spawnPlayer(0, "Chief", 0);
     const floorZ = p.floorZ;
 
@@ -3654,5 +3656,172 @@ describe("Phase 3: Biped-vs-Biped Collision & Head-Standing", () => {
 
     assert.ok(Math.abs(a.position.x) < 0.05, `player A must not inherit player B's horizontal velocity (x=${a.position.x})`);
     assert.ok(a.position.z < 0.5, `expected player A to fall after B moves away, got z=${a.position.z}`);
+  });
+});
+
+describe("Phase 7A: Health, Shields, Fall Damage & Respawn", () => {
+  it("applies shield absorption, overflow into health, and lethal death", () => {
+    const world = new WorldState();
+    const p = world.spawnPlayer(0, "Chief", 0);
+    assert.equal(p.bodyVitality, 1.0);
+    assert.equal(p.shieldVitality, 1.0);
+    assert.equal(p.dead, false);
+
+    // 50 raw damage -> shieldVitality = 25/75 = 1/3, bodyVitality = 1.0
+    world.applyDamage(p, 50);
+    assert.ok(Math.abs(p.shieldVitality - 1 / 3) < 1e-6, `shield=${p.shieldVitality}`);
+    assert.equal(p.bodyVitality, 1.0);
+    assert.equal(p.damageFlags & 0x08, 0);
+    assert.equal(p.dead, false);
+
+    // Reset to full and apply 100 raw damage -> shields depleted (0.0, 0x08), 25 overflow -> bodyVitality = 2/3
+    p.shieldVitality = 1.0;
+    p.bodyVitality = 1.0;
+    p.damageFlags = 0;
+    world.applyDamage(p, 100);
+    assert.equal(p.shieldVitality, 0);
+    assert.ok((p.damageFlags & 0x08) !== 0);
+    assert.ok(Math.abs(p.bodyVitality - 2 / 3) < 1e-6, `body=${p.bodyVitality}`);
+    assert.equal(p.dead, false);
+
+    // Reset to full and apply 155 raw damage -> lethal death (bodyVitality < 0, dead, 0x04)
+    p.shieldVitality = 1.0;
+    p.bodyVitality = 1.0;
+    p.damageFlags = 0;
+    world.applyDamage(p, 155);
+    assert.ok(p.bodyVitality < 0, `expected bodyVitality < 0, got ${p.bodyVitality}`);
+    assert.equal(p.dead, true);
+    assert.ok((p.damageFlags & 0x04) !== 0);
+    assert.equal(p.respawnTimer, world.respawnDelayTicks);
+  });
+
+  it("delays shield recharge for 180 ticks, recharges over 120 ticks, and resets on hit", () => {
+    const world = new WorldState();
+    const p = world.spawnPlayer(0, "Chief", 0);
+    world.applyDamage(p, 75);
+    assert.equal(p.shieldVitality, 0);
+    assert.equal(p.shieldRechargeDelay, 180);
+
+    // During 180-tick delay, shields remain 0
+    for (let i = 0; i < 180; i++) {
+      world.tick();
+    }
+    assert.equal(p.shieldVitality, 0);
+    assert.equal(p.shieldRechargeDelay, 0);
+
+    // Mid-recharge (60 ticks), shields are ~0.5
+    for (let i = 0; i < 60; i++) {
+      world.tick();
+    }
+    assert.ok(Math.abs(p.shieldVitality - 0.5) < 0.02, `mid shield=${p.shieldVitality}`);
+    assert.equal(p.damageFlags & 0x08, 0);
+
+    // Taking damage mid-recharge resets the 180-tick delay
+    world.applyDamage(p, 10);
+    assert.equal(p.shieldRechargeDelay, 180);
+    const hitShield = p.shieldVitality;
+    world.tick();
+    assert.equal(p.shieldVitality, hitShield);
+
+    // Wait out full 180-tick delay + 120-tick recharge
+    for (let i = 0; i < 179 + 120; i++) {
+      world.tick();
+    }
+    assert.equal(p.shieldVitality, 1.0);
+  });
+
+  it("applies fall damage matching FUN_00510510 thresholds", () => {
+    const world = new WorldState();
+    const p = world.spawnPlayer(0, "Chief", 0);
+
+    // impactSpeed ~ 0.14 (below 0.1462569) -> 0 damage
+    p.position = { x: 0, y: 0, z: 0.05 };
+    p.floorZ = 0;
+    p.airborne = true;
+    p.vz = -0.14 + GRAVITY_PER_TICK_SQ;
+    world.tick();
+    assert.equal(p.airborne, false);
+    assert.equal(p.shieldVitality, 1.0);
+    assert.equal(p.bodyVitality, 1.0);
+
+    // impactSpeed ~ 0.1765 (scale ~ 0.5) -> ~82.5 raw damage (depletes shields + ~7.5 health)
+    p.position = { x: 0, y: 0, z: 0.05 };
+    p.floorZ = 0;
+    p.airborne = true;
+    p.vz = -0.1765 + GRAVITY_PER_TICK_SQ;
+    world.tick();
+    assert.equal(p.shieldVitality, 0);
+    assert.ok(p.bodyVitality < 1.0 && p.bodyVitality > 0.85, `body=${p.bodyVitality}`);
+    assert.equal(p.dead, false);
+
+    // impactSpeed >= 0.207 (scale = 1.0) -> 155 raw damage -> lethal
+    p.shieldVitality = 1.0;
+    p.bodyVitality = 1.0;
+    p.damageFlags = 0;
+    p.position = { x: 0, y: 0, z: 0.05 };
+    p.floorZ = 0;
+    p.airborne = true;
+    p.vz = -0.207 + GRAVITY_PER_TICK_SQ;
+    world.tick();
+    assert.equal(p.dead, true);
+    assert.ok((p.damageFlags & 0x04) !== 0);
+  });
+
+  it("skips movement & blocking while dead and respawns at an unoccupied spawn point", () => {
+    const world = new WorldState(null, {
+      respawnDelayTicks: 10,
+      spawnPoints: [
+        { x: 0, y: 0, z: 0, facing: 0, teamIndex: 0, bspIndex: 0, type0: 0, type1: 0, type2: 0, type3: 0 },
+        { x: 20, y: 0, z: 0, facing: 1.5, teamIndex: 0, bspIndex: 0, type0: 0, type1: 0, type2: 0, type3: 0 },
+      ],
+    });
+    const deadP = world.spawnPlayer(0, "Dead", 0);
+    const liveP = world.spawnPlayer(1, "Live", 1);
+    deadP.position = { x: 0, y: 0, z: 0 };
+    deadP.floorZ = 0;
+    liveP.position = { x: 0, y: 0, z: 0 };
+    liveP.floorZ = 0;
+
+    world.applyDamage(deadP, 200);
+    assert.equal(deadP.dead, true);
+
+    world.applyInput(0, {
+      updateId: 1,
+      yaw: 0,
+      digitalThrottle: { forward: true, back: false, left: false, right: false },
+    });
+    for (let i = 0; i < 9; i++) {
+      world.tick();
+      assert.equal(deadP.dead, true);
+      assert.equal(deadP.position.x, 0);
+    }
+
+    // Tick 10: respawns away from liveP at (20, 0, 0)
+    world.tick();
+    assert.equal(deadP.dead, false);
+    assert.equal(deadP.bodyVitality, 1.0);
+    assert.equal(deadP.shieldVitality, 1.0);
+    assert.equal(deadP.damageFlags, 0);
+    assert.equal(deadP.position.x, 20);
+    assert.equal(deadP.position.y, 0);
+    assert.equal(deadP.position.z, 0);
+  });
+
+  it("parses vitality and falling_damage jpt! bounds from bloodgulch.map", async () => {
+    const { parseMapPhysicsConfig } = await import("../src/game/bsp.js");
+    const mapPath = "../maps/bloodgulch.map";
+    if (!fs.existsSync(mapPath)) {
+      return;
+    }
+    const cfg = parseMapPhysicsConfig(fs.readFileSync(mapPath));
+    assert.ok(cfg !== null);
+    assert.equal(cfg.maxBodyVitality, 75.0);
+    assert.equal(cfg.maxShieldVitality, 75.0);
+    assert.equal(cfg.shieldRechargeDelayTicks, 180);
+    assert.equal(cfg.shieldRechargeTimeTicks, 120);
+    assert.equal(cfg.fallingDamageLower, 10.0);
+    assert.equal(cfg.fallingDamageUpperMin, 155.0);
+    assert.equal(cfg.fallingDamageUpperMax, 155.0);
+    assert.equal(cfg.distanceDamageLower, 105.0);
   });
 });

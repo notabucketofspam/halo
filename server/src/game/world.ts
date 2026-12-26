@@ -145,6 +145,14 @@ export interface PlayerWorldState {
   jumpTimer: number; // ticks since last jump takeoff; must be > 5 to jump
   wasJumpPressed: boolean;
   lastTeleportFlag: number; // player+0x70: netgame_flags index (-1 = cleared)
+  bodyVitality: number; // obj+0xe0: normalized (1.0 = full, < 0.0 = dead)
+  shieldVitality: number; // obj+0xe4: normalized (1.0 = full, 0.0 = depleted)
+  shieldRechargeDelay: number; // obj+0x104: ticks remaining before shield recharge
+  ticksSinceShieldDamage: number; // obj+0xfc
+  ticksSinceBodyDamage: number; // obj+0x100
+  damageFlags: number; // obj+0x106: 0x04 = dead, 0x08 = shield depleted
+  dead: boolean; // synced with (damageFlags & 0x04) !== 0
+  respawnTimer: number; // ticks remaining until respawn
   yaw: number;
   pitch: number;
   digitalThrottle: DigitalThrottle;
@@ -165,6 +173,7 @@ export interface WorldStateOptions {
   spawnPoints?: readonly MapSpawnPoint[];
   physicsConfig?: Partial<BipedPhysicsConfig>;
   teleporters?: readonly TeleporterFlag[];
+  respawnDelayTicks?: number;
 }
 
 export class WorldState {
@@ -178,6 +187,7 @@ export class WorldState {
   private readonly hasMapSpawns: boolean;
   private readonly teleporters: readonly TeleporterFlag[];
   readonly physics: BipedPhysicsConfig;
+  readonly respawnDelayTicks: number;
   private readonly groundAccelPerTick: number;
   private readonly sneakAccelPerTick: number;
   private readonly airAccelPerTick: number;
@@ -216,6 +226,7 @@ export class WorldState {
 
     const baseCfg = floorSampler?.physicsConfig ?? DEFAULT_BIPED_PHYSICS_CONFIG;
     this.physics = options.physicsConfig ? { ...baseCfg, ...options.physicsConfig } : { ...baseCfg };
+    this.respawnDelayTicks = options.respawnDelayTicks ?? 90;
     this.groundAccelPerTick = Math.fround(this.physics.runAccelPerSec * TICK_DT);
     this.sneakAccelPerTick = Math.fround(this.physics.sneakAccelPerSec * TICK_DT);
     this.airAccelPerTick = Math.fround(this.physics.airborneAccelPerSec * TICK_DT);
@@ -298,6 +309,14 @@ export class WorldState {
       jumpTimer: JUMP_COOLDOWN_TICKS + 1,
       wasJumpPressed: false,
       lastTeleportFlag: -1,
+      bodyVitality: 1.0,
+      shieldVitality: 1.0,
+      shieldRechargeDelay: 0,
+      ticksSinceShieldDamage: 0,
+      ticksSinceBodyDamage: 0,
+      damageFlags: 0,
+      dead: false,
+      respawnTimer: 0,
       yaw: this.hasMapSpawns ? spawnPt.facing : 0,
       pitch: 0,
       digitalThrottle: { forward: false, back: false, left: false, right: false },
@@ -375,6 +394,16 @@ export class WorldState {
     const p = this.players.get(playerIndex);
     if (!p) {
       return undefined;
+    }
+
+    if (p.dead) {
+      p.respawnTimer -= 1;
+      if (p.respawnTimer <= 0) {
+        this.respawnPlayer(p);
+      }
+      p.inputTickCounter += 1;
+      p.remoteSeq = (p.remoteSeq + 1) & 0x0f;
+      return p;
     }
 
     // Step 1: Start-of-tick snapshot (position, ground state, crouchScale, pillHeight).
@@ -640,7 +669,7 @@ export class WorldState {
     if (this.floorSampler) {
       const dynamicCapsules: DynamicCapsuleObstacle[] = [];
       for (const other of this.players.values()) {
-        if (other.playerIndex === p.playerIndex) continue;
+        if (other.playerIndex === p.playerIndex || other.dead) continue;
         const otherHeight = Math.fround(
           cfg.standingHeight +
             Math.fround(Math.fround(cfg.crouchHeight - cfg.standingHeight) * Math.fround(other.crouchScale)),
@@ -789,6 +818,18 @@ export class WorldState {
           }
         }
       }
+
+      // Fall damage (FUN_00510510)
+      if (impactSpeed > cfg.fallDamageMinVelPerTick) {
+        const den = cfg.fallDamageHarmfulVelPerTick - cfg.fallDamageMinVelPerTick;
+        const scale = den > 0
+          ? Math.min(1, Math.max(0, (impactSpeed - cfg.fallDamageMinVelPerTick) / den))
+          : 1;
+        const damage = (1 - scale) * cfg.fallingDamageLower + cfg.fallingDamageUpperMin * scale;
+        this.applyDamage(p, damage);
+      } else if (preSweepVz < -cfg.fallDamageMaxVelPerTick) {
+        this.applyDamage(p, cfg.distanceDamageLower);
+      }
     } else if (!p.airborne && p.landingType !== -1) {
       p.landingTimer += 1;
       if (p.landingTimer >= p.landingDuration) {
@@ -797,6 +838,29 @@ export class WorldState {
     }
     if (!p.airborne && p.landingType !== -1 && p.landingDuration <= 0) {
       p.landingType = -1;
+    }
+
+    if (p.dead) {
+      p.inputTickCounter += 1;
+      p.remoteSeq = (p.remoteSeq + 1) & 0x0f;
+      return p;
+    }
+
+    // Per-tick shield recharge (coll+0x10c delay, coll+0x110 duration)
+    p.ticksSinceShieldDamage += 1;
+    p.ticksSinceBodyDamage += 1;
+    if (p.shieldVitality < 1.0) {
+      if (p.shieldRechargeDelay > 0) {
+        p.shieldRechargeDelay -= 1;
+      } else if (cfg.shieldRechargeTimeTicks > 0) {
+        p.shieldVitality = Math.min(
+          1.0,
+          Math.fround(p.shieldVitality + 1.0 / cfg.shieldRechargeTimeTicks),
+        );
+        if (p.shieldVitality > 0) {
+          p.damageFlags &= ~0x08;
+        }
+      }
     }
 
     // Step 4: Uncrouch headroom check (outputFlags & 4 in FUN_00510ff0).
@@ -934,7 +998,7 @@ export class WorldState {
         Math.fround(this.physics.crouchHeight - this.physics.standingHeight) * p.crouchScale,
     );
     for (const other of this.players.values()) {
-      if (other.playerIndex === p.playerIndex) {
+      if (other.playerIndex === p.playerIndex || other.dead) {
         continue;
       }
       const dx = other.position.x - dst.x;
@@ -973,6 +1037,118 @@ export class WorldState {
       }
     }
     p.lastTeleportFlag = nearestReturn;
+  }
+
+  /**
+   * Applies damage matching retail `haloceded.exe` `FUN_004db080` -> `FUN_004dc2c0` (shield)
+   * and `FUN_004dbd40` (body). Triggers death (`FUN_004da4c0`) when `bodyVitality < 0`.
+   */
+  applyDamage(
+    p: PlayerWorldState,
+    rawDamage: number,
+    options?: { bypassesShields?: boolean },
+  ): void {
+    if (p.dead || rawDamage <= 0) {
+      return;
+    }
+    const cfg = this.physics;
+    let overflow = rawDamage;
+    if (p.shieldVitality > 0 && !options?.bypassesShields) {
+      const shieldNormDmg = rawDamage / cfg.maxShieldVitality;
+      if (shieldNormDmg >= p.shieldVitality) {
+        overflow = rawDamage - p.shieldVitality * cfg.maxShieldVitality;
+        p.shieldVitality = 0;
+        p.damageFlags |= 0x08;
+      } else {
+        p.shieldVitality -= shieldNormDmg;
+        overflow = 0;
+      }
+      p.ticksSinceShieldDamage = 0;
+      p.shieldRechargeDelay = cfg.shieldRechargeDelayTicks;
+    }
+    if (overflow > 0) {
+      p.bodyVitality -= overflow / cfg.maxBodyVitality;
+      p.ticksSinceBodyDamage = 0;
+      if (p.bodyVitality < 0) {
+        p.damageFlags |= 0x04 | 0x08;
+        p.dead = true;
+        p.respawnTimer = this.respawnDelayTicks;
+        p.vx = 0;
+        p.vy = 0;
+        p.vz = 0;
+      }
+    }
+  }
+
+  /**
+   * Respawns a dead player at an unoccupied spawn point from `scnr+0x354`,
+   * avoiding any spawn within `1.0` wu of another live player and preferring
+   * the spawn farthest from other live players when multiple are free.
+   */
+  respawnPlayer(p: PlayerWorldState): void {
+    const liveOthers: PlayerWorldState[] = [];
+    for (const other of this.players.values()) {
+      if (other.playerIndex !== p.playerIndex && !other.dead) {
+        liveOthers.push(other);
+      }
+    }
+
+    let chosen = this.getSpawnPoint(p.playerIndex);
+    if (liveOthers.length > 0 && this.spawnPoints.length > 1) {
+      let bestFree: MapSpawnPoint | null = null;
+      let bestFreeMinDistSq = -1;
+      let bestFallback: MapSpawnPoint = chosen;
+      let bestFallbackMinDistSq = -1;
+
+      for (const sp of this.spawnPoints) {
+        let minDistSq = Infinity;
+        for (const other of liveOthers) {
+          const dx = sp.x - other.position.x;
+          const dy = sp.y - other.position.y;
+          const dz = sp.z - other.position.z;
+          const d2 = dx * dx + dy * dy + dz * dz;
+          if (d2 < minDistSq) {
+            minDistSq = d2;
+          }
+        }
+        if (minDistSq > bestFallbackMinDistSq) {
+          bestFallbackMinDistSq = minDistSq;
+          bestFallback = sp;
+        }
+        if (minDistSq > 1.0 && minDistSq > bestFreeMinDistSq) {
+          bestFreeMinDistSq = minDistSq;
+          bestFree = sp;
+        }
+      }
+      chosen = bestFree ?? bestFallback;
+    }
+
+    p.position = { x: chosen.x, y: chosen.y, z: chosen.z };
+    p.prevPosition = { x: chosen.x, y: chosen.y, z: chosen.z };
+    p.floorZ = chosen.z;
+    p.yaw = this.hasMapSpawns ? chosen.facing : 0;
+    p.vx = 0;
+    p.vy = 0;
+    p.vz = 0;
+    p.airborne = false;
+    p.groundNx = 0;
+    p.groundNy = 0;
+    p.groundNz = 1;
+    p.crouchScale = 0;
+    p.crouchBlocked = false;
+    p.jumpTimer = 0;
+    p.landingType = -1;
+    p.landingTimer = 0;
+    p.landingDuration = 0;
+    p.lastTeleportFlag = -1;
+    p.bodyVitality = 1.0;
+    p.shieldVitality = 1.0;
+    p.shieldRechargeDelay = 0;
+    p.ticksSinceShieldDamage = 0;
+    p.ticksSinceBodyDamage = 0;
+    p.damageFlags = 0;
+    p.dead = false;
+    p.respawnTimer = 0;
   }
 
   /**
