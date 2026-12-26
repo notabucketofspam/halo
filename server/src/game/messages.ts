@@ -1210,7 +1210,7 @@ export interface VehicleUpdate05 {
   flag?: boolean; // 1b
   position: Vec3; // locality_reference_position (75b abs)
   velocity?: Vec3; // translational_velocity (1b/49b)
-  angularVelocity?: Vec3; // angular_velocity (1b/49b)
+  angularVelocity?: Vec3; // angular_velocity (48b)
   forward?: Vec3; // fixed_width_normal_8bit (40b PC)
   up?: Vec3; // fixed_width_normal_8bit (40b PC)
 }
@@ -1350,7 +1350,7 @@ export interface LocalPlayerVehicleUpdate24 {
   objectIndex: number; // vehicle object_index (9b)
   position: Vec3; // locality_reference_position (75b abs)
   velocity?: Vec3; // translational_velocity (1b/49b)
-  angularVelocity?: Vec3; // angular_velocity (1b/49b)
+  angularVelocity?: Vec3; // angular_velocity (48b)
   forward?: Vec3; // fixed_width_normal_8bit (40b PC)
   up?: Vec3; // fixed_width_normal_8bit (40b PC)
 }
@@ -1403,7 +1403,7 @@ export interface RemotePlayerVehiclePos28 {
   objectIndex: number; // vehicle object_index (9b)
   position: Vec3; // locality_reference_position (75b abs)
   velocity?: Vec3; // translational_velocity (1b/49b)
-  angularVelocity?: Vec3; // angular_velocity (1b/49b)
+  angularVelocity?: Vec3; // angular_velocity (48b)
   forward?: Vec3; // fixed_width_normal_8bit (40b PC)
   up?: Vec3; // fixed_width_normal_8bit (40b PC)
 }
@@ -1467,7 +1467,7 @@ export interface RemotePlayerVehicleState2a {
   objectIndex: number; // vehicle object_index (9b)
   position: Vec3; // locality_reference_position (75b abs)
   velocity?: Vec3; // translational_velocity (1b/49b)
-  angularVelocity?: Vec3; // angular_velocity (1b/49b)
+  angularVelocity?: Vec3; // angular_velocity (48b)
   forward?: Vec3; // fixed_width_normal_8bit (40b PC)
   up?: Vec3; // fixed_width_normal_8bit (40b PC)
 }
