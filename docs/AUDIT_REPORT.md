@@ -225,3 +225,76 @@
 2. **Clean up `HALO_CE_PHYSICS_SPEC.md` §6 (`D-06`)** and update stale banners/delta tables in `02_`, `03_`, `05_`, `06_`, and `10_`–`13_` (`D-07`, §2.2).
 3. **Fix metadata/offset discrepancies (`D-05`, `D-08`–`D-11`)** and minor polish (`D-12`–`D-17`, `docs/physics/README.md`).
 4. **Optionally confirm remaining symbolic constants** (`MELEE_REACH`, `MELEE_RADIUS`, `BACK_SMACK_COS_THRESHOLD`, grenade throw velocity, vehicle splatter speed threshold) from `haloceded.exe` / `server/src/game/world.ts`.
+
+---
+
+## 2. Server-vs-Doc Discrepancies
+
+**Audit Scope:** TypeScript server implementation (`server/src/game/bsp.ts`, `server/src/game/world.ts`, `server/src/game/messages.ts`, `server/src/net/codecs.ts`, `server/src/index.ts`) compared 1:1 against `docs/physics/HALO_CE_PHYSICS_SPEC.md`, `docs/physics/01_`–`13_`, and `docs/network/HALO_CE_NETWORK_SPEC.md`.  
+**Constraint:** Read-only audit; no `server/` source files were modified.
+
+*(Note: `messages.ts` lives at `server/src/game/messages.ts`, with primitive codecs at `server/src/net/codecs.ts`.)*
+
+### Summary Table
+
+| Severity | Count | Fix in `server/` | Fix in `docs/` |
+| --- | ---: | ---: | ---: |
+| **CRITICAL** | 3 | 2 | 1 |
+| **MEDIUM** | 15 | 14 | 1 |
+| **MINOR** | 11 | 9 | 2 |
+
+---
+
+### 2.1 Tag Parsing (`bsp.ts` vs. `01_`–`13_`)
+
+| ID | Severity | Fix Target | Files & Lines | Discrepancy |
+| --- | --- | --- | --- | --- |
+| **S-01** | `MEDIUM` | `server/` | `server/src/game/bsp.ts:2690-2715` vs. `docs/physics/12_weapons_projectiles_and_melee.md` §2.1 | `parseMapCombatConfig` parses only `trg[0]` (primary trigger) of each `weap` tag. Plasma Pistol's `trg[1]` (charged bolt `0xe77c0608`) is ignored. |
+| **S-02** | `MEDIUM` | `server/` | `server/src/game/bsp.ts:2635-2645` vs. `docs/physics/12_weapons_projectiles_and_melee.md` §2.3 | `parseMapCombatConfig` resolves missing `proj.damageEffect` for Rocket, Frag grenade, and Plasma grenade via tag-name substring matching instead of following the `effe` tag reference at `proj+0x1ac`. |
+| **S-03** | `MINOR` | `server/` | `server/src/game/bsp.ts:2651-2652` vs. `docs/physics/12_weapons_projectiles_and_melee.md` §4.1 | `allowHeadshot` and `instantKillHeadshot` are hardcoded by exact tag path strings (`weapons\pistol\bullet`, `weapons\sniper rifle\sniper bullet`) instead of reading `jpt!+0x1c4` (`*local_6c == 2`) / `FUN_0051dc10()`. |
+| **S-04** | `MINOR` | `server/` | `server/src/game/bsp.ts:2420-2490` vs. `docs/physics/11_vehicles_physics_and_sync.md` §1.3 | `parseMapVehicles` does not parse `phys+0x5c` (`inertial_matrix_and_inverse`) or `phys+0x2c`/`+0x30` (`ground_normal_k1`/`k0`). |
+| **S-05** | `MINOR` | `server/` | `server/src/game/bsp.ts:2295` vs. `docs/physics/13_pickups_gametypes_and_rules.md` §1.2 | `parseMapEquipment` coerces non-positive/non-finite `itmc` permutation weights to `1.0` (`Number.isFinite(weight) && weight > 0 ? weight : 1.0`). |
+
+*(Verified 1:1 with no discrepancies: `getMapTagContext`, `parseMapSpawnPoints` `scnr+0x354`, `parseMapTeleporters` `scnr+0x378`, `parseMapGametypeFlags`, `parseMapPhysicsConfig` `matg+0x170`/`+0x188`/`+0x164` & `bipd+0x70` `coll` & `bipd+0x364..+0x4e0`, `DEFAULT_BIPED_PHYSICS_CONFIG` IEEE-754 hex defaults, `extractCollisionBsp` `collision_bsp` reflexives & `surfaceFlags`, and `scnr+0x210`/`0x21c` `scen`/`coll`/`mod2` node transforms.)*
+
+---
+
+### 2.2 30 Hz Simulation & Collision (`world.ts` & `bsp.ts` vs. `HALO_CE_PHYSICS_SPEC.md`, `02_`–`13_`)
+
+| ID | Severity | Fix Target | Files & Lines | Discrepancy |
+| --- | --- | --- | --- | --- |
+| **S-06** | `MEDIUM` | `server/` | `server/src/game/bsp.ts:4468-4920` vs. `docs/physics/02_analytical_swept_toi_and_solver.md` §1.1, §2, §3.1 | `resolvePillCollisionSwept` diverges from retail `FUN_004ee4f0` / `FUN_004f00f0` / `FUN_00510ff0`: (a) does not enforce the 256-primitive per-type cap; (b) omits the `0x005117b0` adjacent-edge ledge/bevel fallback (`dot <= 0.053333335f`, `dist <= 2*r`, vel nudge `-0.033333335f`); (c) omits the synthetic extra contact entry when `uVar8 >= 2`; (d) tests world triangles using two spheres (`lowerStart`, `upperStart`) rather than emitting a cylinder edge segment. |
+| **S-07** | `MEDIUM` | `server/` | `server/src/game/world.ts:2630-2850` vs. `docs/physics/11_vehicles_physics_and_sync.md` §3 | **Simplified vehicle physics:** `stepVehicles()` uses single-origin hull kinematics (yaw step `0.05` Warthog / `0.04` Scorpion, single `sampleFloor(..., z + 1.0, 2.0)` raycast, `spring = err * agStrength * 0.04`, `damp = vz * Math.max(agDamp, 0.25)`, Banshee 3D velocity directly along `forward * throttle`) instead of retail `phys.mass_points` / `phys.powered_mass_points` rigid-body spring-damper integration. |
+| **S-08** | `MEDIUM` | `server/` | `server/src/game/world.ts:95-103, 2565-2590, 2670-2870` vs. `docs/physics/11_vehicles_physics_and_sync.md` §2–§3 | Hardcoded empirical vehicle constants: `VEHICLE_INTERACT_RADIUS = 1.5`, `VEHICLE_SPLATTER_SPEED = 0.12`, turn steps `0.04`/`0.05`, flip `up.z` increment `+0.08`, hit radii `1.8` (tank) / `1.1` (other), and exit offset `1.2` wu left of vehicle (instead of seat marker transform via `FUN_004e0810`). |
+| **S-09** | `MEDIUM` | `server/` | `server/src/game/world.ts:2630-2850` vs. `docs/physics/11_vehicles_physics_and_sync.md` §3 | Vehicle-environment collision damage (`FUN_00526e80`: `dv > 0.02f`, `globals\vehicle_hit_environment`) is not implemented in `stepVehicles()`. |
+| **S-10** | `MEDIUM` | `server/` | `server/src/game/world.ts:1980-2020` vs. `docs/physics/12_weapons_projectiles_and_melee.md` §4.1 | **Simplified headshot & hit test:** `rayCapsuleHit` uses an XY-circle + Z-slab cylinder test (no hemisphere caps) and a flat height threshold `hitPoint.z >= victim.position.z + h - HEADSHOT_OFFSET_FROM_TOP` (`0.22` wu) instead of `coll` tag region geometry (`"head"` region). |
+| **S-11** | `MEDIUM` | `server/` | `server/src/game/world.ts:87-90, 1872-1925` vs. `docs/physics/12_weapons_projectiles_and_melee.md` §5.1 | **Simplified melee:** `performMelee` uses hardcoded `MELEE_REACH = 0.8`, `MELEE_COOLDOWN_TICKS = 20`, `BACK_SMACK_COS_THRESHOLD = 0.5`, and a zero-radius ray test (`rayCapsuleHit`) instead of a swept melee capsule (`MELEE_RADIUS`). |
+| **S-12** | `MEDIUM` | `server/` | `server/src/game/world.ts:91-93, 1927-1968, 2125-2175` vs. `docs/physics/12_weapons_projectiles_and_melee.md` §5.2 | **Simplified grenade physics:** `throwGrenade` hardcodes `GRENADE_THROW_SPEED = 0.32` + `+0.05` Z arc boost; `stepProjectiles` uses uniform `GRENADE_BOUNCE_RESTITUTION = 0.5` instead of per-material `proj+0x240` `material_responses`, and hardcodes `speed < 0.05` to start the Plasma grenade rest-fuse timer. |
+| **S-13** | `MEDIUM` | `server/` | `server/src/game/world.ts:1812-1865` vs. `docs/physics/12_weapons_projectiles_and_melee.md` §2.1 | Plasma Pistol charge-shot (`trg[1]`, `0xe77c0608`) is not implemented; `fireWeapon` only fires `trg[0]`. |
+| **S-14** | `MEDIUM` | `server/` | `server/src/game/world.ts:2095-2120` vs. `docs/physics/12_weapons_projectiles_and_melee.md` §4 | `stepProjectiles` tests projectiles and grenades against world geometry and bipeds only; vehicles are ignored for projectile hits and Plasma grenade sticks. |
+| **S-15** | `MINOR` | `server/` | `server/src/game/world.ts:2245-2255` vs. `docs/physics/12_weapons_projectiles_and_melee.md` §4 | Projectile deceleration toward `finalVelocity` uses an empirical `curSpeed * 0.95` multiplier per tick instead of a tag-derived drag/lifetime parameter. |
+| **S-16** | `MINOR` | `server/` | `server/src/game/world.ts:1639-1657` vs. `docs/physics/08_teleporters.md` §4.3 | Teleporter exit occupancy check tests only other players (not vehicles via `FUN_004efd80(0x200380, ...)`), and omits the `120`-tick `"Teleporter exit blocked"` cooldown/message (`DAT_005f555c`). |
+| **S-17** | `MINOR` | `server/` | `server/src/game/world.ts:2270-2395` vs. `docs/physics/10_health_damage_and_respawn.md` §2.2–§3.2 | `applyDamage` omits `coll+0x108` minimum damage threshold for resetting `shieldRechargeDelay`, the `cannot_die` flag (`obj+0x107 & 8`), and randomized `lerp(upper_min, upper_max, rand01())` (fall damage uses `fallingDamageUpperMin` directly). |
+| **S-18** | `MINOR` | `server/` | `server/src/game/world.ts:113-122, 624-625` vs. `docs/physics/13_pickups_gametypes_and_rules.md` §2–§4 | Hardcoded pickup/powerup/gametype constants (`EQUIPMENT_PICKUP_RADIUS = 0.6`, `OVERSHIELD_CHARGE_TICKS = 30`, `OVERSHIELD_DECAY_PER_TICK = 2.0 / 1800.0`, `ACTIVE_CAMO_DURATION_TICKS = 1800`, `ACTIVE_CAMO_BROKEN_TICKS = 30`, `CTF_FLAG_PICKUP_RADIUS = 0.8`, `CTF_FLAG_AUTO_RESET_TICKS = 900`, `KOTH_HILL_RADIUS = 3.5`). Also `slayerHandicapEnabled` and `catchupSpeedEnabled` default to `false` and are never wired from game-variant flags in `index.ts`. |
+
+*(Verified 1:1 with no discrepancies: `WorldState.stepPlayer` tick execution order, `Math.fround()` float32 wrapping, `TICK_DT = Math.fround(1 / 30)`, `GRAVITY_PER_TICK_SQ`, `GROUND_STICK_BIAS = 1/128`, airborne `local_614`, uncrouch headroom check `outputFlags & 4`, jump timer `> 5` & world-up `0.07` impulse, `FUN_00510ac0` landing recovery formula, `FUN_00510510` fall damage thresholds, ladder climbing `surfaceFlags & 0x04`, teleporter `0.5` wu trigger / `1.0` wu anti-loop clearance / yaw delta / velocity preservation, and Minkowski-sum biped-vs-biped capsules.)*
+
+---
+
+### 2.3 Network Codecs & Cadences (`messages.ts`, `codecs.ts` & `index.ts` vs. `HALO_CE_NETWORK_SPEC.md`)
+
+| ID | Severity | Fix Target | Files & Lines | Discrepancy |
+| --- | --- | --- | --- | --- |
+| **S-19** | `CRITICAL` | `server/` | `server/src/index.ts:1202-1345` vs. `docs/physics/HALO_CE_PHYSICS_SPEC.md` §1.1 & `11_`–`13_` | **`simTimer` never steps the world simulation:** The 30 Hz `setInterval` in `index.ts` calls `flushWorldEvents()` and emits `0x26`/`0x29`/`0x24`/`0x28`/`0x2a`/`0x05`, but **never calls** `world.tick()`, `world.stepVehicles()`, `world.stepProjectiles()`, `world.stepEquipmentSpawners()`, or `world.stepGametypeWorld()`. Only `world.stepPlayer(slot.index)` runs on incoming `0x0d` packets (`index.ts:754`). In live server play, vehicles, projectiles/grenades, equipment respawns, and CTF/KOTH world timers never advance. |
+| **S-20** | `CRITICAL` | `server/` | `server/src/index.ts:1232, 1289, 1300` vs. `docs/network/HALO_CE_NETWORK_SPEC.md` §4.2 (`player_index`) | **0-based `player_index` sent on the wire:** `HALO_CE_NETWORK_SPEC.md` §4.2 defines `player_index` (5b) as **1-based (`1..16`, `0` = NONE)**. `index.ts` properly uses `p.playerIndex + 1` in `0x07`, `0x15`, `0x1d`, `0x08`, `0x20`, `0x0a`, `0x18`, and `0x1f`, **but** passes 0-based `other.playerIndex` / `driver.playerIndex` to `encodeRemotePlayerState29` (`index.ts:1232`), `encodeRemotePlayerVehiclePos28` (`index.ts:1289`), and `encodeRemotePlayerVehicleState2a` (`index.ts:1300`), causing slot 0 to encode as `NONE`. |
+| **S-21** | `CRITICAL` | `docs/` *(verify)* | `server/src/game/messages.ts:311-319` vs. `docs/network/HALO_CE_NETWORK_SPEC.md` §5.1–§5.2 (`H_CTF`) | `HALO_CE_NETWORK_SPEC.md` lists `0x11` (CTF scoreboard) as having header table `H_CTF` (`integer_large`, 32b) in addition to 2 body fields. `encodeCtfScoreboard11` omits any separate 32b `H_CTF` field and writes only `[teamScores[0] (32b), teamScores[1] (32b), flagState (8b)]` (72b total). Verify against `haloceded.exe` descriptor table and reconcile either `docs/` or `messages.ts`. |
+| **S-22** | `MEDIUM` | `docs/` *(verify)* | `server/src/game/messages.ts:518-534` vs. `docs/network/HALO_CE_NETWORK_SPEC.md` §5.2, §5.4 (`H_ACT`) | `encodeRemotePlayerActionUpdate26` writes `elementCount (4b), updateId (6b), baselineId (3b), pad (3b), updateTickCount (5b), ...` — **omitting `player_index (5b)`** from `H_ACT` (citing `haloceded.exe` frame 19 pcap alignment). Reconcile `HALO_CE_NETWORK_SPEC.md` §5.2/§5.4 if `0x26` truly omits `player_index`, or fix `messages.ts` if needed. |
+| **S-23** | `MEDIUM` | `server/` | `server/src/index.ts:1271-1285` vs. `docs/network/HALO_CE_NETWORK_SPEC.md` §5.4 (`0x24`) | `simTimer` emits `0x24` using `driver.localSeq` without incrementing `localSeq` on emission. If a player drives a vehicle without `0x23` firing, repeated `0x24` packets carry the same 5-bit sequence number and will be discarded as duplicates by the client's mod-32 sliding window. |
+| **S-24** | `MEDIUM` | `server/` | `server/src/index.ts:440-445` vs. `docs/network/HALO_CE_NETWORK_SPEC.md` §5.5 (`0x0b`) | `flushWorldEvents()` sends `DEFAULT_FALLING_DAMAGE_DEF_ID` (`0xe8d1075b`) in `0x0b` for **all** non-distance damage events (bullets, melee, grenades, rockets, splatters) instead of each source's actual `jpt!` datum ID. |
+| **S-25** | `MEDIUM` | `server/` | `server/src/index.ts:563-568, 629-635` vs. `docs/network/HALO_CE_NETWORK_SPEC.md` §5.4 (`0x08`) | `encodePlayerUnitBind08` is called on spawn and respawn without populating `weaponObjectIndices` (defaults to `[0, 0, 0, 0]`) or `activeWeaponIndex` (defaults to `0xffff`). |
+| **S-26** | `MEDIUM` | `server/` | `server/src/index.ts:331-337, 472-478` vs. `docs/network/HALO_CE_NETWORK_SPEC.md` §5.1, §5.5 (`0x18`) | `0x18` is documented as **unicast** (per-recipient), but `index.ts` broadcasts it via `broadcastReliable()` to all ready slots. Additionally, `gametype_event` (`index.ts:335`) packs `ev.score` into `targetHandle`. |
+| **S-27** | `MINOR` | `server/` | `server/src/game/messages.ts` (all encoders) vs. `docs/network/HALO_CE_NETWORK_SPEC.md` §4.1–§4.2 | All encoders emit full-sync frames (`header_flag = 0`) only. Delta-sync modes (`header_flag = 1`), `time` delta-suppression (`0x05`), and `locality_reference_position` delta mode (`<= 0.01f` write-skip) are not implemented. |
+| **S-28** | `MINOR` | `server/` | `server/src/game/messages.ts:449-473` vs. `docs/network/HALO_CE_NETWORK_SPEC.md` §5.3 (`0x1d`) | In `UnitCreate1d`, the 3-bit health field (`0x7` = 100%) is misnamed `weaponIndex` and the 6-bit shield field (`0x15` = 100%) is named `field15`. Wire encoding is correct with default values. |
+| **S-29** | `MINOR` | `server/` | `server/src/net/codecs.ts:78-83`, `server/src/index.ts:624, 766, 1142` | Minor polish items: `writeNormal8` uses `Math.floor` (≤ 1 LSB difference out of 2²⁰); `sendPlayerSpawnBundle` hardcodes `grenades: { frag: 2, plasma: 2 }` instead of `p.grenadeCounts`; `actionTickCount` is global across peers rather than per-player; QR1 player `score` is hardcoded to `0`. |
+
+*(Verified 1:1 with no discrepancies: `0x00`, `0x03`, `0x06`, `0x07`, `0x09`, `0x0a`, `0x0c`, `0x0d` (`mask` before `H_0D` matches §4.1), `0x0f`, `0x10`, `0x12`, `0x13`, `0x15`, `0x1b`, `0x1e`, `0x1f`, `0x20`, `0x23`, `0x24`, `0x28`, `0x29`, `0x2a`, `0x36` bit-widths and field orders; `writeNormal8` 40b PC mode, `writeControlFlags` 10b wire mapping, `writeTranslationalVelocity` 1b zero / 49b full, `writeAngularVelocity` 48b, `writeLocalityPosition` 75b abs, `writeObjectChangeColors` 384b; periodic cadences `0x23` = 15 ticks, `0x24` = 15 ticks, `0x28`/`0x2a` = 15 ticks, `0x05` = 4 ticks; and `0x23` `prevPosition`/`prevUpdateId` baseline resets on respawn and vehicle exit.)*
