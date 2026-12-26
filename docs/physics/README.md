@@ -20,10 +20,11 @@ This directory contains the consolidated physics specification and numbered diag
 - [10_health_damage_and_respawn.md](10_health_damage_and_respawn.md) — `cyborg_mp` `coll` vitality constants, runtime health/shield offsets (`obj+0xd8..0x107`), `FUN_00510510` → `FUN_004db080` (`FUN_004dc2c0` shield / `FUN_004dbd40` body), `globals\falling` & `globals\distance` `jpt!` tags, death (`FUN_004da4c0`/`FUN_004e0200`), respawn, and network sync summary.
 - [11_vehicles_physics_and_sync.md](11_vehicles_physics_and_sync.md) — `scnr` vehicle spawns, `vehi`/`phys` tag layouts with `bloodgulch.map` IEEE-754 hex tables (Warthog, Scorpion, Ghost, Banshee), seat entry/exit & mass-point physics overview, and network sync messages (`0x05`, `0x08`, `0x09`, `0x0a`, `0x1e`, `0x24`, `0x28`, `0x2a`).
 - [12_weapons_projectiles_and_melee.md](12_weapons_projectiles_and_melee.md) — `'weap'`/`'item'`/`'eqip'` vtables, `bloodgulch.map` `weap`/`proj` IEEE-754 hex tables (Pistol, AR, Sniper, Shotgun, Rocket, Plasma Rifle/Pistol, Frag/Plasma grenades), `0x0d` combat flags, projectile ballistics/headshots, melee back-smack, grenades, and network sync (`0x03`, `0x0a`, `0x0b`, `0x1f`, `0x20`).
+- [13_pickups_gametypes_and_rules.md](13_pickups_gametypes_and_rules.md) — `scnr+0x384` `netgame_equipment` & `itmc` layouts, `bloodgulch.map` spawn summary (37 placements), `eqip` powerups & `matg+0x128` grenade globals, dynamic `player+0x6c` speed multipliers (`FUN_0046f010`, `FUN_00470ec0`, `FUN_00472000`), core gametype rules, and network sync (`0x00`, `0x06`, `0x0a`, `0x0c`, `0x10`–`0x15`, `0x18`, `0x1f`, `0x20`).
 
 ## Completed Status
 
-All 12 diagnostic/RE passes (`01_`–`12_`) are documented.
+All 13 diagnostic/RE passes (`01_`–`13_`) are documented.
 
 ## Related Docs
 
