@@ -3,19 +3,34 @@
  * movement integration from `0x0d` inputs, and 30 Hz state-update packet builders.
  */
 
-import { CONTROL_FLAG_CROUCH, CONTROL_FLAG_JUMP, type DigitalThrottle, type Vec3 } from "../net/codecs.js";
+import {
+  CONTROL_FLAG_CROUCH,
+  CONTROL_FLAG_EXCHANGE_WEAPON,
+  CONTROL_FLAG_GRENADE,
+  CONTROL_FLAG_JUMP,
+  CONTROL_FLAG_MELEE,
+  CONTROL_FLAG_PRIMARY_TRIGGER,
+  CONTROL_FLAG_RELOAD,
+  CONTROL_FLAG_SECONDARY_TRIGGER,
+  type DigitalThrottle,
+  type Vec3,
+} from "../net/codecs.js";
 import {
   DEFAULT_BIPED_PHYSICS_CONFIG,
+  DEFAULT_COMBAT_CONFIG,
   NETGAME_FLAG_TELEPORT_FROM,
   NETGAME_FLAG_TELEPORT_TO,
   SURFACE_FLAG_CLIMBABLE,
   type BipedPhysicsConfig,
   type DynamicCapsuleObstacle,
   type FloorSample,
+  type MapCombatConfig,
   type MapSpawnPoint,
   type PillHit,
+  type ProjectileDef,
   type SbspFloorSampler,
   type TeleporterFlag,
+  type WeaponDef,
 } from "./bsp.js";
 import type { DecodedClientInput0d } from "./messages.js";
 
@@ -65,7 +80,49 @@ export const TICK_INTERVAL_MS = 33; // ~30 Hz
 export const LOCAL_POS_UPDATE_INTERVAL_TICKS = 15; // 500 ms = 2 Hz (verified in halo_move.pcap)
 export const SHIELD_SYNC_INTERVAL_TICKS = 5; // 6 Hz while shields recharge
 
-export type DamageCause = "fall" | "distance" | "generic";
+export const MELEE_REACH = Math.fround(0.8);
+export const MELEE_COOLDOWN_TICKS = 20;
+export const BACK_SMACK_COS_THRESHOLD = 0.5;
+export const GRENADE_MAX_COUNT = 4;
+export const GRENADE_THROW_SPEED = Math.fround(0.32); // wu/tick
+export const GRENADE_BOUNCE_RESTITUTION = Math.fround(0.5);
+export const HEADSHOT_OFFSET_FROM_TOP = Math.fround(0.22);
+export const MAX_PROJECTILE_AGE_TICKS = 150;
+
+export type DamageCause =
+  | "fall"
+  | "distance"
+  | "generic"
+  | "bullet"
+  | "headshot"
+  | "melee"
+  | "back_smack"
+  | "grenade"
+  | "splash";
+
+export interface WeaponRuntimeState {
+  definitionIndex: number; // weapon tag datum
+  def: WeaponDef;
+  roundsLoaded: number;
+  roundsReserve: number;
+  heat: number; // 0..1
+  age: number; // 0..1
+  reloadTimer: number; // ticks remaining
+  fireCooldown: number; // ticks remaining
+}
+
+export interface ActiveProjectile {
+  id: number;
+  ownerIndex: number;
+  def: ProjectileDef;
+  position: Vec3;
+  velocity: Vec3;
+  ageTicks: number;
+  fuseTicks: number; // -1 if fuse not started
+  bounced: boolean;
+  stuckToPlayerIndex: number | null;
+  stuckOffset: Vec3;
+}
 
 export interface PlayerDamagedEvent {
   type: "damaged";
@@ -210,6 +267,10 @@ export interface PlayerWorldState {
   controlFlags: number;
   weaponIndex: number;
   grenadeIndex: number;
+  weapons: WeaponRuntimeState[];
+  grenadeCounts: { frag: number; plasma: number };
+  meleeCooldown: number;
+  prevControlFlags: number;
   updateTickCount: number;
   localSeq: number; // 5-bit (incremented only when 0x23 is emitted)
   updateId: number; // 6-bit (most recent 0x0d updateId = N)
@@ -223,6 +284,8 @@ export interface PlayerWorldState {
 export interface WorldStateOptions {
   spawnPoints?: readonly MapSpawnPoint[];
   physicsConfig?: Partial<BipedPhysicsConfig>;
+  combatConfig?: MapCombatConfig;
+  defaultLoadout?: readonly string[];
   teleporters?: readonly TeleporterFlag[];
   respawnDelayTicks?: number;
   onPlayerDamaged?: (
@@ -251,6 +314,10 @@ export class WorldState {
   private readonly hasMapSpawns: boolean;
   private readonly teleporters: readonly TeleporterFlag[];
   readonly physics: BipedPhysicsConfig;
+  readonly combatConfig: MapCombatConfig;
+  readonly defaultLoadout: readonly string[];
+  readonly activeProjectiles: ActiveProjectile[] = [];
+  private nextProjectileId = 1;
   readonly respawnDelayTicks: number;
   private readonly groundAccelPerTick: number;
   private readonly sneakAccelPerTick: number;
@@ -297,6 +364,11 @@ export class WorldState {
 
     const baseCfg = floorSampler?.physicsConfig ?? DEFAULT_BIPED_PHYSICS_CONFIG;
     this.physics = options.physicsConfig ? { ...baseCfg, ...options.physicsConfig } : { ...baseCfg };
+    this.combatConfig = options.combatConfig ?? floorSampler?.combatConfig ?? DEFAULT_COMBAT_CONFIG;
+    this.defaultLoadout = options.defaultLoadout ?? [
+      "weapons\\pistol\\pistol",
+      "weapons\\assault rifle\\assault rifle",
+    ];
     this.respawnDelayTicks = options.respawnDelayTicks ?? 90;
     this.groundAccelPerTick = Math.fround(this.physics.runAccelPerSec * TICK_DT);
     this.sneakAccelPerTick = Math.fround(this.physics.sneakAccelPerSec * TICK_DT);
@@ -399,6 +471,10 @@ export class WorldState {
       controlFlags: 0,
       weaponIndex: 0,
       grenadeIndex: 0,
+      weapons: this.createDefaultLoadout(),
+      grenadeCounts: { frag: 2, plasma: 2 },
+      meleeCooldown: 0,
+      prevControlFlags: 0,
       updateTickCount: 0,
       localSeq: 0,
       updateId: 0,
@@ -1009,6 +1085,10 @@ export class WorldState {
     // Teleporter update (`FUN_0045cf60`, docs/physics/08_teleporters.md §4.5)
     this.updatePlayerTeleporters(p);
 
+    // Combat input update (firing, reload, weapon swap, melee, grenade throw)
+    this.stepPlayerCombat(p);
+    p.prevControlFlags = p.controlFlags;
+
     p.inputTickCounter += 1;
     p.remoteSeq = (p.remoteSeq + 1) & 0x0f;
 
@@ -1154,6 +1234,522 @@ export class WorldState {
     return this.pendingEvents.splice(0, this.pendingEvents.length);
   }
 
+  private createDefaultLoadout(): WeaponRuntimeState[] {
+    const out: WeaponRuntimeState[] = [];
+    for (const name of this.defaultLoadout) {
+      const def = this.combatConfig.weapons[name] ?? DEFAULT_COMBAT_CONFIG.weapons[name];
+      if (!def) continue;
+      out.push({
+        definitionIndex: def.datum,
+        def,
+        roundsLoaded: def.isBattery ? 0 : def.magSize,
+        roundsReserve: def.isBattery ? 0 : Math.max(0, def.magInitial - def.magSize),
+        heat: 0,
+        age: def.isBattery ? 1 : 0,
+        reloadTimer: 0,
+        fireCooldown: 0,
+      });
+    }
+    return out;
+  }
+
+  private getPillHeight(p: PlayerWorldState): number {
+    const cfg = this.physics;
+    return Math.fround(
+      cfg.standingHeight +
+        Math.fround(Math.fround(cfg.crouchHeight - cfg.standingHeight) * Math.fround(p.crouchScale)),
+    );
+  }
+
+  stepPlayerCombat(p: PlayerWorldState): void {
+    if (p.dead) return;
+    const prev = p.prevControlFlags;
+    const cur = p.controlFlags;
+    const rising = (mask: number) => (cur & mask) !== 0 && (prev & mask) === 0;
+
+    if (p.meleeCooldown > 0) p.meleeCooldown -= 1;
+
+    // Tick active weapon cooldowns/reload and cool down inactive weapons
+    for (let i = 0; i < p.weapons.length; i++) {
+      const w = p.weapons[i];
+      if (w.fireCooldown > 0) w.fireCooldown -= 1;
+      if (w.heat > 0) w.heat = Math.max(0, w.heat - 0.015);
+      if (w.reloadTimer > 0) {
+        w.reloadTimer -= 1;
+        if (w.reloadTimer === 0 && !w.def.isBattery) {
+          const needed = w.def.magSize - w.roundsLoaded;
+          const transfer = Math.min(needed, w.roundsReserve);
+          w.roundsLoaded += transfer;
+          w.roundsReserve -= transfer;
+        }
+      }
+    }
+
+    // Exchange weapon (rising edge) — cancels any in-progress reload
+    if (rising(CONTROL_FLAG_EXCHANGE_WEAPON) && p.weapons.length > 1) {
+      const curWeapon = p.weapons[p.weaponIndex];
+      if (curWeapon) curWeapon.reloadTimer = 0;
+      p.weaponIndex = (p.weaponIndex + 1) % p.weapons.length;
+    }
+
+    const active = p.weapons[p.weaponIndex];
+    if (active) {
+      // Reload
+      if (
+        (cur & CONTROL_FLAG_RELOAD) !== 0 &&
+        !active.def.isBattery &&
+        active.reloadTimer <= 0 &&
+        active.roundsLoaded < active.def.magSize &&
+        active.roundsReserve > 0
+      ) {
+        const reloadSec = active.def.chamberTimeSec > 0 ? active.def.chamberTimeSec : 1.0;
+        active.reloadTimer = Math.max(1, Math.round(reloadSec * 30));
+      }
+
+      // Primary trigger (fire)
+      if (
+        (cur & CONTROL_FLAG_PRIMARY_TRIGGER) !== 0 &&
+        active.fireCooldown <= 0 &&
+        active.reloadTimer <= 0
+      ) {
+        const canFire = active.def.isBattery ? active.heat < 1.0 && active.age > 0 : active.roundsLoaded > 0;
+        if (canFire) {
+          this.fireWeapon(p, active);
+        }
+      }
+    }
+
+    // Melee (rising edge)
+    if (rising(CONTROL_FLAG_MELEE) && p.meleeCooldown <= 0) {
+      this.performMelee(p, active);
+    }
+
+    // Grenade throw (rising edge on secondary_trigger or grenade)
+    if (rising(CONTROL_FLAG_SECONDARY_TRIGGER) || rising(CONTROL_FLAG_GRENADE)) {
+      this.throwGrenade(p);
+    }
+  }
+
+  private fireWeapon(p: PlayerWorldState, w: WeaponRuntimeState): void {
+    const def = w.def;
+    const projDef =
+      def.projectile ??
+      this.combatConfig.projectilesByDatum.get(def.projectileDatum) ??
+      DEFAULT_COMBAT_CONFIG.projectilesByDatum.get(def.projectileDatum);
+    if (!projDef) return;
+
+    const rps = def.rpsMax > 0 ? def.rpsMax : def.rpsMin > 0 ? def.rpsMin : 1.0;
+    w.fireCooldown = Math.max(1, Math.round(30 / rps));
+    if (def.isBattery) {
+      w.heat = Math.min(1.0, w.heat + 0.08);
+      w.age = Math.max(0, w.age - 0.005);
+    } else {
+      w.roundsLoaded = Math.max(0, w.roundsLoaded - 1);
+    }
+
+    const eye = this.getPlayerEyePosition(p);
+    const count = Math.max(1, def.projectilesPerShot);
+    const err = Math.max(0, def.err > 0 ? def.err : def.minErr);
+    const speed = projDef.initialVelocity;
+
+    for (let i = 0; i < count; i++) {
+      // Deterministic spread when count > 1, small/zero spread for single shots
+      const yawJitter = count > 1 ? ((i / (count - 1)) * 2 - 1) * err * 0.5 : 0;
+      const pitchJitter = count > 1 ? (((i % 3) - 1) * err * 0.3) : 0;
+      const yaw = p.yaw + yawJitter;
+      const pitch = p.pitch + pitchJitter;
+      const cosP = Math.cos(pitch);
+      const dirX = Math.cos(yaw) * cosP;
+      const dirY = Math.sin(yaw) * cosP;
+      const dirZ = Math.sin(pitch);
+
+      this.activeProjectiles.push({
+        id: this.nextProjectileId++,
+        ownerIndex: p.playerIndex,
+        def: projDef,
+        position: { x: eye.x, y: eye.y, z: eye.z },
+        velocity: {
+          x: Math.fround(dirX * speed),
+          y: Math.fround(dirY * speed),
+          z: Math.fround(dirZ * speed),
+        },
+        ageTicks: 0,
+        fuseTicks: -1,
+        bounced: false,
+        stuckToPlayerIndex: null,
+        stuckOffset: { x: 0, y: 0, z: 0 },
+      });
+    }
+  }
+
+  performMelee(p: PlayerWorldState, w?: WeaponRuntimeState): PlayerWorldState | null {
+    p.meleeCooldown = MELEE_COOLDOWN_TICKS;
+    const eye = this.getPlayerEyePosition(p);
+    const fwd = this.aimNormal(p);
+    const end = {
+      x: eye.x + fwd.x * MELEE_REACH,
+      y: eye.y + fwd.y * MELEE_REACH,
+      z: eye.z + fwd.z * MELEE_REACH,
+    };
+
+    let bestVictim: PlayerWorldState | null = null;
+    let bestT = Infinity;
+    for (const victim of this.players.values()) {
+      if (victim.playerIndex === p.playerIndex || victim.dead) continue;
+      const hit = this.rayCapsuleHit(eye, end, victim);
+      if (hit && hit.t < bestT) {
+        bestT = hit.t;
+        bestVictim = victim;
+      }
+    }
+    if (!bestVictim) return null;
+
+    const attackerFwdX = Math.cos(p.yaw);
+    const attackerFwdY = Math.sin(p.yaw);
+    const victimFwdX = Math.cos(bestVictim.yaw);
+    const victimFwdY = Math.sin(bestVictim.yaw);
+    const dot = attackerFwdX * victimFwdX + attackerFwdY * victimFwdY;
+    const isBackSmack = dot > BACK_SMACK_COS_THRESHOLD;
+
+    if (isBackSmack) {
+      this.applyDamage(bestVictim, 9999, {
+        cause: "back_smack",
+        attackerIndex: p.playerIndex,
+        instantKill: true,
+      });
+    } else {
+      const dmgDef = w?.def.meleeDamageEffect;
+      const raw = dmgDef
+        ? (dmgDef.upperMin + dmgDef.upperMax) * 0.5
+        : 50.0;
+      this.applyDamage(bestVictim, raw, {
+        cause: "melee",
+        attackerIndex: p.playerIndex,
+      });
+    }
+    return bestVictim;
+  }
+
+  throwGrenade(p: PlayerWorldState): ActiveProjectile | null {
+    const isPlasma = p.grenadeIndex === 1;
+    if (isPlasma) {
+      if (p.grenadeCounts.plasma <= 0) return null;
+      p.grenadeCounts.plasma -= 1;
+    } else {
+      if (p.grenadeCounts.frag <= 0) return null;
+      p.grenadeCounts.frag -= 1;
+    }
+
+    const projName = isPlasma
+      ? "weapons\\plasma grenade\\plasma grenade"
+      : "weapons\\frag grenade\\frag grenade";
+    const def =
+      this.combatConfig.projectiles[projName] ??
+      DEFAULT_COMBAT_CONFIG.projectiles[projName];
+    if (!def) return null;
+
+    const eye = this.getPlayerEyePosition(p);
+    const dir = this.aimNormal(p);
+    const proj: ActiveProjectile = {
+      id: this.nextProjectileId++,
+      ownerIndex: p.playerIndex,
+      def,
+      position: { x: eye.x, y: eye.y, z: eye.z },
+      velocity: {
+        x: Math.fround(dir.x * GRENADE_THROW_SPEED + p.vx),
+        y: Math.fround(dir.y * GRENADE_THROW_SPEED + p.vy),
+        z: Math.fround(dir.z * GRENADE_THROW_SPEED + p.vz + 0.05),
+      },
+      ageTicks: 0,
+      fuseTicks: -1,
+      bounced: false,
+      stuckToPlayerIndex: null,
+      stuckOffset: { x: 0, y: 0, z: 0 },
+    };
+    this.activeProjectiles.push(proj);
+    return proj;
+  }
+
+  private rayCapsuleHit(
+    origin: Vec3,
+    end: Vec3,
+    victim: PlayerWorldState,
+  ): { t: number; point: Vec3; isHead: boolean } | null {
+    const r = this.physics.bipedRadius;
+    const h = this.getPillHeight(victim);
+    const minZ = victim.position.z;
+    const maxZ = victim.position.z + h;
+    const dx = end.x - origin.x;
+    const dy = end.y - origin.y;
+    const dz = end.z - origin.z;
+
+    // 2D circle test on XY plane with Z range overlap
+    const ox = origin.x - victim.position.x;
+    const oy = origin.y - victim.position.y;
+    const a = dx * dx + dy * dy;
+    let t = -1;
+
+    if (a < 1e-10) {
+      if (ox * ox + oy * oy <= r * r && origin.z >= minZ && origin.z <= maxZ) {
+        t = 0;
+      }
+    } else {
+      const b = 2 * (ox * dx + oy * dy);
+      const c = ox * ox + oy * oy - r * r;
+      const disc = b * b - 4 * a * c;
+      if (disc >= 0) {
+        const sqrtDisc = Math.sqrt(disc);
+        const t0 = (-b - sqrtDisc) / (2 * a);
+        const t1 = (-b + sqrtDisc) / (2 * a);
+        for (const cand of [t0, t1]) {
+          if (cand < 0 || cand > 1) continue;
+          const hz = origin.z + dz * cand;
+          if (hz >= minZ && hz <= maxZ) {
+            t = cand;
+            break;
+          }
+        }
+      }
+    }
+
+    if (t < 0) return null;
+    const hitPoint: Vec3 = {
+      x: origin.x + dx * t,
+      y: origin.y + dy * t,
+      z: origin.z + dz * t,
+    };
+    const isHead = hitPoint.z >= victim.position.z + h - HEADSHOT_OFFSET_FROM_TOP;
+    return { t, point: hitPoint, isHead };
+  }
+
+  private applySplashDamage(
+    center: Vec3,
+    proj: ActiveProjectile,
+  ): void {
+    const dmgDef = proj.def.damageEffect;
+    if (!dmgDef || dmgDef.radiusMax <= 0) return;
+
+    const rMin = Math.max(0, dmgDef.radiusMin);
+    const rMax = Math.max(rMin, dmgDef.radiusMax);
+    const maxDmg = Math.max(dmgDef.upperMin, dmgDef.upperMax, dmgDef.lowerBound);
+    const minDmg = dmgDef.lowerBound;
+
+    for (const victim of this.players.values()) {
+      if (victim.dead) continue;
+      const vx = victim.position.x - center.x;
+      const vy = victim.position.y - center.y;
+      const vz = (victim.position.z + this.getPillHeight(victim) * 0.5) - center.z;
+      const dist = Math.hypot(vx, vy, vz);
+      if (dist > rMax) continue;
+
+      let dmg = maxDmg;
+      if (dist > rMin && rMax > rMin) {
+        const frac = (dist - rMin) / (rMax - rMin);
+        dmg = maxDmg + (minDmg - maxDmg) * frac;
+      }
+      const isGrenade = (proj.def.flags & 0x02) !== 0;
+      this.applyDamage(victim, dmg, {
+        bypassesShields: dmgDef.bypassesShields,
+        cause: isGrenade ? "grenade" : "splash",
+        attackerIndex: proj.ownerIndex,
+      });
+    }
+  }
+
+  stepProjectiles(): void {
+    for (let i = this.activeProjectiles.length - 1; i >= 0; i--) {
+      const proj = this.activeProjectiles[i];
+      const isFrag = (proj.def.flags & 0x06) === 0x02;
+      const isPlasma = (proj.def.flags & 0x06) === 0x06;
+      const isGrenade = isFrag || isPlasma;
+
+      // Attached Plasma grenade follows its victim
+      if (proj.stuckToPlayerIndex !== null) {
+        const victim = this.players.get(proj.stuckToPlayerIndex);
+        if (victim && !victim.dead) {
+          proj.position = {
+            x: victim.position.x + proj.stuckOffset.x,
+            y: victim.position.y + proj.stuckOffset.y,
+            z: victim.position.z + proj.stuckOffset.z,
+          };
+        }
+        proj.ageTicks += 1;
+        proj.fuseTicks -= 1;
+        if (proj.fuseTicks <= 0) {
+          if (victim && !victim.dead) {
+            const attachedDmg = proj.def.attachedDamageEffect?.upperMax ?? 120.0;
+            this.applyDamage(victim, attachedDmg, {
+              cause: "grenade",
+              attackerIndex: proj.ownerIndex,
+              instantKill: true,
+            });
+          }
+          this.applySplashDamage(proj.position, proj);
+          this.activeProjectiles.splice(i, 1);
+        }
+        continue;
+      }
+
+      if (proj.fuseTicks > 0) {
+        proj.fuseTicks -= 1;
+        if (proj.fuseTicks === 0) {
+          this.applySplashDamage(proj.position, proj);
+          this.activeProjectiles.splice(i, 1);
+          continue;
+        }
+      }
+
+      const prevPos: Vec3 = { x: proj.position.x, y: proj.position.y, z: proj.position.z };
+      proj.velocity.z = Math.fround(
+        proj.velocity.z - GRAVITY_PER_TICK_SQ * proj.def.airGravityScale,
+      );
+      const nextPos: Vec3 = {
+        x: Math.fround(prevPos.x + proj.velocity.x),
+        y: Math.fround(prevPos.y + proj.velocity.y),
+        z: Math.fround(prevPos.z + proj.velocity.z),
+      };
+
+      const worldHit = this.floorSampler ? this.floorSampler.raycastWorld(prevPos, nextPos) : null;
+
+      let bestUnitHit: {
+        victim: PlayerWorldState;
+        t: number;
+        point: Vec3;
+        isHead: boolean;
+      } | null = null;
+      for (const victim of this.players.values()) {
+        if (victim.dead) continue;
+        if (victim.playerIndex === proj.ownerIndex && proj.ageTicks === 0) continue;
+        const hit = this.rayCapsuleHit(prevPos, nextPos, victim);
+        if (hit && (!bestUnitHit || hit.t < bestUnitHit.t)) {
+          bestUnitHit = { victim, t: hit.t, point: hit.point, isHead: hit.isHead };
+        }
+      }
+
+      const hitWorldFirst = worldHit !== null && (!bestUnitHit || worldHit.t <= bestUnitHit.t);
+
+      if (hitWorldFirst && worldHit) {
+        if (isGrenade) {
+          proj.position = {
+            x: worldHit.point.x + worldHit.nx * 0.02,
+            y: worldHit.point.y + worldHit.ny * 0.02,
+            z: worldHit.point.z + worldHit.nz * 0.02,
+          };
+          const dot =
+            proj.velocity.x * worldHit.nx +
+            proj.velocity.y * worldHit.ny +
+            proj.velocity.z * worldHit.nz;
+          proj.velocity = {
+            x: Math.fround((proj.velocity.x - 2 * dot * worldHit.nx) * GRENADE_BOUNCE_RESTITUTION),
+            y: Math.fround((proj.velocity.y - 2 * dot * worldHit.ny) * GRENADE_BOUNCE_RESTITUTION),
+            z: Math.fround((proj.velocity.z - 2 * dot * worldHit.nz) * GRENADE_BOUNCE_RESTITUTION),
+          };
+          if (!proj.bounced) {
+            proj.bounced = true;
+            if (isFrag) {
+              const fuseSec = proj.def.detonationTimerMin > 0 ? proj.def.detonationTimerMin : 1.5;
+              proj.fuseTicks = Math.max(1, Math.round(fuseSec * 30));
+            } else if (isPlasma && proj.fuseTicks < 0) {
+              const speed = Math.hypot(proj.velocity.x, proj.velocity.y, proj.velocity.z);
+              if (speed < 0.05) {
+                const fuseSec = proj.def.fuseTimerMin > 0 ? proj.def.fuseTimerMin : 2.0;
+                proj.fuseTicks = Math.max(1, Math.round(fuseSec * 30));
+              }
+            }
+          }
+          proj.ageTicks += 1;
+          continue;
+        }
+        // Non-grenade world hit: detonate (with splash if rocket)
+        if (proj.def.damageEffect && proj.def.damageEffect.radiusMax > 0) {
+          this.applySplashDamage(worldHit.point, proj);
+        }
+        this.activeProjectiles.splice(i, 1);
+        continue;
+      }
+
+      if (bestUnitHit) {
+        const { victim, point, isHead } = bestUnitHit;
+        if (isPlasma) {
+          proj.stuckToPlayerIndex = victim.playerIndex;
+          proj.stuckOffset = {
+            x: point.x - victim.position.x,
+            y: point.y - victim.position.y,
+            z: point.z - victim.position.z,
+          };
+          const fuseSec = proj.def.fuseTimerMin > 0 ? proj.def.fuseTimerMin : 2.0;
+          proj.fuseTicks = Math.max(1, Math.round(fuseSec * 30));
+          proj.position = point;
+          proj.velocity = { x: 0, y: 0, z: 0 };
+          proj.ageTicks += 1;
+          continue;
+        }
+        if (isFrag) {
+          proj.position = point;
+          proj.velocity = {
+            x: Math.fround(-proj.velocity.x * GRENADE_BOUNCE_RESTITUTION),
+            y: Math.fround(-proj.velocity.y * GRENADE_BOUNCE_RESTITUTION),
+            z: Math.fround(proj.velocity.z * GRENADE_BOUNCE_RESTITUTION),
+          };
+          if (!proj.bounced) {
+            proj.bounced = true;
+            const fuseSec = proj.def.detonationTimerMin > 0 ? proj.def.detonationTimerMin : 1.5;
+            proj.fuseTicks = Math.max(1, Math.round(fuseSec * 30));
+          }
+          proj.ageTicks += 1;
+          continue;
+        }
+
+        const dmgDef = proj.def.damageEffect;
+        const baseDmg = dmgDef ? dmgDef.lowerBound : 25.0;
+        const isUnshielded = victim.shieldVitality <= 1e-5;
+        const isLethalHeadshot =
+          isHead &&
+          proj.def.allowHeadshot === true &&
+          (proj.def.instantKillHeadshot === true || isUnshielded);
+
+        if (isLethalHeadshot) {
+          this.applyDamage(victim, Math.max(baseDmg, 9999), {
+            bypassesShields: dmgDef?.bypassesShields,
+            cause: "headshot",
+            attackerIndex: proj.ownerIndex,
+            instantKill: true,
+          });
+        } else {
+          this.applyDamage(victim, baseDmg, {
+            bypassesShields: dmgDef?.bypassesShields,
+            cause: "bullet",
+            attackerIndex: proj.ownerIndex,
+          });
+        }
+
+        if (dmgDef && dmgDef.radiusMax > 0) {
+          this.applySplashDamage(point, proj);
+        }
+        this.activeProjectiles.splice(i, 1);
+        continue;
+      }
+
+      // No hit: advance position and decelerate toward finalVelocity
+      proj.position = nextPos;
+      if (!isGrenade && proj.def.finalVelocity > 0) {
+        const curSpeed = Math.hypot(proj.velocity.x, proj.velocity.y, proj.velocity.z);
+        if (curSpeed > proj.def.finalVelocity && curSpeed > 1e-6) {
+          const targetSpeed = Math.max(proj.def.finalVelocity, curSpeed * 0.95);
+          const scale = targetSpeed / curSpeed;
+          proj.velocity.x = Math.fround(proj.velocity.x * scale);
+          proj.velocity.y = Math.fround(proj.velocity.y * scale);
+          proj.velocity.z = Math.fround(proj.velocity.z * scale);
+        }
+      }
+
+      proj.ageTicks += 1;
+      if (!isGrenade && proj.ageTicks >= MAX_PROJECTILE_AGE_TICKS) {
+        this.activeProjectiles.splice(i, 1);
+      }
+    }
+  }
+
   /**
    * Applies damage matching retail `haloceded.exe` `FUN_004db080` -> `FUN_004dc2c0` (shield)
    * and `FUN_004dbd40` (body). Triggers death (`FUN_004da4c0`) when `bodyVitality < 0`.
@@ -1161,7 +1757,12 @@ export class WorldState {
   applyDamage(
     p: PlayerWorldState,
     rawDamage: number,
-    options?: { bypassesShields?: boolean; cause?: DamageCause },
+    options?: {
+      bypassesShields?: boolean;
+      cause?: DamageCause;
+      attackerIndex?: number;
+      instantKill?: boolean;
+    },
   ): void {
     if (p.dead || rawDamage <= 0) {
       return;
@@ -1169,7 +1770,12 @@ export class WorldState {
     const cause: DamageCause = options?.cause ?? "generic";
     const cfg = this.physics;
     let overflow = rawDamage;
-    if (p.shieldVitality > 0 && !options?.bypassesShields) {
+    if (options?.instantKill) {
+      p.shieldVitality = 0;
+      p.bodyVitality = -1;
+      p.damageFlags |= 0x08;
+      overflow = 0;
+    } else if (p.shieldVitality > 0 && !options?.bypassesShields) {
       const shieldNormDmg = rawDamage / cfg.maxShieldVitality;
       if (shieldNormDmg >= p.shieldVitality) {
         overflow = rawDamage - p.shieldVitality * cfg.maxShieldVitality;
@@ -1303,6 +1909,12 @@ export class WorldState {
     p.vitalityDirty = false;
     p.lastSyncedBodyVitality = 1.0;
     p.lastSyncedShieldVitality = 1.0;
+    p.weaponIndex = 0;
+    p.grenadeIndex = 0;
+    p.weapons = this.createDefaultLoadout();
+    p.grenadeCounts = { frag: 2, plasma: 2 };
+    p.meleeCooldown = 0;
+    p.prevControlFlags = 0;
 
     const spawnPoint: MapSpawnPoint = { ...chosen };
     this.pendingEvents.push({
@@ -1348,6 +1960,7 @@ export class WorldState {
     for (const playerIndex of this.players.keys()) {
       this.stepPlayer(playerIndex);
     }
+    this.stepProjectiles();
   }
 
   getPlayerCameraZ(p: PlayerWorldState): number {

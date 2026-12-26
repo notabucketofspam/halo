@@ -157,10 +157,477 @@ export interface TeleporterPair {
   dst: TeleporterFlag;
 }
 
+export interface DamageEffectDef {
+  datum: number;
+  tagIndex: number;
+  name: string;
+  radiusMin: number; // +0x00
+  radiusMax: number; // +0x04
+  flags: number; // +0x1c4
+  flagsHi: number; // +0x1c8 (bit 0x200 = bypasses_shields)
+  bypassesShields: boolean;
+  lowerBound: number; // +0x1d0
+  upperMin: number; // +0x1d4
+  upperMax: number; // +0x1d8
+}
+
+export interface ProjectileDef {
+  datum: number;
+  tagIndex: number;
+  name: string;
+  flags: number; // +0x17c (0x02 = frag bounce, 0x06 = plasma sticky)
+  detonationTimerMin: number; // +0x1a4 (s)
+  detonationTimerMax: number; // +0x1a8 (s)
+  fuseTimerMin: number; // +0x1bc (s)
+  fuseTimerMax: number; // +0x1c0 (s)
+  airGravityScale: number; // +0x1e0
+  initialVelocity: number; // +0x1e4 (wu/tick)
+  finalVelocity: number; // +0x1e8 (wu/tick)
+  impactDamageDatum: number; // +0x224
+  attachedDamageDatum: number; // +0x214
+  detonationEffectDatum: number; // +0x1ac
+  damageEffect?: DamageEffectDef;
+  attachedDamageEffect?: DamageEffectDef;
+  allowHeadshot?: boolean;
+  instantKillHeadshot?: boolean;
+}
+
+export interface WeaponDef {
+  datum: number;
+  tagIndex: number;
+  name: string;
+  magInitial: number;
+  magMax: number;
+  magSize: number;
+  chamberTimeSec: number; // +0x14
+  rpsMin: number; // trg+0x04
+  rpsMax: number; // trg+0x08
+  projectilesPerShot: number; // trg+0x6e int16
+  minErr: number; // trg+0x7c (rad)
+  err: number; // trg+0x80 (rad)
+  projectileDatum: number; // trg+0x94
+  meleeDamageDatum: number; // weap+0x394
+  meleeDamageEffect?: DamageEffectDef;
+  projectile?: ProjectileDef;
+  isBattery: boolean;
+}
+
+export interface MapCombatConfig {
+  weapons: Record<string, WeaponDef>;
+  projectiles: Record<string, ProjectileDef>;
+  damageEffects: Record<string, DamageEffectDef>;
+  weaponsByDatum: Map<number, WeaponDef>;
+  projectilesByDatum: Map<number, ProjectileDef>;
+  damageEffectsByDatum: Map<number, DamageEffectDef>;
+}
+
+export interface WorldRayHit {
+  t: number;
+  point: Vec3;
+  nx: number;
+  ny: number;
+  nz: number;
+  source?: string;
+}
+
+function makeDefaultDamageEffect(
+  datum: number,
+  tagIndex: number,
+  name: string,
+  radiusMin: number,
+  radiusMax: number,
+  flags: number,
+  lowerBound: number,
+  upperMin: number,
+  upperMax: number,
+  bypassesShields = false,
+): DamageEffectDef {
+  return {
+    datum,
+    tagIndex,
+    name,
+    radiusMin: Math.fround(radiusMin),
+    radiusMax: Math.fround(radiusMax),
+    flags,
+    flagsHi: bypassesShields ? 0x200 : 0,
+    bypassesShields,
+    lowerBound: Math.fround(lowerBound),
+    upperMin: Math.fround(upperMin),
+    upperMax: Math.fround(upperMax),
+  };
+}
+
+function buildDefaultCombatConfig(): MapCombatConfig {
+  const dmgEntries: DamageEffectDef[] = [
+    makeDefaultDamageEffect(0xe3760202, 514, "weapons\\pistol\\bullet", 0, 0, 0x00020000, 25, 25, 25),
+    makeDefaultDamageEffect(0xe2a3012f, 303, "weapons\\assault rifle\\bullet", 0, 0, 0x00020000, 10, 10, 10),
+    makeDefaultDamageEffect(0xe6890515, 1301, "weapons\\sniper rifle\\sniper bullet", 0, 0, 0x00050000, 101, 101, 101),
+    makeDefaultDamageEffect(0xe5b50441, 1089, "weapons\\shotgun\\pellet", 0, 0, 0x000c0000, 8, 18, 25),
+    makeDefaultDamageEffect(0xe52803b4, 948, "weapons\\rocket launcher\\explosion", 0.5, 2.0, 0x00040000, 80, 300, 330),
+    makeDefaultDamageEffect(0xe6070493, 1171, "weapons\\plasma rifle\\bolt", 0, 0, 0x000a0000, 10, 12, 14),
+    makeDefaultDamageEffect(0xe76a05f6, 1526, "weapons\\plasma pistol\\bolt", 0, 0, 0x000a0000, 10, 16, 20),
+    makeDefaultDamageEffect(0xe7860612, 1554, "weapons\\plasma pistol\\charged bolt", 0, 0, 0x000a0003, 70, 70, 70),
+    makeDefaultDamageEffect(0xe63504c1, 1217, "weapons\\frag grenade\\explosion", 1.5, 2.5, 0x00030000, 80, 120, 120),
+    makeDefaultDamageEffect(0xe7be064a, 1610, "weapons\\plasma grenade\\attached", 0, 0, 0x00030003, 80, 120, 120),
+    makeDefaultDamageEffect(0xe6c0054c, 1356, "weapons\\plasma grenade\\explosion", 0.5, 2.0, 0x00030003, 80, 120, 120),
+    makeDefaultDamageEffect(0xe35a01e6, 486, "weapons\\pistol\\melee", 0.5, 0.5, 0x00060002, 40, 50, 60),
+    makeDefaultDamageEffect(0xe281010d, 269, "weapons\\assault rifle\\melee", 0.5, 0.5, 0x00060002, 40, 50, 60),
+    makeDefaultDamageEffect(0xe66b04f7, 1271, "weapons\\sniper rifle\\melee", 0.5, 0.5, 0x00060002, 40, 50, 60),
+    makeDefaultDamageEffect(0xe59b0427, 1063, "weapons\\shotgun\\melee", 0.5, 0.5, 0x00060002, 40, 50, 60),
+    makeDefaultDamageEffect(0xe64204ce, 1230, "weapons\\rocket launcher\\melee", 0.5, 0.5, 0x00060002, 40, 50, 60),
+    makeDefaultDamageEffect(0xe5f60482, 1154, "weapons\\plasma rifle\\melee", 0.5, 0.5, 0x00060002, 40, 50, 60),
+    makeDefaultDamageEffect(0xe75c05e8, 1512, "weapons\\plasma pistol\\melee", 0.5, 0.5, 0x00060002, 40, 50, 60),
+  ];
+
+  const damageEffects: Record<string, DamageEffectDef> = {};
+  const damageEffectsByDatum = new Map<number, DamageEffectDef>();
+  for (const d of dmgEntries) {
+    damageEffects[d.name] = d;
+    damageEffectsByDatum.set(d.datum, d);
+  }
+
+  const projEntries: ProjectileDef[] = [
+    {
+      datum: 0xe3750201,
+      tagIndex: 513,
+      name: "weapons\\pistol\\bullet",
+      flags: 0,
+      detonationTimerMin: 0,
+      detonationTimerMax: 0,
+      fuseTimerMin: 0,
+      fuseTimerMax: 0,
+      airGravityScale: 10.0,
+      initialVelocity: Math.fround(10.0),
+      finalVelocity: Math.fround(10.0),
+      impactDamageDatum: 0xe3760202,
+      attachedDamageDatum: 0xffffffff,
+      detonationEffectDatum: 0xffffffff,
+      damageEffect: damageEffectsByDatum.get(0xe3760202),
+      allowHeadshot: true,
+      instantKillHeadshot: false,
+    },
+    {
+      datum: 0xe29f012b,
+      tagIndex: 299,
+      name: "weapons\\assault rifle\\bullet",
+      flags: 0,
+      detonationTimerMin: 0,
+      detonationTimerMax: 0,
+      fuseTimerMin: 0,
+      fuseTimerMax: 0,
+      airGravityScale: 5.0,
+      initialVelocity: Math.fround(10.8),
+      finalVelocity: Math.fround(10.8),
+      impactDamageDatum: 0xe2a3012f,
+      attachedDamageDatum: 0xffffffff,
+      detonationEffectDatum: 0xffffffff,
+      damageEffect: damageEffectsByDatum.get(0xe2a3012f),
+      allowHeadshot: false,
+      instantKillHeadshot: false,
+    },
+    {
+      datum: 0xe6870513,
+      tagIndex: 1299,
+      name: "weapons\\sniper rifle\\sniper bullet",
+      flags: 0,
+      detonationTimerMin: 0,
+      detonationTimerMax: 0,
+      fuseTimerMin: 0,
+      fuseTimerMax: 0,
+      airGravityScale: 10.0,
+      initialVelocity: Math.fround(33.3333),
+      finalVelocity: Math.fround(33.3333),
+      impactDamageDatum: 0xe6890515,
+      attachedDamageDatum: 0xffffffff,
+      detonationEffectDatum: 0xffffffff,
+      damageEffect: damageEffectsByDatum.get(0xe6890515),
+      allowHeadshot: true,
+      instantKillHeadshot: true,
+    },
+    {
+      datum: 0xe5b40440,
+      tagIndex: 1088,
+      name: "weapons\\shotgun\\pellet",
+      flags: 0,
+      detonationTimerMin: 0,
+      detonationTimerMax: 0,
+      fuseTimerMin: 0,
+      fuseTimerMax: 0,
+      airGravityScale: 1.0,
+      initialVelocity: Math.fround(4.66667),
+      finalVelocity: Math.fround(3.33333),
+      impactDamageDatum: 0xe5b50441,
+      attachedDamageDatum: 0xffffffff,
+      detonationEffectDatum: 0xffffffff,
+      damageEffect: damageEffectsByDatum.get(0xe5b50441),
+      allowHeadshot: false,
+      instantKillHeadshot: false,
+    },
+    {
+      datum: 0xe51903a5,
+      tagIndex: 933,
+      name: "weapons\\rocket launcher\\rocket",
+      flags: 0,
+      detonationTimerMin: 0,
+      detonationTimerMax: 0,
+      fuseTimerMin: 0,
+      fuseTimerMax: 0,
+      airGravityScale: 10.0,
+      initialVelocity: Math.fround(0.4),
+      finalVelocity: Math.fround(0.333333),
+      impactDamageDatum: 0xe52803b4,
+      attachedDamageDatum: 0xffffffff,
+      detonationEffectDatum: 0xffffffff,
+      damageEffect: damageEffectsByDatum.get(0xe52803b4),
+      allowHeadshot: false,
+      instantKillHeadshot: false,
+    },
+    {
+      datum: 0xe602048e,
+      tagIndex: 1166,
+      name: "weapons\\plasma rifle\\bolt",
+      flags: 0,
+      detonationTimerMin: 0,
+      detonationTimerMax: 0,
+      fuseTimerMin: 0,
+      fuseTimerMax: 0,
+      airGravityScale: 50.0,
+      initialVelocity: Math.fround(1.66667),
+      finalVelocity: Math.fround(0.833333),
+      impactDamageDatum: 0xe6070493,
+      attachedDamageDatum: 0xffffffff,
+      detonationEffectDatum: 0xffffffff,
+      damageEffect: damageEffectsByDatum.get(0xe6070493),
+      allowHeadshot: false,
+      instantKillHeadshot: false,
+    },
+    {
+      datum: 0xe76605f2,
+      tagIndex: 1522,
+      name: "weapons\\plasma pistol\\bolt",
+      flags: 0,
+      detonationTimerMin: 0,
+      detonationTimerMax: 0,
+      fuseTimerMin: 0,
+      fuseTimerMax: 0,
+      airGravityScale: 0.0,
+      initialVelocity: Math.fround(0.833333),
+      finalVelocity: Math.fround(0.5),
+      impactDamageDatum: 0xe76a05f6,
+      attachedDamageDatum: 0xffffffff,
+      detonationEffectDatum: 0xffffffff,
+      damageEffect: damageEffectsByDatum.get(0xe76a05f6),
+      allowHeadshot: false,
+      instantKillHeadshot: false,
+    },
+    {
+      datum: 0xe7aa0636,
+      tagIndex: 1590,
+      name: "weapons\\frag grenade\\frag grenade",
+      flags: 0x02,
+      detonationTimerMin: 1.5,
+      detonationTimerMax: 2.25,
+      fuseTimerMin: 0.5,
+      fuseTimerMax: 0.5,
+      airGravityScale: 10.0,
+      initialVelocity: 0,
+      finalVelocity: 0,
+      impactDamageDatum: 0xe63504c1,
+      attachedDamageDatum: 0xffffffff,
+      detonationEffectDatum: 0xffffffff,
+      damageEffect: damageEffectsByDatum.get(0xe63504c1),
+      allowHeadshot: false,
+      instantKillHeadshot: false,
+    },
+    {
+      datum: 0xe7b70643,
+      tagIndex: 1603,
+      name: "weapons\\plasma grenade\\plasma grenade",
+      flags: 0x06,
+      detonationTimerMin: 0.0,
+      detonationTimerMax: 2.25,
+      fuseTimerMin: 2.0,
+      fuseTimerMax: 2.0,
+      airGravityScale: 10.0,
+      initialVelocity: 0,
+      finalVelocity: 0,
+      impactDamageDatum: 0xe6c0054c,
+      attachedDamageDatum: 0xe7be064a,
+      detonationEffectDatum: 0xffffffff,
+      damageEffect: damageEffectsByDatum.get(0xe6c0054c),
+      attachedDamageEffect: damageEffectsByDatum.get(0xe7be064a),
+      allowHeadshot: false,
+      instantKillHeadshot: false,
+    },
+  ];
+
+  const projectiles: Record<string, ProjectileDef> = {};
+  const projectilesByDatum = new Map<number, ProjectileDef>();
+  for (const pr of projEntries) {
+    projectiles[pr.name] = pr;
+    projectilesByDatum.set(pr.datum, pr);
+  }
+
+  const weapEntries: WeaponDef[] = [
+    {
+      datum: 0xe34d01d9,
+      tagIndex: 473,
+      name: "weapons\\pistol\\pistol",
+      magInitial: 60,
+      magMax: 120,
+      magSize: 12,
+      chamberTimeSec: Math.fround(2.17),
+      rpsMin: 3.5,
+      rpsMax: 3.5,
+      projectilesPerShot: 1,
+      minErr: Math.fround(0.00349066),
+      err: Math.fround(0.0349066),
+      projectileDatum: 0xe3750201,
+      meleeDamageDatum: 0xe35a01e6,
+      meleeDamageEffect: damageEffectsByDatum.get(0xe35a01e6),
+      projectile: projectilesByDatum.get(0xe3750201),
+      isBattery: false,
+    },
+    {
+      datum: 0xe25e00ea,
+      tagIndex: 234,
+      name: "weapons\\assault rifle\\assault rifle",
+      magInitial: 240,
+      magMax: 600,
+      magSize: 60,
+      chamberTimeSec: Math.fround(3.4),
+      rpsMin: 15.0,
+      rpsMax: 15.0,
+      projectilesPerShot: 1,
+      minErr: Math.fround(0.0349066),
+      err: Math.fround(0.113446),
+      projectileDatum: 0xe29f012b,
+      meleeDamageDatum: 0xe281010d,
+      meleeDamageEffect: damageEffectsByDatum.get(0xe281010d),
+      projectile: projectilesByDatum.get(0xe29f012b),
+      isBattery: false,
+    },
+    {
+      datum: 0xe65a04e6,
+      tagIndex: 1254,
+      name: "weapons\\sniper rifle\\sniper rifle",
+      magInitial: 12,
+      magMax: 24,
+      magSize: 4,
+      chamberTimeSec: 0,
+      rpsMin: 2.0,
+      rpsMax: 2.0,
+      projectilesPerShot: 1,
+      minErr: Math.fround(0.00872665),
+      err: Math.fround(0.00872665),
+      projectileDatum: 0xe6870513,
+      meleeDamageDatum: 0xe66b04f7,
+      meleeDamageEffect: damageEffectsByDatum.get(0xe66b04f7),
+      projectile: projectilesByDatum.get(0xe6870513),
+      isBattery: false,
+    },
+    {
+      datum: 0xe5890415,
+      tagIndex: 1045,
+      name: "weapons\\shotgun\\shotgun",
+      magInitial: 24,
+      magMax: 60,
+      magSize: 12,
+      chamberTimeSec: Math.fround(0.4),
+      rpsMin: 1.0,
+      rpsMax: 1.0,
+      projectilesPerShot: 15,
+      minErr: Math.fround(0.174533),
+      err: Math.fround(0.174533),
+      projectileDatum: 0xe5b40440,
+      meleeDamageDatum: 0xe59b0427,
+      meleeDamageEffect: damageEffectsByDatum.get(0xe59b0427),
+      projectile: projectilesByDatum.get(0xe5b40440),
+      isBattery: false,
+    },
+    {
+      datum: 0xe63b04c7,
+      tagIndex: 1223,
+      name: "weapons\\rocket launcher\\rocket launcher",
+      magInitial: 4,
+      magMax: 8,
+      magSize: 2,
+      chamberTimeSec: Math.fround(5.0),
+      rpsMin: 0.5,
+      rpsMax: 0.5,
+      projectilesPerShot: 1,
+      minErr: 0,
+      err: 0,
+      projectileDatum: 0xe51903a5,
+      meleeDamageDatum: 0xe64204ce,
+      meleeDamageEffect: damageEffectsByDatum.get(0xe64204ce),
+      projectile: projectilesByDatum.get(0xe51903a5),
+      isBattery: false,
+    },
+    {
+      datum: 0xe5e0046c,
+      tagIndex: 1132,
+      name: "weapons\\plasma rifle\\plasma rifle",
+      magInitial: 0,
+      magMax: 0,
+      magSize: 0,
+      chamberTimeSec: 0,
+      rpsMin: 7.0,
+      rpsMax: 10.0,
+      projectilesPerShot: 1,
+      minErr: Math.fround(0.00872665),
+      err: Math.fround(0.0872665),
+      projectileDatum: 0xe602048e,
+      meleeDamageDatum: 0xe5f60482,
+      meleeDamageEffect: damageEffectsByDatum.get(0xe5f60482),
+      projectile: projectilesByDatum.get(0xe602048e),
+      isBattery: true,
+    },
+    {
+      datum: 0xe74605d2,
+      tagIndex: 1490,
+      name: "weapons\\plasma pistol\\plasma pistol",
+      magInitial: 0,
+      magMax: 0,
+      magSize: 0,
+      chamberTimeSec: 0,
+      rpsMin: 5.0,
+      rpsMax: 5.0,
+      projectilesPerShot: 1,
+      minErr: 0,
+      err: 0,
+      projectileDatum: 0xe76605f2,
+      meleeDamageDatum: 0xe75c05e8,
+      meleeDamageEffect: damageEffectsByDatum.get(0xe75c05e8),
+      projectile: projectilesByDatum.get(0xe76605f2),
+      isBattery: true,
+    },
+  ];
+
+  const weapons: Record<string, WeaponDef> = {};
+  const weaponsByDatum = new Map<number, WeaponDef>();
+  for (const w of weapEntries) {
+    weapons[w.name] = w;
+    weaponsByDatum.set(w.datum, w);
+  }
+
+  return {
+    weapons,
+    projectiles,
+    damageEffects,
+    weaponsByDatum,
+    projectilesByDatum,
+    damageEffectsByDatum,
+  };
+}
+
+export const DEFAULT_COMBAT_CONFIG: MapCombatConfig = buildDefaultCombatConfig();
+
 export interface MapPhysicsData {
   sampler: SbspFloorSampler;
   spawnPoints: MapSpawnPoint[];
   physicsConfig: BipedPhysicsConfig | null;
+  combatConfig: MapCombatConfig | null;
   teleporters: TeleporterFlag[];
   teleporterPairs: TeleporterPair[];
 }
@@ -1503,6 +1970,202 @@ export function resolveTeleporterPairs(flags: readonly TeleporterFlag[]): Telepo
 }
 
 /**
+ * Parses `jpt!`, `proj`, and `weap` combat tag definitions from a Halo CE `.map` buffer.
+ * Returns `null` if the buffer does not contain a valid tag index.
+ */
+export function parseMapCombatConfig(buf: Buffer): MapCombatConfig | null {
+  const ctx = getMapTagContext(buf);
+  if (!ctx) {
+    return null;
+  }
+
+  const readFinite = (off: number, fallback = 0): number => {
+    if (off < 0 || off + 4 > buf.length) return fallback;
+    const v = buf.readFloatLE(off);
+    return Number.isFinite(v) ? v : fallback;
+  };
+
+  const readTagRefDatum = (off: number): number => {
+    if (off < 0 || off + 0x10 > buf.length) return 0xffffffff;
+    const d = buf.readUInt32LE(off + 0x0c);
+    return d === 0 ? 0xffffffff : d;
+  };
+
+  const damageEffects: Record<string, DamageEffectDef> = {};
+  const damageEffectsByDatum = new Map<number, DamageEffectDef>();
+  const projectiles: Record<string, ProjectileDef> = {};
+  const projectilesByDatum = new Map<number, ProjectileDef>();
+  const weapons: Record<string, WeaponDef> = {};
+  const weaponsByDatum = new Map<number, WeaponDef>();
+
+  // Pass 1: jpt! tags
+  for (let i = 0; i < ctx.tagCount; i++) {
+    const entry = ctx.indexOffset + 0x28 + i * 0x20;
+    if (readTagId(buf, entry) !== "jpt!") continue;
+    const datum = buf.readUInt32LE(entry + 0x0c);
+    const nameOff = ctx.tagPtrToOff(buf.readUInt32LE(entry + 0x10));
+    const name = readTagPath(buf, nameOff);
+    const metaOff = ctx.tagPtrToOff(buf.readUInt32LE(entry + 0x14));
+    if (metaOff < 0 || metaOff + 0x1dc > buf.length) continue;
+
+    const flags = buf.readUInt32LE(metaOff + 0x1c4);
+    const flagsHi = buf.readUInt32LE(metaOff + 0x1c8);
+    const def: DamageEffectDef = {
+      datum,
+      tagIndex: i,
+      name,
+      radiusMin: readFinite(metaOff + 0x00, 0),
+      radiusMax: readFinite(metaOff + 0x04, 0),
+      flags,
+      flagsHi,
+      bypassesShields: (flagsHi & 0x200) !== 0,
+      lowerBound: readFinite(metaOff + 0x1d0, 0),
+      upperMin: readFinite(metaOff + 0x1d4, 0),
+      upperMax: readFinite(metaOff + 0x1d8, 0),
+    };
+    damageEffects[name] = def;
+    damageEffectsByDatum.set(datum, def);
+  }
+
+  // Pass 2: proj tags
+  for (let i = 0; i < ctx.tagCount; i++) {
+    const entry = ctx.indexOffset + 0x28 + i * 0x20;
+    if (readTagId(buf, entry) !== "proj") continue;
+    const datum = buf.readUInt32LE(entry + 0x0c);
+    const nameOff = ctx.tagPtrToOff(buf.readUInt32LE(entry + 0x10));
+    const name = readTagPath(buf, nameOff);
+    const metaOff = ctx.tagPtrToOff(buf.readUInt32LE(entry + 0x14));
+    if (metaOff < 0 || metaOff + 0x234 > buf.length) continue;
+
+    const impactDamageDatum = readTagRefDatum(metaOff + 0x224);
+    const attachedDamageDatum = readTagRefDatum(metaOff + 0x214);
+    const detonationEffectDatum = readTagRefDatum(metaOff + 0x1ac);
+
+    let damageEffect = damageEffectsByDatum.get(impactDamageDatum);
+    const attachedDamageEffect = damageEffectsByDatum.get(attachedDamageDatum);
+    if (!damageEffect && name.includes("rocket")) {
+      damageEffect =
+        damageEffects["weapons\\rocket launcher\\explosion"] ??
+        DEFAULT_COMBAT_CONFIG.damageEffects["weapons\\rocket launcher\\explosion"];
+    } else if (!damageEffect && name.includes("frag grenade")) {
+      damageEffect =
+        damageEffects["weapons\\frag grenade\\explosion"] ??
+        DEFAULT_COMBAT_CONFIG.damageEffects["weapons\\frag grenade\\explosion"];
+    } else if (!damageEffect && name.includes("plasma grenade")) {
+      damageEffect =
+        damageEffects["weapons\\plasma grenade\\explosion"] ??
+        DEFAULT_COMBAT_CONFIG.damageEffects["weapons\\plasma grenade\\explosion"];
+    }
+
+    const isPistol = name === "weapons\\pistol\\bullet";
+    const isSniper = name === "weapons\\sniper rifle\\sniper bullet";
+
+    const def: ProjectileDef = {
+      datum,
+      tagIndex: i,
+      name,
+      flags: buf.readUInt32LE(metaOff + 0x17c),
+      detonationTimerMin: readFinite(metaOff + 0x1a4, 0),
+      detonationTimerMax: readFinite(metaOff + 0x1a8, 0),
+      fuseTimerMin: readFinite(metaOff + 0x1bc, 0),
+      fuseTimerMax: readFinite(metaOff + 0x1c0, 0),
+      airGravityScale: readFinite(metaOff + 0x1e0, 0),
+      initialVelocity: readFinite(metaOff + 0x1e4, 0),
+      finalVelocity: readFinite(metaOff + 0x1e8, 0),
+      impactDamageDatum,
+      attachedDamageDatum,
+      detonationEffectDatum,
+      damageEffect,
+      attachedDamageEffect,
+      allowHeadshot: isPistol || isSniper,
+      instantKillHeadshot: isSniper,
+    };
+    projectiles[name] = def;
+    projectilesByDatum.set(datum, def);
+  }
+
+  // Pass 3: weap tags
+  for (let i = 0; i < ctx.tagCount; i++) {
+    const entry = ctx.indexOffset + 0x28 + i * 0x20;
+    if (readTagId(buf, entry) !== "weap") continue;
+    const datum = buf.readUInt32LE(entry + 0x0c);
+    const nameOff = ctx.tagPtrToOff(buf.readUInt32LE(entry + 0x10));
+    const name = readTagPath(buf, nameOff);
+    const metaOff = ctx.tagPtrToOff(buf.readUInt32LE(entry + 0x14));
+    if (metaOff < 0 || metaOff + 0x508 > buf.length) continue;
+
+    let magInitial = 0;
+    let magMax = 0;
+    let magSize = 0;
+    let chamberTimeSec = 0;
+    const magCount = buf.readUInt32LE(metaOff + 0x4f0);
+    const magPtr = buf.readUInt32LE(metaOff + 0x4f4);
+    if (magCount > 0 && magPtr !== 0) {
+      const magOff = ctx.tagPtrToOff(magPtr);
+      if (magOff >= 0 && magOff + 0x18 <= buf.length) {
+        magInitial = buf.readInt16LE(magOff + 0x06);
+        magMax = buf.readInt16LE(magOff + 0x08);
+        magSize = buf.readInt16LE(magOff + 0x0a);
+        chamberTimeSec = readFinite(magOff + 0x14, 0);
+      }
+    }
+
+    let rpsMin = 0;
+    let rpsMax = 0;
+    let projectilesPerShot = 1;
+    let minErr = 0;
+    let err = 0;
+    let projectileDatum = 0xffffffff;
+    const trgCount = buf.readUInt32LE(metaOff + 0x4fc);
+    const trgPtr = buf.readUInt32LE(metaOff + 0x500);
+    if (trgCount > 0 && trgPtr !== 0) {
+      const trgOff = ctx.tagPtrToOff(trgPtr);
+      if (trgOff >= 0 && trgOff + 0x114 <= buf.length) {
+        rpsMin = readFinite(trgOff + 0x04, 0);
+        rpsMax = readFinite(trgOff + 0x08, 0);
+        const pps = buf.readInt16LE(trgOff + 0x6e);
+        projectilesPerShot = pps > 0 ? pps : 1;
+        minErr = readFinite(trgOff + 0x7c, 0);
+        err = readFinite(trgOff + 0x80, 0);
+        projectileDatum = readTagRefDatum(trgOff + 0x94);
+      }
+    }
+
+    const meleeDamageDatum = readTagRefDatum(metaOff + 0x394);
+    const def: WeaponDef = {
+      datum,
+      tagIndex: i,
+      name,
+      magInitial,
+      magMax,
+      magSize,
+      chamberTimeSec,
+      rpsMin,
+      rpsMax,
+      projectilesPerShot,
+      minErr,
+      err,
+      projectileDatum,
+      meleeDamageDatum,
+      meleeDamageEffect: damageEffectsByDatum.get(meleeDamageDatum),
+      projectile: projectilesByDatum.get(projectileDatum),
+      isBattery: magSize === 0,
+    };
+    weapons[name] = def;
+    weaponsByDatum.set(datum, def);
+  }
+
+  return {
+    weapons,
+    projectiles,
+    damageEffects,
+    weaponsByDatum,
+    projectilesByDatum,
+    damageEffectsByDatum,
+  };
+}
+
+/**
  * Dynamically extracts `matg` (`player_information` +0x170, `falling_damage` +0x188)
  * and multiplayer `bipd` physics constants from a Halo CE `.map` buffer.
  * Returns `null` if the buffer lacks a valid `matg` or `bipd` tag.
@@ -1970,6 +2633,7 @@ export class SbspFloorSampler {
   readonly stats: BspStats;
   readonly spawnPoints: readonly MapSpawnPoint[];
   readonly physicsConfig: BipedPhysicsConfig | null;
+  readonly combatConfig: MapCombatConfig | null;
   readonly bounds: MapBounds | null;
   readonly teleporters: readonly TeleporterFlag[];
   readonly teleporterPairs: readonly TeleporterPair[];
@@ -1994,12 +2658,14 @@ export class SbspFloorSampler {
     physicsConfig: BipedPhysicsConfig | null = null,
     bounds: MapBounds | null = null,
     teleporters: readonly TeleporterFlag[] = [],
+    combatConfig: MapCombatConfig | null = null,
   ) {
     this.triangles = triangles;
     this.wallTriangles = wallTriangles;
     this.ceilingTriangles = ceilingTriangles;
     this.spawnPoints = spawnPoints;
     this.physicsConfig = physicsConfig;
+    this.combatConfig = combatConfig;
     this.bounds = bounds ?? stats?.sbspBounds ?? null;
     this.teleporters = teleporters;
     this.teleporterPairs = resolveTeleporterPairs(teleporters);
@@ -3742,6 +4408,7 @@ export class SbspFloorSampler {
     const { indexOffset, tagCount, scnrMetaOff, tagPtrToOff } = ctx;
     const spawnPoints = parseMapSpawnPoints(buf);
     const physicsConfig = parseMapPhysicsConfig(buf);
+    const combatConfig = parseMapCombatConfig(buf);
     const teleporters = parseMapTeleporters(buf);
 
     // Scenario `structure_bsps` reflexive at offset 0x5A4 (entry stride 0x20)
@@ -4125,13 +4792,166 @@ export class SbspFloorSampler {
       physicsConfig,
       sbspBounds,
       teleporters,
+      combatConfig,
     );
+  }
+
+  /**
+   * Swept-ray / segment intersection query against `floorGrid`, `wallGrid`,
+   * and `ceilingGrid` triangles. Returns the closest hit with `t` in `[0, 1]`.
+   */
+  raycastWorld(origin: Vec3, end: Vec3): WorldRayHit | null {
+    const dx = end.x - origin.x;
+    const dy = end.y - origin.y;
+    const dz = end.z - origin.z;
+    if (dx === 0 && dy === 0 && dz === 0) {
+      return null;
+    }
+
+    const minCx = Math.floor(Math.min(origin.x, end.x) / WALL_GRID_CELL_SIZE);
+    const maxCx = Math.floor(Math.max(origin.x, end.x) / WALL_GRID_CELL_SIZE);
+    const minCy = Math.floor(Math.min(origin.y, end.y) / WALL_GRID_CELL_SIZE);
+    const maxCy = Math.floor(Math.max(origin.y, end.y) / WALL_GRID_CELL_SIZE);
+
+    let bestT = Infinity;
+    let bestNx = 0;
+    let bestNy = 0;
+    let bestNz = 1;
+    let bestSource: string | undefined;
+
+    const testTri = (
+      ax: number, ay: number, az: number,
+      bx: number, by: number, bz: number,
+      cx: number, cy: number, cz: number,
+      nx: number, ny: number, nz: number,
+      source?: string,
+    ): void => {
+      const e1x = bx - ax;
+      const e1y = by - ay;
+      const e1z = bz - az;
+      const e2x = cx - ax;
+      const e2y = cy - ay;
+      const e2z = cz - az;
+      const px = dy * e2z - dz * e2y;
+      const py = dz * e2x - dx * e2z;
+      const pz = dx * e2y - dy * e2x;
+      const det = e1x * px + e1y * py + e1z * pz;
+      if (Math.abs(det) < 1e-8) return;
+      const invDet = 1 / det;
+      const tx = origin.x - ax;
+      const ty = origin.y - ay;
+      const tz = origin.z - az;
+      const u = (tx * px + ty * py + tz * pz) * invDet;
+      if (u < 0 || u > 1) return;
+      const qx = ty * e1z - tz * e1y;
+      const qy = tz * e1x - tx * e1z;
+      const qz = tx * e1y - ty * e1x;
+      const v = (dx * qx + dy * qy + dz * qz) * invDet;
+      if (v < 0 || u + v > 1) return;
+      const t = (e2x * qx + e2y * qy + e2z * qz) * invDet;
+      if (t >= 0 && t <= 1 && t < bestT) {
+        bestT = t;
+        const nLen = Math.hypot(nx, ny, nz);
+        if (nLen > 1e-6) {
+          bestNx = nx / nLen;
+          bestNy = ny / nLen;
+          bestNz = nz / nLen;
+        } else {
+          bestNx = 0;
+          bestNy = 0;
+          bestNz = 1;
+        }
+        bestSource = source;
+      }
+    };
+
+    const fStamp = ++this.floorQueryStamp;
+    const wStamp = ++this.queryStamp;
+    const cStamp = ++this.ceilQueryStamp;
+
+    for (let cx = minCx; cx <= maxCx; cx++) {
+      for (let cy = minCy; cy <= maxCy; cy++) {
+        const key = packCellKey(cx, cy);
+        const fBucket = this.floorGrid.get(key);
+        if (fBucket) {
+          for (let i = 0; i < fBucket.length; i++) {
+            const idx = fBucket[i];
+            if (this.floorSeenStamps[idx] === fStamp) continue;
+            this.floorSeenStamps[idx] = fStamp;
+            const tri = this.triangles[idx];
+            testTri(
+              tri.ax, tri.ay, tri.az,
+              tri.bx, tri.by, tri.bz,
+              tri.cx, tri.cy, tri.cz,
+              tri.nx ?? 0, tri.ny ?? 0, tri.nz,
+              tri.source,
+            );
+          }
+        }
+        const wBucket = this.wallGrid.get(key);
+        if (wBucket) {
+          for (let i = 0; i < wBucket.length; i++) {
+            const idx = wBucket[i];
+            if (this.seenStamps[idx] === wStamp) continue;
+            this.seenStamps[idx] = wStamp;
+            const tri = this.wallTriangles[idx];
+            testTri(
+              tri.ax, tri.ay, tri.az,
+              tri.bx, tri.by, tri.bz,
+              tri.cx, tri.cy, tri.cz,
+              tri.nx, tri.ny, tri.nz,
+              tri.source,
+            );
+          }
+        }
+        const cBucket = this.ceilingGrid.get(key);
+        if (cBucket) {
+          for (let i = 0; i < cBucket.length; i++) {
+            const idx = cBucket[i];
+            if (this.ceilSeenStamps[idx] === cStamp) continue;
+            this.ceilSeenStamps[idx] = cStamp;
+            const tri = this.ceilingTriangles[idx];
+            testTri(
+              tri.ax, tri.ay, tri.az,
+              tri.bx, tri.by, tri.bz,
+              tri.cx, tri.cy, tri.cz,
+              tri.nx, tri.ny, tri.nz,
+              tri.source,
+            );
+          }
+        }
+      }
+    }
+
+    if (!Number.isFinite(bestT)) {
+      return null;
+    }
+
+    // Orient normal against ray direction for clean bounce reflection.
+    if (bestNx * dx + bestNy * dy + bestNz * dz > 0) {
+      bestNx = -bestNx;
+      bestNy = -bestNy;
+      bestNz = -bestNz;
+    }
+
+    return {
+      t: bestT,
+      point: {
+        x: origin.x + dx * bestT,
+        y: origin.y + dy * bestT,
+        z: origin.z + dz * bestT,
+      },
+      nx: bestNx,
+      ny: bestNy,
+      nz: bestNz,
+      source: bestSource,
+    };
   }
 }
 
 /**
  * Loads combined map physics data (`SbspFloorSampler`, `scnr+0x354` spawn points,
- * `matg`/`bipd` physics config, and `scnr+0x378` teleporters) from a `.map` file.
+ * `matg`/`bipd` physics config, combat tags, and `scnr+0x378` teleporters) from a `.map` file.
  */
 export function loadMapPhysicsData(
   mapPath: string,
@@ -4142,6 +4962,7 @@ export function loadMapPhysicsData(
     sampler,
     spawnPoints: [...sampler.spawnPoints],
     physicsConfig: sampler.physicsConfig,
+    combatConfig: sampler.combatConfig,
     teleporters: [...sampler.teleporters],
     teleporterPairs: [...sampler.teleporterPairs],
   };
