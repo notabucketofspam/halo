@@ -332,13 +332,19 @@ function flushWorldEvents(): void {
       continue;
     }
     if (ev.type === "gametype_event") {
-      broadcastReliable(
-        encodeHudGameEvent18({
-          playerIndex: ev.playerId >= 0 ? ev.playerId + 1 : 0,
-          eventId: ev.eventCode,
-          targetHandle: ev.score >>> 0,
-        }),
-      );
+      const targetHandle =
+        ev.playerId >= 0 ? (ev.playerId + 1) >>> 0 : HUD_EVENT_NONE_HANDLE;
+      for (const recipient of getReadySlots()) {
+        const peer = peers.get(recipient.peerId);
+        if (!peer) continue;
+        peer.sendReliablePayload(
+          encodeHudGameEvent18({
+            playerIndex: ev.playerId >= 0 ? ev.playerId + 1 : 0,
+            eventId: ev.eventCode,
+            targetHandle,
+          }),
+        );
+      }
       continue;
     }
     if (ev.type === "scoreboard_updated") {
@@ -412,7 +418,10 @@ function flushWorldEvents(): void {
       );
     } else if (ev.type === "damaged") {
       const damageDefinition =
-        ev.cause === "distance" ? DEFAULT_DISTANCE_DAMAGE_DEF_ID : DEFAULT_FALLING_DAMAGE_DEF_ID;
+        ev.damageDefinition ??
+        (ev.cause === "distance"
+          ? DEFAULT_DISTANCE_DAMAGE_DEF_ID
+          : DEFAULT_FALLING_DAMAGE_DEF_ID);
       broadcastReliable(
         encodeDamageEvent0b({
           damageDefinition,
@@ -511,13 +520,17 @@ function flushWorldEvents(): void {
       const targetHandle = isAttackerKill
         ? ((ev.attackerId as number) + 1) >>> 0
         : HUD_EVENT_NONE_HANDLE;
-      broadcastReliable(
-        encodeHudGameEvent18({
-          playerIndex: netPlayerIndex,
-          eventId,
-          targetHandle,
-        }),
-      );
+      for (const recipient of getReadySlots()) {
+        const peer = peers.get(recipient.peerId);
+        if (!peer) continue;
+        peer.sendReliablePayload(
+          encodeHudGameEvent18({
+            playerIndex: netPlayerIndex,
+            eventId,
+            targetHandle,
+          }),
+        );
+      }
       const victimStats = new Array<number>(14).fill(0);
       victimStats[0] = ev.kills;
       victimStats[2] = ev.deaths;
@@ -614,13 +627,16 @@ function flushWorldEvents(): void {
           grenades: { frag: 2, plasma: 2 },
         }),
       );
+      const respawned = world.getPlayer(ev.playerIndex);
+      const weaponBind = respawned ? buildWeaponBindFields(respawned) : undefined;
       broadcastReliable(
         encodePlayerUnitBind08({
           playerIndex: netPlayerIndex,
           bipedObjectIndex: ev.newObjectIndex,
+          weaponObjectIndices: weaponBind?.weaponObjectIndices,
+          activeWeaponIndex: weaponBind?.activeWeaponIndex,
         }),
       );
-      const respawned = world.getPlayer(ev.playerIndex);
       if (respawned) {
         sendPlayerWeapons((pkt) => broadcastReliable(pkt), respawned);
       }
@@ -636,6 +652,23 @@ function sendSnapshotPacket(
   const hex = `0x${msgId.toString(16).padStart(2, "0")}`;
   console.log(`[SNAP ->] ${hex} len=${payload.length}`);
   send(payload);
+}
+
+function buildWeaponBindFields(p: PlayerWorldState): {
+  weaponObjectIndices: [number, number, number, number];
+  activeWeaponIndex: number;
+} {
+  const weaponObjectIndices: [number, number, number, number] = [
+    NETWORK_OBJECT_INDEX_NONE,
+    NETWORK_OBJECT_INDEX_NONE,
+    NETWORK_OBJECT_INDEX_NONE,
+    NETWORK_OBJECT_INDEX_NONE,
+  ];
+  for (let i = 0; i < Math.min(4, p.weapons.length); i++) {
+    weaponObjectIndices[i] = p.weapons[i]?.objectIndex ?? NETWORK_OBJECT_INDEX_NONE;
+  }
+  const activeWeaponIndex = p.weapons[p.weaponIndex] ? p.weaponIndex : 0xffff;
+  return { weaponObjectIndices, activeWeaponIndex };
 }
 
 function sendPlayerWeapons(send: (payload: Buffer) => void, p: PlayerWorldState): void {
@@ -706,12 +739,15 @@ function sendPlayerSpawnBundle(
     );
   }
   if (maxSteps >= 6) {
+    const weaponBind = buildWeaponBindFields(p);
     sendSnapshotPacket(
       send,
       0x08,
       encodePlayerUnitBind08({
         playerIndex: netPlayerIndex,
         bipedObjectIndex: p.objectIndex,
+        weaponObjectIndices: weaponBind.weaponObjectIndices,
+        activeWeaponIndex: weaponBind.activeWeaponIndex,
       }),
     );
     sendPlayerWeapons(send, p);
@@ -1189,6 +1225,10 @@ const simTimer = setInterval(() => {
   if (ready.length === 0) {
     return;
   }
+  world.stepVehicles();
+  world.stepProjectiles();
+  world.stepEquipmentSpawners();
+  world.stepGametypeWorld();
   flushWorldEvents();
   const allPlayers = world.getAllPlayers();
 
@@ -1219,7 +1259,7 @@ const simTimer = setInterval(() => {
       }
       peer.sendUnreliablePayload(
         encodeRemotePlayerState29({
-          playerIndex: other.playerIndex,
+          playerIndex: other.playerIndex + 1,
           updateId: other.updateId,
           baselineId: other.baselineId,
           remoteSeq: other.remoteSeq,
@@ -1270,12 +1310,13 @@ const simTimer = setInterval(() => {
               up: veh.up,
             }),
           );
+          driver.localSeq = (driver.localSeq + 1) & 0x1f;
         }
       }
 
       if (sendRemoteVehicle) {
         const pkt28 = encodeRemotePlayerVehiclePos28({
-          playerIndex: driver.playerIndex,
+          playerIndex: driver.playerIndex + 1,
           updateId: driver.updateId,
           remoteSeq: driver.remoteSeq,
           objectIndex: veh.objectIndex,
@@ -1286,7 +1327,7 @@ const simTimer = setInterval(() => {
           up: veh.up,
         });
         const pkt2a = encodeRemotePlayerVehicleState2a({
-          playerIndex: driver.playerIndex,
+          playerIndex: driver.playerIndex + 1,
           updateId: driver.updateId,
           baselineId: driver.baselineId,
           remoteSeq: driver.remoteSeq,

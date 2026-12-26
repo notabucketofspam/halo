@@ -319,16 +319,18 @@ export function decodeHudItemPickup06(buf: Uint8Array): HudItemPickup06 | null {
 }
 
 export interface CtfScoreboard11 {
+  ctfHeader?: number; // H_CTF integer_large (32b)
   teamScores: [number, number]; // 2 × u32
   flagState?: number; // integer_small (8b)
 }
 
 /**
- * `0x11` (CTF Scoreboard, `H_CTF`, 72 bits):
- * `[ctf_score_array (2 × u32), integer_small (8b)]`.
+ * `0x11` (CTF Scoreboard, `H_CTF`, 104 bits):
+ * `[H_CTF: integer_large (32b), ctf_score_array (2 × u32), integer_small (8b)]`.
  */
 export function encodeCtfScoreboard11(s: CtfScoreboard11): Buffer {
   return frameBitstreamPacket(MSG_CTF_SCOREBOARD, 0, (w) => {
+    w.writeUint32((s.ctfHeader ?? 0) >>> 0);
     w.writeUint32((s.teamScores[0] ?? 0) >>> 0);
     w.writeUint32((s.teamScores[1] ?? 0) >>> 0);
     w.writeUint8((s.flagState ?? 0) & 0xff);
@@ -343,6 +345,7 @@ export function decodeCtfScoreboard11(buf: Uint8Array): CtfScoreboard11 | null {
   }
   const r = hdr.reader;
   return {
+    ctfHeader: r.readUint32(),
     teamScores: [r.readUint32(), r.readUint32()],
     flagState: r.readUint8(),
   };

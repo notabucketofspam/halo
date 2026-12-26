@@ -239,6 +239,7 @@ export interface PlayerDamagedEvent {
   bodyVitality: number;
   damageFlags: number;
   cause: DamageCause;
+  damageDefinition?: number;
 }
 
 export interface PlayerDiedEvent {
@@ -2283,6 +2284,7 @@ export class WorldState {
       cause?: DamageCause;
       attackerIndex?: number;
       instantKill?: boolean;
+      damageDefinition?: number;
     },
   ): void {
     if (p.dead || rawDamage <= 0) {
@@ -2335,6 +2337,7 @@ export class WorldState {
       bodyVitality: clampedBody,
       damageFlags: p.damageFlags,
       cause,
+      damageDefinition: options?.damageDefinition,
     });
     this.onPlayerDamagedCb?.(p, rawDamage, p.shieldVitality, clampedBody, cause);
 
@@ -3249,7 +3252,7 @@ export class WorldState {
     }
   }
 
-  private stepGametypeWorld(): void {
+  stepGametypeWorld(): void {
     if (this.gametype === "ctf") {
       for (const flag of this.ctfFlags.values()) {
         if (!flag.atHome && flag.carrierPlayerIndex === null && flag.dropResetTicks > 0) {
