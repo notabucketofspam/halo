@@ -10,6 +10,7 @@ import {
   NETGAME_FLAG_TELEPORT_TO,
   SURFACE_FLAG_CLIMBABLE,
   type BipedPhysicsConfig,
+  type DynamicCapsuleObstacle,
   type FloorSample,
   type MapSpawnPoint,
   type PillHit,
@@ -637,11 +638,30 @@ export class WorldState {
     let lastFloorSample: FloorSample | null = null;
 
     if (this.floorSampler) {
+      const dynamicCapsules: DynamicCapsuleObstacle[] = [];
+      for (const other of this.players.values()) {
+        if (other.playerIndex === p.playerIndex) continue;
+        const otherHeight = Math.fround(
+          cfg.standingHeight +
+            Math.fround(Math.fround(cfg.crouchHeight - cfg.standingHeight) * Math.fround(other.crouchScale)),
+        );
+        dynamicCapsules.push({
+          x: other.position.x,
+          y: other.position.y,
+          z: other.position.z,
+          radius: cfg.bipedRadius,
+          height: otherHeight,
+          objectId: other.objectIndex,
+        });
+      }
+
       const pillRes = this.floorSampler.resolvePillCollisionSwept(
         prevPos,
         sweepDisp,
         cfg.bipedRadius,
         pillHeight,
+        true,
+        dynamicCapsules.length > 0 ? dynamicCapsules : undefined,
       );
       lastHits = pillRes.hits;
 

@@ -3547,3 +3547,112 @@ describe("Phase 3: Teleporters (FUN_0045cf60)", () => {
     assert.equal(p0.position.x, 30);
   });
 });
+
+describe("Phase 3: Biped-vs-Biped Collision & Head-Standing", () => {
+  function makeFlatPlaneSampler(): SbspFloorSampler {
+    // Two large triangles forming a flat walkable floor at z = 0
+    return new SbspFloorSampler([
+      {
+        minX: -100,
+        maxX: 100,
+        minY: -100,
+        maxY: 100,
+        nz: 1,
+        ax: -100,
+        ay: -100,
+        az: 0,
+        bx: 100,
+        by: -100,
+        bz: 0,
+        cx: 100,
+        cy: 100,
+        cz: 0,
+      },
+      {
+        minX: -100,
+        maxX: 100,
+        minY: -100,
+        maxY: 100,
+        nz: 1,
+        ax: -100,
+        ay: -100,
+        az: 0,
+        bx: 100,
+        by: 100,
+        bz: 0,
+        cx: -100,
+        cy: 100,
+        cz: 0,
+      },
+    ]);
+  }
+
+  it("blocks horizontal walking at >= 0.4 wu without moving other player (same & opposite team)", () => {
+    for (const teamB of [0, 1]) {
+      const world = new WorldState(makeFlatPlaneSampler());
+      const a = world.spawnPlayer(0, "Alpha", 0);
+      const b = world.spawnPlayer(1, "Bravo", teamB);
+      a.position = { x: 0, y: 0, z: 0 };
+      a.floorZ = 0;
+      a.airborne = false;
+      b.position = { x: 0.6, y: 0, z: 0 };
+      b.floorZ = 0;
+      b.airborne = false;
+
+      world.applyInput(0, {
+        updateId: 1,
+        yaw: 0,
+        controlFlags: 0,
+        digitalThrottle: { forward: true, back: false, left: false, right: false },
+      });
+
+      for (let i = 0; i < 20; i++) {
+        world.tick();
+      }
+
+      const dist = Math.hypot(a.position.x - b.position.x, a.position.y - b.position.y);
+      assert.ok(dist >= 0.4 - 1e-4, `teamB=${teamB}: expected dist >= 0.4, got ${dist}`);
+      assert.equal(b.position.x, Math.fround(0.6), `teamB=${teamB}: stationary player must not be pushed`);
+      assert.equal(b.position.y, 0, `teamB=${teamB}: stationary player must not be pushed`);
+    }
+  });
+
+  it("allows head-standing on top of another player and falls when support walks out", () => {
+    const world = new WorldState(makeFlatPlaneSampler());
+    const a = world.spawnPlayer(0, "Top", 0);
+    const b = world.spawnPlayer(1, "Bottom", 1);
+
+    // Place B on the ground at (0, 0, 0), A slightly above B's head dropping down
+    b.position = { x: 0, y: 0, z: 0 };
+    b.floorZ = 0;
+    b.airborne = false;
+
+    a.position = { x: 0, y: 0, z: 0.9 };
+    a.vx = 0;
+    a.vy = 0;
+    a.vz = -0.05;
+    a.airborne = true;
+
+    for (let i = 0; i < 10; i++) {
+      world.tick();
+    }
+
+    assert.equal(a.airborne, false, "player A should land grounded on player B's head");
+    assert.ok(a.groundNz >= Math.cos(Math.PI / 4) - 1e-4, `expected walkable normal, got ${a.groundNz}`);
+    assert.ok(Math.abs(a.position.z - 0.7) < 0.02, `expected z ~ 0.7, got ${a.position.z}`);
+
+    // Now B walks out from underneath; A must NOT inherit B's velocity and must fall
+    world.applyInput(1, {
+      updateId: 1,
+      yaw: 0,
+      controlFlags: 0,
+      digitalThrottle: { forward: true, back: false, left: false, right: false },
+    });
+    for (let i = 0; i < 30; i++) {
+      world.tick();
+    }
+
+    assert.ok(Math.abs(a.position.x) < 0.05, `player A must not inherit player B's horizontal velocity (x=${a.position.x})`);
+    assert.ok(a.position.z < 0.5, `expected player A to fall after B moves away, got z=${a.position.z}`);
+  });
+});

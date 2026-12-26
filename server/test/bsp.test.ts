@@ -271,3 +271,68 @@ describe("Analytical swept sphere/capsule TOI and 16-iteration slide solver", ()
     assert.equal(concaveRes.activePlaneCount, 3);
   });
 });
+
+describe("Dynamic Biped Capsule Collision (Minkowski sum)", () => {
+  it("blocks horizontal movement at combined radius (0.4 wu) and slides diagonally", () => {
+    const sampler = new SbspFloorSampler([], []);
+    const obstacle = { x: 1.0, y: 0.0, z: 0.0, radius: 0.2, height: 0.7, objectId: 2 };
+
+    // Straight-on move into stationary obstacle
+    const straight = sampler.resolvePillCollisionSwept(
+      { x: 0.4, y: 0.0, z: 0.0 },
+      { x: 0.5, y: 0.0, z: 0.0 },
+      0.2,
+      0.7,
+      true,
+      [obstacle],
+    );
+    assert.equal(straight.hit, true);
+    assert.ok(
+      straight.x <= 0.6 + 1e-4 && straight.x >= 0.6 - 1e-4,
+      `expected stop at x=0.6 (dist 0.4), got ${straight.x}`,
+    );
+    assert.equal(straight.hits[0]?.surfaceFlags, 0);
+    assert.equal(straight.hits[0]?.source, "biped:2");
+
+    // Diagonal move slides smoothly around the cylinder
+    const diag = sampler.resolvePillCollisionSwept(
+      { x: 0.4, y: 0.15, z: 0.0 },
+      { x: 0.4, y: 0.05, z: 0.0 },
+      0.2,
+      0.7,
+      true,
+      [obstacle],
+    );
+    assert.equal(diag.hit, true);
+    const dist = Math.hypot(diag.x - obstacle.x, diag.y - obstacle.y);
+    assert.ok(dist >= 0.4 - 1e-4, `expected dist >= 0.4, got ${dist}`);
+    assert.ok(diag.y > 0.15, `expected diagonal slide to advance in +Y, got ${diag.y}`);
+  });
+
+  it("clears crouched obstacle (0.5 wu) at lower Z than standing obstacle (0.7 wu)", () => {
+    const sampler = new SbspFloorSampler([], []);
+    const standing = { x: 1.0, y: 0.0, z: 0.0, radius: 0.2, height: 0.7, objectId: 2 };
+    const crouched = { x: 1.0, y: 0.0, z: 0.0, radius: 0.2, height: 0.5, objectId: 3 };
+
+    // Moving horizontally at z = 0.6: clears crouched (top=0.5), hits standing (top=0.7)
+    const hitStanding = sampler.resolvePillCollisionSwept(
+      { x: 0.4, y: 0.0, z: 0.6 },
+      { x: 1.0, y: 0.0, z: 0.0 },
+      0.2,
+      0.7,
+      true,
+      [standing],
+    );
+    assert.equal(hitStanding.hit, true);
+
+    const clearCrouched = sampler.resolvePillCollisionSwept(
+      { x: 0.4, y: 0.0, z: 0.6 },
+      { x: 1.0, y: 0.0, z: 0.0 },
+      0.2,
+      0.7,
+      true,
+      [crouched],
+    );
+    assert.equal(clearCrouched.hit, false);
+  });
+});

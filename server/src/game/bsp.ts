@@ -272,6 +272,15 @@ export interface Vec3 {
   z: number;
 }
 
+export interface DynamicCapsuleObstacle {
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  height: number;
+  objectId?: number;
+}
+
 export interface SweptToiHit {
   t: number;
   nx: number;
@@ -3119,6 +3128,7 @@ export class SbspFloorSampler {
     radius = DEFAULT_BIPED_RADIUS,
     pillHeight = DEFAULT_STANDING_HEIGHT,
     includeWalkableFloors = true,
+    dynamicCapsules?: readonly DynamicCapsuleObstacle[],
   ): PillCollisionResult {
     const normals: CeilingNormal[] = [];
     const hits: PillHit[] = [];
@@ -3126,7 +3136,8 @@ export class SbspFloorSampler {
     if (
       (this.wallTriangles.length === 0 &&
         this.ceilingTriangles.length === 0 &&
-        this.triangles.length === 0) ||
+        this.triangles.length === 0 &&
+        (!dynamicCapsules || dynamicCapsules.length === 0)) ||
       radius <= 0
     ) {
       return {
@@ -3253,6 +3264,19 @@ export class SbspFloorSampler {
       let bestIsInterior = false;
       let bestSurfaceFlags = 0;
 
+      const isBetterCapsuleHit = (
+        cand: SweptToiHit,
+        cur: SweptToiHit,
+      ): boolean => {
+        if (cand.t < cur.t - 1e-5) return true;
+        if (Math.abs(cand.t - cur.t) <= 1e-5 && cand.t < 1e-4) {
+          const candWalkable = cand.nz >= DEFAULT_MAX_WALKABLE_NORMAL_Z;
+          const curWalkable = cur.nz >= DEFAULT_MAX_WALKABLE_NORMAL_Z;
+          if (candWalkable !== curWalkable) return candWalkable;
+        }
+        return false;
+      };
+
       const testCapsuleTri = (
         t: Tri3Like & { source?: string; surfaceFlags?: number },
         isCeiling: boolean,
@@ -3267,19 +3291,6 @@ export class SbspFloorSampler {
         ) {
           return;
         }
-
-        const isBetterCapsuleHit = (
-          cand: SweptToiHit,
-          cur: SweptToiHit,
-        ): boolean => {
-          if (cand.t < cur.t - 1e-5) return true;
-          if (Math.abs(cand.t - cur.t) <= 1e-5 && cand.t < 1e-4) {
-            const candWalkable = cand.nz >= DEFAULT_MAX_WALKABLE_NORMAL_Z;
-            const curWalkable = cur.nz >= DEFAULT_MAX_WALKABLE_NORMAL_Z;
-            if (candWalkable !== curWalkable) return candWalkable;
-          }
-          return false;
-        };
 
         const resLo = testSphereAgainstTri(lowerStart, disp, footOffset, t);
         if (resLo && (!bestHit || isBetterCapsuleHit(resLo.hit, bestHit))) {
@@ -3394,6 +3405,72 @@ export class SbspFloorSampler {
                 false,
               );
             }
+          }
+        }
+      }
+
+      // 4. Dynamic biped capsule obstacles (FUN_004ecca0 / FUN_00506c70 Minkowski sum)
+      if (dynamicCapsules && dynamicCapsules.length > 0) {
+        const segLenSelf = Math.max(0, pillHeight - 2 * radius);
+        for (let i = 0; i < dynamicCapsules.length; i++) {
+          const obs = dynamicCapsules[i];
+          const segLenOther = Math.max(0, obs.height - 2 * obs.radius);
+          const combinedRadius = radius + obs.radius;
+          const combinedSegLen = segLenSelf + segLenOther;
+          const topCenter: Vec3 = {
+            x: obs.x,
+            y: obs.y,
+            z: obs.z + obs.radius + segLenOther,
+          };
+          const botCenter: Vec3 = {
+            x: obs.x,
+            y: obs.y,
+            z: topCenter.z - combinedSegLen,
+          };
+
+          const considerObs = (cand: SweptToiHit | null, isInterior: boolean) => {
+            if (!cand) return;
+            const dot = cand.nx * disp.x + cand.ny * disp.y + cand.nz * disp.z;
+            if (dot >= NORMAL_OPPOSE_DOT_EPS) return;
+            const hitInBase: SweptToiHit = {
+              t: cand.t,
+              nx: cand.nx,
+              ny: cand.ny,
+              nz: cand.nz,
+              planeD: cand.planeD - cand.nz * footOffset,
+            };
+            if (!bestHit || isBetterCapsuleHit(hitInBase, bestHit)) {
+              bestHit = hitInBase;
+              bestIsCeiling = false;
+              bestSource =
+                obs.objectId !== undefined ? `biped:${obs.objectId}` : "biped";
+              bestIsInterior = isInterior;
+              bestSurfaceFlags = 0;
+            }
+          };
+
+          // Always emit upper sphere vertex
+          considerObs(
+            testSweptSphereVertex(lowerStart, disp, topCenter, combinedRadius),
+            false,
+          );
+
+          // If combined segment length > 0, emit lower sphere + vertical edge
+          if (combinedSegLen > 0) {
+            considerObs(
+              testSweptSphereVertex(lowerStart, disp, botCenter, combinedRadius),
+              false,
+            );
+            considerObs(
+              testSweptSphereEdge(
+                lowerStart,
+                disp,
+                botCenter,
+                topCenter,
+                combinedRadius,
+              ),
+              false,
+            );
           }
         }
       }
