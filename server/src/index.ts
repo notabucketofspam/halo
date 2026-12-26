@@ -18,6 +18,7 @@ import {
   ACTION_EVENT_FLIP_VEHICLE,
   ACTION_EVENT_GRENADE,
   ACTION_EVENT_MELEE,
+  ACTION_EVENT_PICKUP,
   ACTION_EVENT_WEAPON_SWAP,
   DEFAULT_DISTANCE_DAMAGE_DEF_ID,
   DEFAULT_FALLING_DAMAGE_DEF_ID,
@@ -31,13 +32,17 @@ import {
   decodeChat0fFromReader,
   decodeClientInput0dFromReader,
   encodeChat0f,
+  encodeCtfScoreboard11,
   encodeDamageEvent0b,
   encodeHudGameEvent18,
+  encodeHudItemPickup06,
   encodeItemCreate1f,
+  encodeKothScoreboard13,
   encodeLocalPlayerPos23,
   encodeLocalPlayerVehicleUpdate24,
   encodeMotd36,
   encodeObjectDelete00,
+  encodeOddballScoreboard12,
   encodePlayerActionEvent0a,
   encodePlayerAdd07,
   encodePlayerStats15,
@@ -299,8 +304,113 @@ function flushWorldEvents(): void {
       broadcastReliable(encodeObjectDelete00(ev.projectileId & 0x1ff));
       continue;
     }
+    if (ev.type === "item_spawned") {
+      const facing = { x: Math.cos(ev.facing), y: Math.sin(ev.facing), z: 0 };
+      if (ev.itemClass === "eqip") {
+        broadcastReliable(
+          encodeItemCreate1f({
+            definitionIndex: ev.definitionIndex,
+            objectIndex: ev.itemObjectId,
+            playerIndex: 0,
+            parentObjectIndex: NETWORK_OBJECT_INDEX_NONE,
+            facing,
+            position: ev.position,
+          }),
+        );
+      } else {
+        broadcastReliable(
+          encodeWeaponCreate20({
+            definitionIndex: ev.definitionIndex,
+            objectIndex: ev.itemObjectId,
+            playerIndex: 0,
+            parentObjectIndex: NETWORK_OBJECT_INDEX_NONE,
+            facing,
+            position: ev.position,
+          }),
+        );
+      }
+      continue;
+    }
+    if (ev.type === "gametype_event") {
+      broadcastReliable(
+        encodeHudGameEvent18({
+          playerIndex: ev.playerId >= 0 ? ev.playerId + 1 : 0,
+          eventId: ev.eventCode,
+          targetHandle: ev.score >>> 0,
+        }),
+      );
+      continue;
+    }
+    if (ev.type === "scoreboard_updated") {
+      if (ev.gametype === "slayer") {
+        const { scoresA, scoresB } = world.getSlayerScores();
+        broadcastReliable(encodeSlayerScoreboard10(scoresA, scoresB));
+      } else if (ev.gametype === "ctf") {
+        broadcastReliable(
+          encodeCtfScoreboard11({
+            teamScores: [ev.teamScores[0] ?? 0, ev.teamScores[1] ?? 0],
+            flagState: 0,
+          }),
+        );
+      } else if (ev.gametype === "oddball") {
+        broadcastReliable(
+          encodeOddballScoreboard12({
+            scoresA: ev.playerScores,
+            scoresB: ev.playerScores,
+            scoresC: ev.playerScores,
+          }),
+        );
+      } else if (ev.gametype === "koth") {
+        broadcastReliable(
+          encodeKothScoreboard13({
+            scores: ev.playerScores,
+            hillState: ev.hillState ?? 0,
+          }),
+        );
+      }
+      continue;
+    }
     const netPlayerIndex = ev.playerIndex + 1;
-    if (ev.type === "damaged") {
+    if (ev.type === "item_picked_up") {
+      broadcastReliable(encodeObjectDelete00(ev.itemObjectId));
+      if (ev.itemClass === "eqip") {
+        const pickerSlot = getReadySlots().find((s) => s.index === ev.playerIndex);
+        if (pickerSlot) {
+          const pickerPeer = peers.get(pickerSlot.peerId);
+          pickerPeer?.sendReliablePayload(
+            encodeHudItemPickup06({
+              definitionIndex: ev.definitionIndex,
+              countSmall: 1,
+              paramMedium: 0,
+            }),
+          );
+        }
+      } else {
+        broadcastReliable(
+          encodePlayerActionEvent0a({
+            playerIndex: netPlayerIndex,
+            actionType: ev.isSwap ? ACTION_EVENT_WEAPON_SWAP : ACTION_EVENT_PICKUP,
+            targetObjectIndex: ev.itemObjectId,
+            secondaryObjectIndex: ev.replacedWeaponObjectId ?? NETWORK_OBJECT_INDEX_NONE,
+          }),
+        );
+      }
+    } else if (ev.type === "speed_multiplier_changed") {
+      const p = world.getPlayer(ev.playerIndex);
+      const stats14 = new Array<number>(14).fill(0);
+      if (p) {
+        stats14[0] = p.kills;
+        stats14[2] = p.deaths;
+        stats14[3] = p.suicides;
+      }
+      broadcastReliable(
+        encodePlayerStats15({
+          playerIndex: netPlayerIndex,
+          stats14,
+          realVal: ev.speedMultiplier,
+        }),
+      );
+    } else if (ev.type === "damaged") {
       const damageDefinition =
         ev.cause === "distance" ? DEFAULT_DISTANCE_DAMAGE_DEF_ID : DEFAULT_FALLING_DAMAGE_DEF_ID;
       broadcastReliable(
@@ -827,6 +937,45 @@ function handleChannel0GamePayload(peer: Gt2PeerSession, payload: Buffer): void 
           velocity: veh.velocity,
         }),
       );
+    }
+
+    // 2b. Send existing active map equipment (0x1f) and weapons (0x20)
+    for (const sp of world.equipmentSpawners) {
+      if (!sp.active || !sp.activePermutation) continue;
+      const facing = {
+        x: Math.cos(sp.spawn.facing),
+        y: Math.sin(sp.spawn.facing),
+        z: 0,
+      };
+      if (sp.activePermutation.itemClass === "eqip") {
+        sendSnapshotPacket(
+          (pkt) => peer.sendReliablePayload(pkt),
+          0x1f,
+          encodeItemCreate1f({
+            definitionIndex: sp.activePermutation.itemDatum,
+            objectIndex: sp.objectIndex,
+            playerIndex: 0,
+            parentObjectIndex: NETWORK_OBJECT_INDEX_NONE,
+            facing,
+            position: sp.spawn.position,
+          }),
+        );
+      } else if (sp.activePermutation.itemClass === "weap") {
+        sendSnapshotPacket(
+          (pkt) => peer.sendReliablePayload(pkt),
+          0x20,
+          encodeWeaponCreate20({
+            definitionIndex: sp.activePermutation.itemDatum,
+            objectIndex: sp.objectIndex,
+            playerIndex: 0,
+            parentObjectIndex: NETWORK_OBJECT_INDEX_NONE,
+            facing,
+            position: sp.spawn.position,
+            roundsLoaded: sp.activeWeaponAmmoLoaded,
+            roundsReserve: sp.activeWeaponAmmoReserve,
+          }),
+        );
+      }
     }
 
     // 3. Send existing active players (0x07, 0x15, 0x1d, 0x08) to the joining client

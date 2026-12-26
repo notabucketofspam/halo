@@ -334,6 +334,49 @@ export interface VehicleFlippedEvent {
   flipDir: number;
 }
 
+export interface ItemSpawnedEvent {
+  type: "item_spawned";
+  itemObjectId: number;
+  itemClass: "eqip" | "weap";
+  definitionIndex: number;
+  position: Vec3;
+  facing: number;
+}
+
+export interface ItemPickedUpEvent {
+  type: "item_picked_up";
+  playerIndex: number;
+  playerObjectIndex: number;
+  itemObjectId: number;
+  itemClass: "eqip" | "weap";
+  definitionIndex: number;
+  isSwap: boolean;
+  replacedWeaponObjectId?: number;
+}
+
+export interface SpeedMultiplierChangedEvent {
+  type: "speed_multiplier_changed";
+  playerIndex: number;
+  speedMultiplier: number;
+}
+
+export interface GametypeEvent {
+  type: "gametype_event";
+  gametype: GametypeMode;
+  eventCode: number;
+  playerId: number;
+  teamIndex: number;
+  score: number;
+}
+
+export interface ScoreboardUpdatedEvent {
+  type: "scoreboard_updated";
+  gametype: GametypeMode;
+  playerScores: number[];
+  teamScores: number[];
+  hillState?: number;
+}
+
 export type WorldLifecycleEvent =
   | PlayerDamagedEvent
   | PlayerDiedEvent
@@ -345,7 +388,12 @@ export type WorldLifecycleEvent =
   | ProjectileDetonatedEvent
   | VehicleEnteredEvent
   | VehicleExitedEvent
-  | VehicleFlippedEvent;
+  | VehicleFlippedEvent
+  | ItemSpawnedEvent
+  | ItemPickedUpEvent
+  | SpeedMultiplierChangedEvent
+  | GametypeEvent
+  | ScoreboardUpdatedEvent;
 
 /**
  * Exact uphill/downhill speed multiplier from `haloce.exe` `FUN_00562490`
@@ -2822,6 +2870,14 @@ export class WorldState {
     } else if (p.shieldVitality > 1.0) {
       p.shieldVitality = Math.fround(Math.max(1.0, p.shieldVitality - OVERSHIELD_DECAY_PER_TICK));
       p.vitalityDirty = true;
+      this.pendingEvents.push({
+        type: "vitality",
+        playerIndex: p.playerIndex,
+        objectIndex: p.objectIndex,
+        bodyVitality: p.bodyVitality,
+        shieldVitality: p.shieldVitality,
+        damageFlags: p.damageFlags,
+      });
     }
 
     // Active Camo timer & break/re-cloak visibility
@@ -2850,12 +2906,14 @@ export class WorldState {
       if (dx * dx + dy * dy + dz * dz > r2) continue;
 
       let picked = false;
+      let vitalityModified = false;
       switch (sp.activePermutation.kind as EquipmentKind) {
         case "health_pack":
           if (p.bodyVitality < 1.0) {
             p.bodyVitality = 1.0;
             p.damageFlags &= ~0x04;
             p.vitalityDirty = true;
+            vitalityModified = true;
             picked = true;
           }
           break;
@@ -2864,6 +2922,7 @@ export class WorldState {
           p.overshieldChargeTicks = OVERSHIELD_CHARGE_TICKS;
           p.damageFlags &= ~0x08;
           p.vitalityDirty = true;
+          vitalityModified = true;
           picked = true;
           break;
         case "active_camo":
@@ -2890,6 +2949,25 @@ export class WorldState {
       if (picked) {
         sp.active = false;
         sp.respawnTicks = sp.spawn.effectiveSpawnTimeSeconds * 30;
+        this.pendingEvents.push({
+          type: "item_picked_up",
+          playerIndex: p.playerIndex,
+          playerObjectIndex: p.objectIndex,
+          itemObjectId: sp.objectIndex,
+          itemClass: "eqip",
+          definitionIndex: sp.activePermutation.itemDatum,
+          isSwap: false,
+        });
+        if (vitalityModified) {
+          this.pendingEvents.push({
+            type: "vitality",
+            playerIndex: p.playerIndex,
+            objectIndex: p.objectIndex,
+            bodyVitality: p.bodyVitality,
+            shieldVitality: p.shieldVitality,
+            damageFlags: p.damageFlags,
+          });
+        }
       }
     }
   }
@@ -2933,6 +3011,16 @@ export class WorldState {
           replacedWeaponObjectId: prevWeapon.objectIndex,
         });
       }
+      this.pendingEvents.push({
+        type: "item_picked_up",
+        playerIndex: p.playerIndex,
+        playerObjectIndex: p.objectIndex,
+        itemObjectId: sp.objectIndex,
+        itemClass: "weap",
+        definitionIndex: sp.activePermutation.itemDatum,
+        isSwap: !!prevWeapon,
+        replacedWeaponObjectId: prevWeapon?.objectIndex,
+      });
       sp.active = false;
       sp.respawnTicks = sp.spawn.effectiveSpawnTimeSeconds * 30;
       return true;
@@ -2959,14 +3047,35 @@ export class WorldState {
         }
         sp.active = true;
         sp.respawnTicks = 0;
+        if (perm && (perm.itemClass === "eqip" || perm.itemClass === "weap")) {
+          this.pendingEvents.push({
+            type: "item_spawned",
+            itemObjectId: sp.objectIndex,
+            itemClass: perm.itemClass,
+            definitionIndex: perm.itemDatum,
+            position: { ...sp.spawn.position },
+            facing: sp.spawn.facing,
+          });
+        }
       }
     }
+  }
+
+  private getPlayerScoresSnapshot(): number[] {
+    const scores = new Array<number>(16).fill(0);
+    for (const p of this.players.values()) {
+      if (p.playerIndex >= 0 && p.playerIndex < 16) {
+        scores[p.playerIndex] = p.score;
+      }
+    }
+    return scores;
   }
 
   /**
    * `haloce.exe` `FUN_00472000` Slayer kill handicap speed multiplier (`player+0x6c`).
    */
   applySlayerHandicap(killer: PlayerWorldState, victim: PlayerWorldState): void {
+    const prevK = killer.speedMultiplier;
     let kMult = killer.speedMultiplier;
     if (kMult >= 1.0) {
       kMult = Math.max(1.0, kMult - 0.15);
@@ -2974,7 +3083,15 @@ export class WorldState {
       kMult -= 0.02;
     }
     killer.speedMultiplier = Math.fround(Math.max(0.9, kMult));
+    if (killer.speedMultiplier !== prevK) {
+      this.pendingEvents.push({
+        type: "speed_multiplier_changed",
+        playerIndex: killer.playerIndex,
+        speedMultiplier: killer.speedMultiplier,
+      });
+    }
 
+    const prevV = victim.speedMultiplier;
     let vMult = victim.speedMultiplier;
     if (vMult < 1.0) {
       vMult = Math.min(1.0, vMult + 0.1);
@@ -2982,12 +3099,20 @@ export class WorldState {
       vMult += 0.1;
     }
     victim.speedMultiplier = Math.fround(Math.min(1.5, vMult));
+    if (victim.speedMultiplier !== prevV) {
+      this.pendingEvents.push({
+        type: "speed_multiplier_changed",
+        playerIndex: victim.playerIndex,
+        speedMultiplier: victim.speedMultiplier,
+      });
+    }
   }
 
   /**
    * `haloce.exe` `FUN_00470ec0` trailing-player catchup speed multiplier (`player+0x6c`).
    */
   applyCatchupSpeed(p: PlayerWorldState, maxScore: number): void {
+    const prev = p.speedMultiplier;
     const diff = maxScore - p.score;
     if (diff <= 0) {
       p.speedMultiplier = 1.0;
@@ -2995,6 +3120,13 @@ export class WorldState {
       p.speedMultiplier = Math.fround(1.1);
     } else {
       p.speedMultiplier = Math.fround(1.2);
+    }
+    if (p.speedMultiplier !== prev) {
+      this.pendingEvents.push({
+        type: "speed_multiplier_changed",
+        playerIndex: p.playerIndex,
+        speedMultiplier: p.speedMultiplier,
+      });
     }
   }
 
@@ -3009,6 +3141,7 @@ export class WorldState {
           p.holdingSkull = true;
         }
       }
+      const prevSpeed = p.speedMultiplier;
       if (p.holdingSkull) {
         this.oddball.position = { ...p.position };
         p.speedMultiplier =
@@ -3020,9 +3153,30 @@ export class WorldState {
         p.oddballHoldTicks += 1;
         if (p.oddballHoldTicks % ODDBALL_SCORE_INTERVAL_TICKS === 0) {
           p.score += 1;
+          this.pendingEvents.push({
+            type: "gametype_event",
+            gametype: "oddball",
+            eventCode: 0x26,
+            playerId: p.playerIndex,
+            teamIndex: p.team,
+            score: p.score,
+          });
+          this.pendingEvents.push({
+            type: "scoreboard_updated",
+            gametype: "oddball",
+            playerScores: this.getPlayerScoresSnapshot(),
+            teamScores: [...this.teamScores],
+          });
         }
       } else {
         p.speedMultiplier = 1.0;
+      }
+      if (p.speedMultiplier !== prevSpeed) {
+        this.pendingEvents.push({
+          type: "speed_multiplier_changed",
+          playerIndex: p.playerIndex,
+          speedMultiplier: p.speedMultiplier,
+        });
       }
     } else if (this.gametype === "ctf") {
       const r2 = CTF_FLAG_PICKUP_RADIUS * CTF_FLAG_PICKUP_RADIUS;
@@ -3040,6 +3194,20 @@ export class WorldState {
               flag.position = { ...flag.homePosition };
               flag.atHome = true;
               flag.dropResetTicks = 0;
+              this.pendingEvents.push({
+                type: "gametype_event",
+                gametype: "ctf",
+                eventCode: 0x2d,
+                playerId: p.playerIndex,
+                teamIndex: p.team,
+                score: this.teamScores[p.team],
+              });
+              this.pendingEvents.push({
+                type: "scoreboard_updated",
+                gametype: "ctf",
+                playerScores: this.getPlayerScoresSnapshot(),
+                teamScores: [...this.teamScores],
+              });
             }
           }
           continue;
@@ -3055,11 +3223,27 @@ export class WorldState {
             flag.position = { ...flag.homePosition };
             flag.atHome = true;
             flag.dropResetTicks = 0;
+            this.pendingEvents.push({
+              type: "gametype_event",
+              gametype: "ctf",
+              eventCode: 0x2d,
+              playerId: p.playerIndex,
+              teamIndex: p.team,
+              score: this.teamScores[p.team] ?? 0,
+            });
           }
         } else {
           flag.carrierPlayerIndex = p.playerIndex;
           flag.atHome = false;
           flag.dropResetTicks = 0;
+          this.pendingEvents.push({
+            type: "gametype_event",
+            gametype: "ctf",
+            eventCode: 0x2d,
+            playerId: p.playerIndex,
+            teamIndex: p.team,
+            score: this.teamScores[p.team] ?? 0,
+          });
         }
       }
     }
@@ -3073,6 +3257,14 @@ export class WorldState {
           if (flag.dropResetTicks <= 0) {
             flag.position = { ...flag.homePosition };
             flag.atHome = true;
+            this.pendingEvents.push({
+              type: "gametype_event",
+              gametype: "ctf",
+              eventCode: 0x2d,
+              playerId: -1,
+              teamIndex: flag.team,
+              score: this.teamScores[flag.team] ?? 0,
+            });
           }
         }
       }
@@ -3088,6 +3280,21 @@ export class WorldState {
           this.koth.controlTicks.set(p.playerIndex, ticks);
           if (ticks % KOTH_SCORE_TICKS_PER_SECOND === 0) {
             p.score += 1;
+            this.pendingEvents.push({
+              type: "gametype_event",
+              gametype: "koth",
+              eventCode: 0x26,
+              playerId: p.playerIndex,
+              teamIndex: p.team,
+              score: p.score,
+            });
+            this.pendingEvents.push({
+              type: "scoreboard_updated",
+              gametype: "koth",
+              playerScores: this.getPlayerScoresSnapshot(),
+              teamScores: [...this.teamScores],
+              hillState: this.koth.activeHillIndex,
+            });
           }
           this.koth.teamControlTicks[p.team] = (this.koth.teamControlTicks[p.team] ?? 0) + 1;
         }

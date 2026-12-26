@@ -35,6 +35,7 @@ import {
 export const MSG_OBJECT_DELETE = 0x00;
 export const MSG_OBJECT_WEAPON_UPDATE = 0x03;
 export const MSG_VEHICLE_UPDATE = 0x05;
+export const MSG_HUD_ITEM_PICKUP = 0x06;
 export const MSG_PLAYER_ADD = 0x07;
 export const MSG_PLAYER_UNIT_BIND = 0x08;
 export const MSG_UNIT_VEHICLE_ENTER_EXIT = 0x09;
@@ -44,6 +45,9 @@ export const MSG_UNIT_STATE_UPDATE = 0x0c;
 export const MSG_CLIENT_INPUT = 0x0d;
 export const MSG_HUD_CHAT = 0x0f;
 export const MSG_SLAYER_SCOREBOARD = 0x10;
+export const MSG_CTF_SCOREBOARD = 0x11;
+export const MSG_ODDBALL_SCOREBOARD = 0x12;
+export const MSG_KOTH_SCOREBOARD = 0x13;
 export const MSG_PLAYER_STATS = 0x15;
 export const MSG_HUD_GAME_EVENT = 0x18;
 export const MSG_UNIT_ACTIVE_WEAPON = 0x1b;
@@ -77,6 +81,8 @@ export const HUD_EVENT_VEHICLE = 0x03;
 export const HUD_EVENT_KILLED = 0x04;
 export const HUD_EVENT_BETRAYED = 0x05;
 export const HUD_EVENT_SUICIDE = 0x06;
+export const HUD_EVENT_KOTH_ODDBALL = 0x26;
+export const HUD_EVENT_CTF = 0x2d;
 export const HUD_EVENT_NONE_HANDLE = 0xffffffff;
 
 /** `jpt!` tag datum IDs from `maps/bloodgulch.map` (`matg+0x188` `falling_damage`). */
@@ -259,6 +265,174 @@ export function encodeSlayerScoreboard10(
       w.writeUint32(scoresB && i < scoresB.length ? scoresB[i] : 0);
     }
   });
+}
+
+export interface SlayerScoreboard10 {
+  scoresA: number[]; // 16 × u32
+  scoresB: number[]; // 16 × u32
+}
+
+/** Decodes `0x10` (Slayer Scoreboard). */
+export function decodeSlayerScoreboard10(buf: Uint8Array): SlayerScoreboard10 | null {
+  const hdr = parseBitstreamHeader(buf);
+  if (!hdr || hdr.messageType !== MSG_SLAYER_SCOREBOARD || hdr.headerFlag !== 0) {
+    return null;
+  }
+  const r = hdr.reader;
+  const scoresA: number[] = [];
+  const scoresB: number[] = [];
+  for (let i = 0; i < 16; i++) scoresA.push(r.readUint32());
+  for (let i = 0; i < 16; i++) scoresB.push(r.readUint32());
+  return { scoresA, scoresB };
+}
+
+export interface HudItemPickup06 {
+  definitionIndex: number; // 32b
+  countSmall: number; // 8b (integer_small)
+  paramMedium: number; // 16b (integer_medium)
+}
+
+/**
+ * `0x06` (HUD Item / Pickup Notification, unicast, 56 bits):
+ * `[definition_index (32b), integer_small (8b), integer_medium (16b)]`.
+ */
+export function encodeHudItemPickup06(p: HudItemPickup06): Buffer {
+  return frameBitstreamPacket(MSG_HUD_ITEM_PICKUP, 0, (w) => {
+    w.writeUint32(p.definitionIndex >>> 0);
+    w.writeUint8(p.countSmall & 0xff);
+    w.writeUint16(p.paramMedium & 0xffff);
+  });
+}
+
+/** Decodes `0x06` (HUD Item / Pickup Notification). */
+export function decodeHudItemPickup06(buf: Uint8Array): HudItemPickup06 | null {
+  const hdr = parseBitstreamHeader(buf);
+  if (!hdr || hdr.messageType !== MSG_HUD_ITEM_PICKUP || hdr.headerFlag !== 0) {
+    return null;
+  }
+  const r = hdr.reader;
+  return {
+    definitionIndex: r.readUint32(),
+    countSmall: r.readUint8(),
+    paramMedium: r.readUint16(),
+  };
+}
+
+export interface CtfScoreboard11 {
+  teamScores: [number, number]; // 2 × u32
+  flagState?: number; // integer_small (8b)
+}
+
+/**
+ * `0x11` (CTF Scoreboard, `H_CTF`, 72 bits):
+ * `[ctf_score_array (2 × u32), integer_small (8b)]`.
+ */
+export function encodeCtfScoreboard11(s: CtfScoreboard11): Buffer {
+  return frameBitstreamPacket(MSG_CTF_SCOREBOARD, 0, (w) => {
+    w.writeUint32((s.teamScores[0] ?? 0) >>> 0);
+    w.writeUint32((s.teamScores[1] ?? 0) >>> 0);
+    w.writeUint8((s.flagState ?? 0) & 0xff);
+  });
+}
+
+/** Decodes `0x11` (CTF Scoreboard). */
+export function decodeCtfScoreboard11(buf: Uint8Array): CtfScoreboard11 | null {
+  const hdr = parseBitstreamHeader(buf);
+  if (!hdr || hdr.messageType !== MSG_CTF_SCOREBOARD || hdr.headerFlag !== 0) {
+    return null;
+  }
+  const r = hdr.reader;
+  return {
+    teamScores: [r.readUint32(), r.readUint32()],
+    flagState: r.readUint8(),
+  };
+}
+
+export interface OddballScoreboard12 {
+  scoresA?: readonly number[]; // 16 × u32
+  scoresB?: readonly number[]; // 16 × u32
+  scoresC?: readonly number[]; // 16 × u32
+}
+
+/**
+ * `0x12` (Oddball Scoreboard):
+ * `[oddball_score_array (16 × u32) × 3]`.
+ */
+export function encodeOddballScoreboard12(s: OddballScoreboard12): Buffer {
+  return frameBitstreamPacket(MSG_ODDBALL_SCOREBOARD, 0, (w) => {
+    for (let i = 0; i < 16; i++) {
+      w.writeUint32(s.scoresA && i < s.scoresA.length ? s.scoresA[i] : 0);
+    }
+    for (let i = 0; i < 16; i++) {
+      w.writeUint32(s.scoresB && i < s.scoresB.length ? s.scoresB[i] : 0);
+    }
+    for (let i = 0; i < 16; i++) {
+      w.writeUint32(s.scoresC && i < s.scoresC.length ? s.scoresC[i] : 0);
+    }
+  });
+}
+
+/** Decodes `0x12` (Oddball Scoreboard). */
+export function decodeOddballScoreboard12(buf: Uint8Array): OddballScoreboard12 | null {
+  const hdr = parseBitstreamHeader(buf);
+  if (!hdr || hdr.messageType !== MSG_ODDBALL_SCOREBOARD || hdr.headerFlag !== 0) {
+    return null;
+  }
+  const r = hdr.reader;
+  const scoresA: number[] = [];
+  const scoresB: number[] = [];
+  const scoresC: number[] = [];
+  for (let i = 0; i < 16; i++) scoresA.push(r.readUint32());
+  for (let i = 0; i < 16; i++) scoresB.push(r.readUint32());
+  for (let i = 0; i < 16; i++) scoresC.push(r.readUint32());
+  return { scoresA, scoresB, scoresC };
+}
+
+export interface KothScoreboard13 {
+  scores?: readonly number[]; // 16 × u32
+  hillState?: number; // integer_large (32b)
+}
+
+/**
+ * `0x13` (King of the Hill Scoreboard):
+ * `[king_score_array (16 × u32), integer_large (32b)]`.
+ */
+export function encodeKothScoreboard13(s: KothScoreboard13): Buffer {
+  return frameBitstreamPacket(MSG_KOTH_SCOREBOARD, 0, (w) => {
+    for (let i = 0; i < 16; i++) {
+      w.writeUint32(s.scores && i < s.scores.length ? s.scores[i] : 0);
+    }
+    w.writeUint32((s.hillState ?? 0) >>> 0);
+  });
+}
+
+/** Decodes `0x13` (King of the Hill Scoreboard). */
+export function decodeKothScoreboard13(buf: Uint8Array): KothScoreboard13 | null {
+  const hdr = parseBitstreamHeader(buf);
+  if (!hdr || hdr.messageType !== MSG_KOTH_SCOREBOARD || hdr.headerFlag !== 0) {
+    return null;
+  }
+  const r = hdr.reader;
+  const scores: number[] = [];
+  for (let i = 0; i < 16; i++) scores.push(r.readUint32());
+  const hillState = r.readUint32();
+  return { scores, hillState };
+}
+
+/** Decodes `0x15` (Player Stats, `H_PSTAT` 5b `player_index`). */
+export function decodePlayerStats15(buf: Uint8Array): PlayerStats15 | null {
+  const hdr = parseBitstreamHeader(buf);
+  if (!hdr || hdr.messageType !== MSG_PLAYER_STATS || hdr.headerFlag !== 0) {
+    return null;
+  }
+  const r = hdr.reader;
+  const playerIndex = r.readBits(5);
+  const stats14: number[] = [];
+  for (let i = 0; i < 14; i++) stats14.push(r.readUint16());
+  const field14 = r.readUint32();
+  const flag = r.readBoolean();
+  const realVal = r.readFloat32();
+  return { playerIndex, stats14, field14, flag, realVal };
 }
 
 export interface PlayerStats15 {
