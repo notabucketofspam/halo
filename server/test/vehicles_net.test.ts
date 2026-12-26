@@ -100,6 +100,14 @@ describe("Vehicle Bitstream Codecs (0x05, 0x09, 0x1e, 0x24, 0x28, 0x2a)", () => 
     assert.equal(hdr.messageType, MSG_VEHICLE_UPDATE);
     assert.equal(hdr.headerFlag, 0);
 
+    // Assert exact H_VEH (0x005aba28) wire order:
+    // integer_small (8b), integer_small (8b), object_index (9b), time (32b), boolean (1b)
+    assert.equal(hdr.reader.readUint8(), 3);
+    assert.equal(hdr.reader.readUint8(), 9);
+    assert.equal(hdr.reader.readBits(9), 42);
+    assert.equal(hdr.reader.readUint32(), 0x12345678);
+    assert.equal(hdr.reader.readBoolean(), true);
+
     const dec = decodeVehicleUpdate05(pkt);
     assert.ok(dec);
     assert.equal(dec.objectIndex, 42);

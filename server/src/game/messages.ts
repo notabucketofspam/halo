@@ -1200,12 +1200,12 @@ export function decodeWeaponCreate20(buf: Uint8Array): WeaponCreate20 | null {
 // ---------------------------------------------------------------------------
 
 export interface VehicleUpdate05 {
-  // H_VEH header (26b + time 32b)
-  objectIndex: number; // 9b
-  headerField1?: number; // 8b
-  headerField2?: number; // 8b
-  headerFlag?: boolean; // 1b
-  time?: number; // 32b
+  // H_VEH header (0x005aba28): integer_small, integer_small, object_index, time, boolean (58b)
+  headerField1?: number; // 8b (struct +0x05)
+  headerField2?: number; // 8b (struct +0x04)
+  objectIndex: number; // 9b (struct +0x00)
+  time?: number; // 32b (struct +0x08)
+  headerFlag?: boolean; // 1b (struct +0x06)
   // Body (6 fields)
   flag?: boolean; // 1b
   position: Vec3; // locality_reference_position (75b abs)
@@ -1216,18 +1216,19 @@ export interface VehicleUpdate05 {
 }
 
 /**
- * `0x05` (Headered Vehicle / Physics Update): `H_VEH` (26b + `time` 32b) + 6 body fields.
- * `[boolean, locality_reference_position, translational_velocity, angular_velocity, normal8 × 2]`.
+ * `0x05` (Headered Vehicle / Physics Update): `H_VEH` (58b) + 6 body fields.
+ * Header (`0x005aba28`): `[integer_small (8b), integer_small (8b), object_index (9b), time (32b), boolean (1b)]`.
+ * Body (`0x005aba90`): `[boolean, locality_reference_position, translational_velocity, angular_velocity, normal8 × 2]`.
  */
 export function encodeVehicleUpdate05(v: VehicleUpdate05): Buffer {
   const forward: Vec3 = v.forward ?? { x: 1, y: 0, z: 0 };
   const up: Vec3 = v.up ?? { x: 0, y: 0, z: 1 };
   return frameBitstreamPacket(MSG_VEHICLE_UPDATE, 0, (w) => {
-    w.writeBits(v.objectIndex & 0x1ff, 9);
     w.writeUint8((v.headerField1 ?? 0) & 0xff);
     w.writeUint8((v.headerField2 ?? 0) & 0xff);
-    w.writeBoolean(v.headerFlag ?? false);
+    w.writeBits(v.objectIndex & 0x1ff, 9);
     w.writeUint32((v.time ?? 0) >>> 0);
+    w.writeBoolean(v.headerFlag ?? false);
     w.writeBoolean(v.flag ?? false);
     writeLocalityPosition(w, v.position, null);
     writeTranslationalVelocity(w, v.velocity ?? { x: 0, y: 0, z: 0 });
@@ -1244,11 +1245,11 @@ export function decodeVehicleUpdate05(buf: Uint8Array): VehicleUpdate05 | null {
   }
   const r = hdr.reader;
   return {
-    objectIndex: r.readBits(9),
     headerField1: r.readUint8(),
     headerField2: r.readUint8(),
-    headerFlag: r.readBoolean(),
+    objectIndex: r.readBits(9),
     time: r.readUint32(),
+    headerFlag: r.readBoolean(),
     flag: r.readBoolean(),
     position: readLocalityPosition(r, null),
     velocity: readTranslationalVelocity(r),
