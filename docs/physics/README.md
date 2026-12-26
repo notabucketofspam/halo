@@ -17,10 +17,11 @@ This directory contains the consolidated physics specification and numbered diag
 - [07_tag_hex_and_runtime_globals_reference.md](07_tag_hex_and_runtime_globals_reference.md) — Exact `landing_duration` (`obj+0x4d1`) x87 FPU formula in `FUN_00510ac0`, master IEEE-754 hex table for `matg` `player_information` and `bipd` (`cyborg_mp` index `147`), and cross-binary §2 runtime global/offset verification (`haloce.exe` ↔ `haloceded.exe`).
 - [08_teleporters.md](08_teleporters.md) — `scnr` `netgame_flags` layout (`+0x378`, stride `0x94`), multi-map dump (`bloodgulch`, `wizard`, `chillout`, `putput`), 3D sphere trigger (`0.5` wu), anti-loop clearance (`player+0x70`, `1.0` wu), blocked-exit rules (no telefrag), facing rotation, and network sync (`FUN_0045cf60` ↔ `FUN_00462190`).
 - [09_biped_vs_biped_collision.md](09_biped_vs_biped_collision.md) — `FUN_004efb00`/`FUN_004ecca0` (`haloce.exe`: `FUN_00509ad0`/`FUN_00506c70`) Minkowski-summed capsule emission, static-obstacle behavior (no soft-push/impulse), head-standing (`n.z >= cos 45°`), and tick ordering.
+- [10_health_damage_and_respawn.md](10_health_damage_and_respawn.md) — `cyborg_mp` `coll` vitality constants, runtime health/shield offsets (`obj+0xd8..0x107`), `FUN_00510510` → `FUN_004db080` (`FUN_004dc2c0` shield / `FUN_004dbd40` body), `globals\falling` & `globals\distance` `jpt!` tags, death (`FUN_004da4c0`/`FUN_004e0200`), respawn, and network sync summary.
 
 ## Completed Status
 
-All 9 diagnostic/RE passes (`01_`–`09_`) are complete.
+All 10 diagnostic/RE passes (`01_`–`10_`) are complete.
 
 ## Related Docs
 
