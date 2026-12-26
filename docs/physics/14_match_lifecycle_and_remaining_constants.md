@@ -1,0 +1,191 @@
+# Match Lifecycle, Knockback, Powerups & Remaining Retail Constants
+
+**Status:** Research & Documentation Pass (Read-only sweep; no `server/` code modified)  
+**Target:** Halo: Combat Evolved PC Retail / Dedicated Server (`haloceded.exe` / `haloce.exe`, build 1.0.10 / `maps/bloodgulch.map`)  
+**Scope:** Vehicle-vs-biped splatter (`globals\vehicle_collision`), damage knockback/impulse (`FUN_004db080` → `FUN_004dc790` / `FUN_0050bfc0` / `FUN_00523c10`), shield/overshield & active camo constants, spawn weighting / despawn timers, match-state machine (`0x16`/`0x17`/`0x21`), and remaining wire descriptors (`0x00`–`0x38`).
+
+---
+
+## 1. Vehicle-vs-Biped Splatter & Environment Damage (`matg+0x188`)
+
+### 1.1 `globals\vehicle_hit_environment` (`FUN_00526e80` in `haloceded.exe`)
+
+- Reads `matg+0x188` (`ptr +0x18c`, `falling_damage[0]`) + `0x48` (`globals\vehicle_hit_environment`, datum `0xe8d3075d`).
+- Computes frame-to-frame velocity delta magnitude `dv = ||v_curr - v_prev||` across mass points with contact flag `0x02`:
+  - **Threshold:** `0.02f` (`0x3ca3d70a` wu/tick)
+  - **Scale multiplier:** `45.454544f` (`0x4235d174` = `1 / 0.022f`)
+  - **Clamp range:** `[0.0f (0x00000000), 1.0f (0x3f800000)]`
+- Calls `FUN_004db080(damage_data, vehicle_handle, 0xffff, -1, -1, 0)` with `damage_data.scale = clamp((dv - 0.02f) * 45.454544f, 0.0f, 1.0f)`.
+
+### 1.2 `globals\vehicle_collision` (`fd+0x68`, datum `0xe8d5075f`)
+
+- `maps/bloodgulch.map` tag `[1887]` (`0xe8d5075f`, `globals\vehicle_collision`):
+  - `radius` (`+0x04`): `0.0f` (`0x00000000`)
+  - `category` (`+0x1c4`): `0`
+  - `damage_lower_bound` / `upper_bound` (`+0x1d0`, `+0x1d4`, `+0x1d8`): **`1000.0f` (`0x447a0000`)**
+  - `instantaneous_acceleration` (`+0x1f4`): `0.0f` (`0x00000000`)
+- **Splatter trigger (`FUN_004f24b0` in `haloceded.exe`):**
+  - Reads `falling_damage[0]` at `*(int *)(DAT_00629440 + 0x18c)` and loads `globals\vehicle_collision` from `fd+0x68` (plus vehicle self-damage tag from `fd+0x58`).
+  - Applies a pre-damage push impulse to the biped via `FUN_0050bfc0()`:
+    ```c
+    vec3 dir = normalize(biped_pos - veh_pos);
+    dir = normalize(vec3(dir.x, dir.y, dir.z + 0.8f));  // 0x3f4ccccd
+    float spd = max(length(veh_vel), 0.1f);             // 0x3dcccccd
+    vec3 push = (dir * spd + veh_vel) * 0.5f;           // 0x3f000000
+    ```
+  - **Anti-splatter cooldown:** If the biped was recently hit by the same vehicle (`*veh_handle == *(uint*)(biped + 0x32c)`) within `90` ticks (`0x5a` = `3.0 s` at 30 Hz), returns `1` with **no** damage.
+  - **Velocity / relative-velocity threshold:** If **both** hold, returns `1` with **no** splatter damage:
+    - Vehicle speed `||v_veh|| <= 0.06666667f` (`0x3d888889`, `2.0 / 30` wu/tick = `2.0 wu/s`)
+    - Relative speed squared `||v_biped - v_veh||² <= 0.0011111111f` (`0x3a91a2b4`, `(1.0 / 30)²` wu²/tick² = `(1.0 wu/s)²`)
+  - Otherwise, sets `damage_data.flags |= 1`, `damage_data.scale = 1.0f` (`0x3f800000`), and calls `FUN_004db080(damage_data, biped_handle, 0xffff, -1, -1, 0)`. If `fd+0x58` is valid, also applies `fd+0x58` back to the vehicle.
+- **Attribution timer:** `obj+0x4d3` (60 ticks = `0x3c` = `2.0 s` at 30 Hz) tracks the last vehicle driver/contact for kill/betrayal credit (`FUN_0050eff0`).
+- **Friendly-fire / team check:** Executed centrally inside `FUN_004db080` (`haloceded.exe`):
+  - Checks `DAT_005f5554 != 0` (multiplayer) and `DAT_005f54ac != 0` (team game).
+  - Resolves attacker team via `FUN_0046f3d0()` → `FUN_00459050(damage_team, victim_team)`.
+  - If `local_91 != 0` (same team / betrayal), gates shield damage (`bVar2`) and body damage (`bVar20`) using `DAT_005f54e4` (`friendly_fire` mode: `0` = off, `2` = shields only, `3` = `jpt!+0x1c8 & 0x20` only).
+- **Vehicle passthrough:** In `FUN_004db080`, when the target is a vehicle (`obj+0xb4 == 1`) and `(param_1[1] & 1) == 0`, damage is scaled by `(1.0f - *(float*)(jpt! + 0x1dc)) * *(float*)(obj_tag + 0x184)` and recursively forwarded to seated bipeds (`obj+0x118` / `obj+0x114` linked list), divided equally among occupied seats in multiplayer.
+
+---
+
+## 2. Damage Knockback & Impulse (`FUN_004db080` → `FUN_004dc790`)
+
+### 2.1 Exact Impulse Formula (`haloceded.exe` `FUN_004dc790`)
+
+Called at the end of `FUN_004db080` for every damaged object:
+
+```c
+// iVar3 = object tag definition (bipd or vehi)
+// iVar4 = jpt! tag definition
+// param_2[0xd..0xf] = damage direction vector (x, y, z)
+if (0.0001f < *(float *)(iVar3 + 0x20)) {  // default_acceleration_scale
+    vec3 dir = normalize(vec3(
+        damage_dir.x,
+        damage_dir.y,
+        damage_dir.z + 0.45f  // 0x3ee66666 vertical lift bias
+    ));
+    float mag = *(float *)(iVar3 + 0x20)
+              * *(float *)(iVar4 + 0x1f4)  // jpt! instantaneous_acceleration
+              * 0.033333335f;              // 0x3d088889 (1/30)
+    vec3 impulse = dir * mag;
+
+    if (object_type == 0) {                // biped
+        if (0.0001f < *(float *)(iVar4 + 0x1f4) && (obj->flags_204 & 0x800000) == 0) {
+            FUN_0050bfc0();                // biped velocity add
+        }
+    } else if (object_type == 1) {         // vehicle
+        if ((*(byte *)(iVar4 + 0x1c8) & 0x20) != 0) {
+            impulse *= 2.0f;               // jpt! flags bit 5: 2x vehicle impulse
+        }
+        if (obj->type_1 != 1 || FUN_0051ec10() == 1) {
+            FUN_00523c10(obj_handle);      // vehicle velocity + angular velocity add
+        }
+    }
+}
+```
+
+### 2.2 Biped Impulse Application (`FUN_0050bfc0`)
+
+- If biped is **alive** (`(obj+0x106 & 4) == 0`), impulse is **halved**: `impulse *= 0.5f` (`0x3f000000`).
+- Adds directly to biped translational velocity (`obj+0x68..0x70`, `puVar1[0x1a..0x1c]`):
+  ```c
+  obj->vel += impulse;
+  obj->flags_10 &= ~0x20;
+  obj->biped_flags_4cc |= 0x03;  // airborne | slipping
+  ```
+- If dead or `(bipd+0x2f4 & 0x44) != 0`, adds randomized angular velocity scaled by `||impulse|| * (pi / 2)` (`1.5707964f`, `0x3fc90fdb`).
+
+### 2.3 Vehicle Impulse Application (`FUN_00523c10`)
+
+- Adds full (or `2x` if `jpt!+0x1c8 & 0x20`) impulse directly to vehicle velocity (`obj+0x68..0x70`):
+  ```c
+  obj->vel += impulse;
+  vec3 spin_axis = normalize(cross(world_up, impulse));
+  float spin_mag = length(cross(world_up, impulse)) * 3.1415927f;  // 0x40490fdb (pi)
+  obj->ang_vel += spin_axis * spin_mag;
+  obj->flags_10 &= ~0x20;
+  *(uint8_t *)(obj + 0x524) = 1;
+  ```
+
+### 2.4 Verified `maps/bloodgulch.map` `jpt!` Knockback Table
+
+| `jpt!` Tag | Index | Datum | `radius` (`+0x04`) | `cat` (`+0x1c4`) | `damage` (`+0x1d0..0x1d8`) | `inst_accel` (`+0x1f4`) | IEEE-754 Hex |
+| --- | ---: | --- | ---: | ---: | --- | ---: | --- |
+| `weapons\rocket launcher\explosion` | `948` | `0xe52803b4` | `2.0` | `0` | `80 / 300 / 330` | **`6.0`** | `0x40c00000` |
+| `weapons\frag grenade\explosion` | `1217` | `0xe63504c1` | `2.5` | `0` | `80 / 120 / 120` | **`4.0`** | `0x40800000` |
+| `weapons\plasma grenade\explosion` | `1356` | `0xe6c0054c` | `2.0` | `3` | `80 / 120 / 120` | **`4.0`** | `0x40800000` |
+| `weapons\plasma grenade\attached` | `1610` | `0xe7be064a` | `0.0` | `3` | `80 / 120 / 120` | **`4.0`** | `0x40800000` |
+| `characters\cyborg\melee` *(fallback)* | `216` | `0xe24c00d8` | `0.2` | `0` | `1000 / 1000 / 1000` | **`1.5`** | `0x3fc00000` |
+| All MP weapon `melee` tags | various | various | `0.5` | `2` | `40 / 50 / 60` | `0.0` | `0x00000000` |
+| `weapons\sniper rifle\sniper bullet` | `1301` | `0xe6890515` | `0.0` | `0` | `101 / 101 / 101` | `0.0` | `0x00000000` |
+| `weapons\pistol\bullet` | `514` | `0xe3760202` | `0.0` | `0` | `25 / 25 / 25` | `0.0` | `0x00000000` |
+| `globals\vehicle_collision` | `1887` | `0xe8d5075f` | `0.0` | `0` | `1000 / 1000 / 1000` | `0.0` | `0x00000000` |
+
+*(Also verified in `FUN_004db080`: `active_camouflage_damage` is stored at `jpt!+0x1e0` — `pistol\bullet` = `0.45f`, `frag grenade\explosion` = `0.60f`, `plasma grenade\explosion` = `1.0f`, `rocket launcher\explosion` = `1.0f`, `sniper bullet` = `1.0f`.)*
+
+---
+
+## 3. Shield Damage (`FUN_004dc2c0`), Overshield & Active Camo
+
+### 3.1 Shield Damage & Stun/Recharge Reset (`FUN_004dc2c0`)
+
+- Normalized shield vitality is `obj+0xe4` (`0.0f` = depleted, `1.0f` = 100% normal, **`3.0f`** = 300% overshield).
+- Max raw shield vitality is `obj+0xdc` (`75.0f` for `cyborg_mp`), scaled in multiplayer by game-variant shield modifier `FUN_0046a420(2)`.
+- Shield stun timer reset: `obj+0x104 = game_time` (current tick) whenever `damage >= *(float*)(coll + 0x108)` **or** `obj+0xe4 == 0.0f`.
+- Recent shield damage tracker: `obj+0xfc = 0` (reset timer) and `obj+0xe8 = min(1.0f, obj+0xe8)` when damage `>= 0.0001f`.
+
+### 3.2 Powerup Durations (`maps/bloodgulch.map` `eqip+0x308` / `eqip+0x30c`)
+
+| `eqip` Tag | Index | Datum | `type` (`+0x308`) | `duration` (`+0x30c`) | IEEE-754 Hex | Ticks @ 30 Hz |
+| --- | ---: | --- | ---: | ---: | --- | ---: |
+| `powerups\active camouflage` | `1180` | `0xe610049c` | `3` | **`45.0` s** | `0x42340000` | **`1350`** |
+| `powerups\over shield` | `1191` | `0xe61b04a7` | `2` | **`60.0` s** | `0x42700000` | **`1800`** |
+| `powerups\health pack` | `1199` | `0xe62304af` | `5` | `1.0` s | `0x3f800000` | `30` |
+| `powerups\double speed` | `1775` | `0xe86306ef` | `1` | `60.0` s | `0x42700000` | `1800` |
+
+- **Overshield charge-up (`FUN_004d9fb0` in `haloceded.exe`):**
+  - Controlled by flag `obj+0x106 & 0x10` (charging).
+  - Adds **`+0.033333335f` (`0x3d088889`, `1/30`) per tick** to `obj+0xe4` from `1.0f` → `3.0f` (**`60` ticks = `2.0 s`**).
+  - While `obj+0xe4 < 3.0f`, sets `obj+0x106 |= 0x1000`. Once `obj+0xe4 >= 3.0f`, clamps to `3.0f` (`0x40400000`) and clears `obj+0x106 &= ~0x10`.
+- **Damage during charge-up (`FUN_004dc2c0` in `haloceded.exe`):**
+  - When `obj+0x106 & 0x10` is set, body damage (`local_10`) is forced to **`0.0f`** (completely ignored/absorbed) and shield vitality `obj+0xe4` is **not** decremented.
+- **Overshield decay (`FUN_004d9fb0` in `haloceded.exe`):**
+  - In multiplayer (`DAT_005f5554 != 0`), when `obj+0xe4 > 1.0f` and not charging, subtracts **`0.00074074074f` (`0x3a422e45`, `1/1350`) per tick** (`3.0f` → `1.0f` in **`2700` ticks = `90.0 s`**). Note that this hardcoded tick rate differs from the `eqip+0x30c` tag duration (`60.0 s` / `1800` ticks).
+- **Shield damage tracker decay (`FUN_004d9fb0`):** `obj+0xec..0xf8` recent-damage visual trackers decay at **`-0.016666668f` (`0x3c888889`, `-1/60`) per tick** once active (`obj+0xfc` / `obj+0x100` != `-1`).
+- **Active Camo break:** `jpt!+0x1e0` (`active_camouflage_damage`, verified in §2.4) scales opacity break on damage (e.g., `1.0f` full break for sniper/rocket/plasma grenade, `0.60f` for frag, `0.45f` for pistol). *(Weapon-fire camo penalty and per-tick recovery rate remain pending further RE trace in `haloceded.exe`.)*
+
+---
+
+## 4. Spawn Points, Dropped-Weapon Despawn & Vehicle Respawn
+
+- **Spawn points (`scnr+0x354`, stride `0x34`):** Loaded dynamically from the `.map` scenario tag, filtered by gametype `type0..type3` and `team_index`. *(Exact multiplayer spawn-point scoring weights/distances, dropped-weapon despawn timer, and abandoned-vehicle idle/distance thresholds remain pending further RE trace in `haloceded.exe`.)*
+- **Equipment respawn timers (`scnr+0x384` / `itmc+0x0c`):** Exact per-placement timers documented in [13_pickups_gametypes_and_rules.md](13_pickups_gametypes_and_rules.md) §1.3 (e.g., Rocket `90s`, Sniper `120s`, Overshield `60s`, 50/50 Camo/OS `180s`, Grenades `60s`).
+- **Vehicle respawn:** Managed via `scnr+0x240` placements (see [11_vehicles_physics_and_sync.md](11_vehicles_physics_and_sync.md)).
+
+---
+
+## 5. Match Lifecycle & Wire Descriptors (`0x00`–`0x38`)
+
+### 5.1 Match-State Machine (`0x16`, `0x17`, Channel 0 `0x21`)
+
+Documented in [HALO_CE_NETWORK_SPEC.md](../network/HALO_CE_NETWORK_SPEC.md) §3.4:
+
+| State (`0x16`) | Duration | Network Signal | Meaning |
+| --- | --- | --- | --- |
+| `0` | — | — | Active gameplay (`sv_map_reset` `0x17` valid only here). |
+| `1` | `7.0 s` (`210` ticks) | Broadcast `0x16 (1)` | Game Over / Pre-PGCR. Pause `0x0d` inputs. |
+| `2` | `5.0 s` (`150` ticks) | Broadcast `0x16 (2)` | PGCR Active. |
+| `3` | Configurable | Broadcast `0x16 (3)` | Post-PGCR / Ready to cycle via Channel 0 `0x21` (no GT2 teardown). |
+
+### 5.2 Complete Wire Descriptor Verification Summary (`0x00`–`0x38`)
+
+All 57 retail descriptors (`0x00`–`0x38`) in `haloceded.exe` are indexed in [HALO_CE_NETWORK_SPEC.md](../network/HALO_CE_NETWORK_SPEC.md) §5.1–§5.6. Key live multiplayer descriptors verified in `haloceded.exe` (see also [AUDIT_REPORT.md](../AUDIT_REPORT.md) §3.3):
+
+| Msg | Name | Verified Note |
+| --- | --- | --- |
+| `0x0f` | HUD / Chat Text | `header_flag = 0` mandatory; channels `0`=All, `1`=Team, `2`=Vehicle, `3`=Server, `4`=System. |
+| `0x16` | Game-Engine State | `integer_large` (`32`b): `1`=Game Over, `2`=PGCR, `3`=Post-PGCR. |
+| `0x17` | `sv_map_reset` | `boolean` (`1`b), hardcoded `1`. |
+| `0x1a` | Player Team Change | `[integer_small, integer_small]` (broadcast). |
+| `0x34` / `0x35` | Player Ping / Batch Ping | `0x34` = single (`integer_small`); `0x35` = batch (`max_count = 16`). |
+| `0x36` | MOTD | `motd_text` (max 255B ASCII). |
+| `0x37` / `0x38` | RCON Request / Response | `header_flag = 0` mandatory; response truncated to 80B. |

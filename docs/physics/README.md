@@ -21,10 +21,11 @@ This directory contains the consolidated physics specification and numbered diag
 - [11_vehicles_physics_and_sync.md](11_vehicles_physics_and_sync.md) — `scnr` vehicle spawns, `vehi`/`phys` tag layouts with `bloodgulch.map` IEEE-754 hex tables (Warthog, Scorpion, Ghost, Banshee), seat entry/exit & mass-point physics overview, and network sync messages (`0x05`, `0x08`, `0x09`, `0x0a`, `0x1e`, `0x24`, `0x28`, `0x2a`).
 - [12_weapons_projectiles_and_melee.md](12_weapons_projectiles_and_melee.md) — `'weap'`/`'item'`/`'eqip'` vtables, `bloodgulch.map` `weap`/`proj` IEEE-754 hex tables (Pistol, AR, Sniper, Shotgun, Rocket, Plasma Rifle/Pistol, Frag/Plasma grenades), `0x0d` combat flags, projectile ballistics/headshots, melee back-smack, grenades, and network sync (`0x03`, `0x0a`, `0x0b`, `0x1f`, `0x20`).
 - [13_pickups_gametypes_and_rules.md](13_pickups_gametypes_and_rules.md) — `scnr+0x384` `netgame_equipment` & `itmc` layouts, `bloodgulch.map` spawn summary (37 placements), `eqip` powerups & `matg+0x128` grenade globals, dynamic `player+0x6c` speed multipliers (`FUN_0046f010`, `FUN_00470ec0`, `FUN_00472000`), core gametype rules, and network sync (`0x00`, `0x06`, `0x0a`, `0x0c`, `0x10`–`0x15`, `0x18`, `0x1f`, `0x20`).
+- [14_match_lifecycle_and_remaining_constants.md](14_match_lifecycle_and_remaining_constants.md) — Vehicle splatter/env damage (`FUN_00526e80`, `fd+0x68`), exact damage knockback formula (`FUN_004dc790`, `FUN_0050bfc0`, `FUN_00523c10`) and `bloodgulch.map` `jpt!+0x1f4` table, shield/overshield/camo constants (`FUN_004dc2c0`, `eqip+0x30c`), and match lifecycle / wire descriptors (`0x00`–`0x38`).
 
 ## Completed Status
 
-All 13 diagnostic/RE passes (`01_`–`13_`) are documented, and Phases 1–10B are implemented across biped movement/collision, health/damage/respawn, vehicles, weapons/projectiles/melee/grenades, pickups, and gametypes (see [HALO_CE_PHYSICS_SPEC.md](HALO_CE_PHYSICS_SPEC.md) §6).
+All 14 diagnostic/RE passes (`01_`–`14_`) are documented, and Phases 1–10B are implemented across biped movement/collision, health/damage/respawn, vehicles, weapons/projectiles/melee/grenades, pickups, and gametypes (see [HALO_CE_PHYSICS_SPEC.md](HALO_CE_PHYSICS_SPEC.md) §6).
 
 ## Related Docs
 
